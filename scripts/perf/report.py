@@ -69,13 +69,85 @@ code{overflow-wrap:anywhere}small{color:#506c73}details+details{border-top:1px s
 <p class="alert">设备受阻 · 本轮 HDC 未发现 MatePad Mini，未覆盖安装。W0 与 S1–S7 真机指标均未测。实际业务直连、DERP 和峰值 MB/s 来源未知，无法确认中继影响。真实蜂窝另验。</p>"""
 
 
+def growth_chart(versions):
+    # Compare the same synthetic bytes, never stack decoded text on top of JSON.
+    series = []
+    for data in versions:
+        text = raw = added = 0
+        curve = []
+        for step in data[:32]:
+            if not step['complete'] or type(step['added']) is not int or step['added'] < 0:
+                raise ValueError('invalid growth sample')
+            added += step['added']
+            for frame in step['frames']:
+                if not all(type(frame[k]) is int for k in ('bytes', 'bodyBytes')) or not 0 <= frame['bodyBytes'] <= frame['bytes']:
+                    raise ValueError('invalid growth counters')
+                text += frame['bodyBytes']
+                raw += frame['bytes']
+            if added != step['sourceBytes'] or text < added+1:
+                raise ValueError('growth bytes do not reconcile')
+            curve.append([added+1, text, raw])
+        series.append(curve)
+    if [v[0] for v in series[0]] != [v[0] for v in series[1]]:
+        raise ValueError('different growth workloads')
+    return """<h3>累计新增正文与传输量</h3>
+    <label>对照 <select id="chartVersion"><option value="both">前后同轴</option><option value="1">仅候选</option>
+    <option value="0">仅基线</option></select></label>
+    <label>累计至第 <input type="range" id="through" min="1" max="32" value="32"> <output id="throughLabel">32</output> 步</label>
+    <div class="scroll"><svg id="growthPlot" role="img" aria-label="32 步累计有效文字、传输文字和 JSON 字节" viewBox="0 0 820 285" style="width:100%;min-width:570px"></svg></div>
+    <p>黑色虚线为唯一文字，含首个问题。橙色为基线，绿色为候选。实线表示收到的文字，点线表示完整 JSON。切到单版可放大查看。</p>
+    <div id="growthTotals" aria-live="polite"></div>
+    <small>有效、重复占比的分母均为累计文字。JSON 其余字节包括编码、元数据与其他字段，单列且不推定为重复。仅统计下行响应体。</small>
+    <script>
+    (() => {
+      const curves="""+json.dumps(series)+""";
+      const get=id=>document.getElementById(id),svg=get('growthPlot');
+      function put(tag,attrs,label){
+        const node=document.createElementNS('http://www.w3.org/2000/svg',tag);
+        for(const [k,v] of Object.entries(attrs))node.setAttribute(k,v);
+        if(label!==undefined)node.textContent=label;
+        svg.append(node);
+      }
+      function paint(){
+        const version=get('chartVersion').value,n=Number(get('through').value);
+        const ids=version==='both'?[0,1]:[Number(version)],colors=['#b64d13','#087568'];
+        const max=Math.max(...ids.map(i=>curves[i][31][2])),x=i=>92+699*i/32,y=b=>244-217*b/max;
+        get('throughLabel').textContent=n;svg.replaceChildren();
+        for(let k=0;k<=4;k++){
+          const amount=max*k/4;
+          put('line',{x1:92,x2:791,y1:y(amount),y2:y(amount),stroke:'#dee7e6'});
+          put('text',{x:83,y:y(amount)+5,'text-anchor':'end','font-size':14},(amount/1000).toFixed(1));
+          put('text',{x:x(k*8),y:270,'text-anchor':'middle','font-size':14},k*8);
+        }
+        put('text',{x:5,y:14,'font-size':13},'kB');
+        put('line',{x1:x(n),x2:x(n),y1:23,y2:245,stroke:'#75858c'});
+        function path(i,j,c,d){
+          const points=[[x(0),y(0)],...curves[i].map((v,k)=>[x(k+1),y(v[j])])];
+          put('polyline',{points:points.map(v=>v.join(',')).join(' '),fill:'none',stroke:c,'stroke-width':2.7,'stroke-dasharray':d});
+          put('circle',{cx:x(n),cy:y(curves[i][n-1][j]),r:4,fill:c});
+        }
+        for(const i of ids){path(i,2,colors[i],'2 4');path(i,1,colors[i],'none');}
+        path(0,0,'#18313c','9 5');
+        const list=get('growthTotals');list.replaceChildren();
+        for(const i of ids){
+          const [unique,body,json]=curves[i][n-1],line=document.createElement('p');
+          const fmt=v=>v.toLocaleString('zh-CN')+' B',pct=v=>(v*100/body).toFixed(1)+'%';
+          line.textContent=(i?'候选':'基线')+'　有效 '+fmt(unique)+'（'+pct(unique)+'）　重复 '+fmt(body-unique)+'（'+pct(body-unique)+'）　其余 '+fmt(json-body)+'　总计 '+fmt(json);
+          list.append(line);
+        }
+      }
+      get('through').oninput=paint;get('chartVersion').onchange=paint;paint();
+    })();
+    </script>"""
+
+
 def payload(report):
     before, after = rows('before'), rows('final')
     gb, ga = rows('growth-base'), rows('growth-final')
     if not all((before, after, gb, ga)):
         raise ValueError('missing comparison data')
     key = lambda r: (r['points'], r['fault'], r['iteration'])
-    if Counter(map(key, before)) != Counter(map(key, after)) or [r['step'] for r in ga] != list(range(1, 36)) or len(gb) != 35:
+    if Counter(map(key, before)) != Counter(map(key, after)) or [r['step'] for r in ga] != list(range(1, 36)) or [r['step'] for r in gb] != list(range(1, 36)):
         raise ValueError('unpaired or incomplete data')
     good = lambda r: r['complete'] and r['copy'] and (not r['fault'] or r['dropped'])
     counts = [sum(bool(good(i)) for i in data) for data in (before,after)]
@@ -105,7 +177,7 @@ def payload(report):
                       block('按码点检查请求数与字节',table('码点|每版 n|前完整|后完整|前请求|后请求|前 JSON B|后 JSON B|后 gzip 候选 B',bysize)+
                             '<p>每版 n 包含正常及注入尝试。请求和字节只列正常单次值。生产 Timeline 和 ArkTS 阅读模型通过管道连接。字节为紧凑 JSON 重编码，含合成身份与目录。gzip 只做逐体试算。RCP 当前请求 identity。未包含 HTTP、TLS、隧道和线路开销。系统剪贴板、引用投递、视觉块和实际帧未测。</p>')+
                       '<h3>同一回答逐步增加，再改写中部、缩短和原样刷新</h3>'+table('版本|请求数|终态正文 B|累计文本 B|累计 JSON B|重复文本|35 步一致',growth)+
-                      '<p>前 32 步每步增加 4128 字节。重复率扣除唯一问题的 1 字节和末态正文。旧版重复传整条，新版只在授权页验证前缀后续取，预览用 heldText 复用。变化时重新核对，不在日志保存内容或内容摘要。稳定刷新返回文本字节为 '+fmt(sum(f['bodyBytes'] for f in ga[-1]['frames']))+'。这说明重复传输可复现，无法推断用户实际 WiFi 峰值。</p>')
+                      '<p>前 32 步每步增加 4128 字节。重复率扣除唯一问题的 1 字节和末态正文。旧版重复传整条，新版只在授权页验证前缀后续取，预览用 heldText 复用。变化时重新核对，不在日志保存内容或内容摘要。稳定刷新返回文本字节为 '+fmt(sum(f['bodyBytes'] for f in ga[-1]['frames']))+'。这说明重复传输可复现，无法推断用户实际 WiFi 峰值。</p>'+growth_chart([gb,ga]))
     return report
 
 
@@ -241,12 +313,21 @@ def manifest():
             raise ValueError('expected Git hash')
         result.append([label,rev,sha256(hap.read_bytes()).hexdigest() if hap else '未提供'])
     tests = []
-    for name in ['backend-final','desktop-final','harmony-final','check-final','build4','go-final','boundaries-final','notes-final']:
+    tag = args.evidence
+    if tag:
+        if not re.fullmatch(r'[a-zA-Z0-9_-]{1,48}', tag):
+            raise ValueError('invalid evidence suffix')
+        revision = (root / ('revision-' + tag)).read_text().strip()
+        if not re.fullmatch('[0-9a-f]{40}', revision) or not revision.startswith(args.candidate):
+            raise ValueError('evidence belongs to a different revision')
+    for key in ['backend','desktop','harmony','check','build','go','boundaries','notes','reading']:
+        name = key + '-' + tag if tag else key
         rc = root / (name+'.rc')
-        state = '未测' if not rc.exists() else '通过' if rc.read_text().strip()=='0' else '失败'
         log = root / name
+        state = '未测' if not tag or not rc.exists() or not log.is_file() or not log.stat().st_size else (
+            '通过' if rc.read_text().strip()=='0' else '失败')
         values = []
-        if log.exists():
+        if tag and log.exists():
             txt = log.read_text(errors='replace')
             for pat,label in [(r'Ran (\d+) tests','总计'),(r'ℹ tests (\d+)','总计'),(r'ℹ pass (\d+)','通过'),
                               (r'skipped=(\d+)','跳过'),(r'ℹ skipped (\d+)','跳过'),(r'ok: (\d+) note','笔记')]:
@@ -255,7 +336,7 @@ def manifest():
                     values.append(label+' '+match[1])
         tests.append([name,state,'　'.join(values)])
     reading = []
-    for label, file in [('基线', 'base-reading'), ('候选', 'reading-final')]:
+    for label, file in [('基线', 'base-reading')] + ([('候选', 'reading-'+tag)] if tag else []):
         path = root / file
         if not path.exists():
             continue
@@ -287,6 +368,7 @@ if __name__=='__main__':
     parser.add_argument('--candidate', required=True)
     parser.add_argument('--base-hap', type=Path)
     parser.add_argument('--hap', type=Path)
+    parser.add_argument('--evidence', help='test suffix with matching revision-<suffix> file')
     args = parser.parse_args()
     root = args.root
     main()

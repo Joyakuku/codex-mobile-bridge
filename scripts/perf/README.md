@@ -54,12 +54,12 @@ python3 -B scripts/perf/check-isolation.py > "$d/isolation.jsonl"
 ## 汇报与回退
 
 ```bash
-python3 -B scripts/perf/report.py "$d" --date 2026-12-16 --base 37e04f1b --candidate b3e70fdf
+python3 -B scripts/perf/report.py "$d" --date 2026-12-16 --base 37e04f1b --candidate "$(git rev-parse --short HEAD)"
 ```
 
-可传入 --base-hap 和 --hap，工具只读文件并生成 SHA-256。输出为 report.html，离线打开。未提供同名测试输出及退出码 .rc 的门禁均标未测。主报告配套说明以这轮同名数据集为准。若版本不同，须同步替换固定审查文字和运行清单。检查 [测试入口](../../tests/README.md) 和 [鸿蒙构建说明](../../mobile/harmony/README.md)。
+可传入 --base-hap 和 --hap，工具只读文件并生成 SHA-256。输出为 report.html，离线打开。可用 --evidence cand6 选择一组门禁。revision-cand6 必须是对应源码的完整提交号，backend-cand6、desktop-cand6、harmony-cand6、check-cand6、build-cand6、go-cand6、boundaries-cand6、notes-cand6、reading-cand6 及同名 .rc 存放运行输出与退出码。未选择版本或缺少日志、退出码时标未测，版本不匹配时拒绝汇总。主报告配套说明以这轮同名数据集为准。若版本不同，须同步替换固定审查文字和运行清单。检查 [测试入口](../../tests/README.md) 和 [鸿蒙构建说明](../../mobile/harmony/README.md)。
 
-恢复前查看 git status 与 git log，单独保存后来修改。在当前代码上按逆序撤回相关变更。下一条编辑 88625d6d 依赖发送 cd708b0f。诊断 d134c219，正文增量 e7f9fbf0，图片 289e0d02，侧聊断言 0d194d2b 与发送实现配套，正文恢复 b8c85780。脚本验证依赖对应的运行实现，先撤回后续脚本提交再回退功能。逐次用 git revert 保留历史，遇冲突先核对原有改动。撤回后复跑后端、鸿蒙、Go、边界、笔记检查和签名验证。无数据库升级，无真实安装或服务变更。涉及实际运行版本切换时重新检查任务和签名，保留原应用数据。
+恢复前查看 git status 与 git log，单独保存后来修改。在当前代码上按逆序撤回相关变更。只读预览 cc12886f、补读竞争 8428482b、并发读图 1c2e707e 可独立撤回。下一条编辑 88625d6d 依赖发送 cd708b0f。诊断 d134c219，正文增量 e7f9fbf0，图片 289e0d02，侧聊断言 0d194d2b 与发送实现配套，正文恢复 b8c85780。脚本验证依赖对应的运行实现，先撤回后续脚本提交再回退功能。逐次用 git revert 保留历史，遇冲突先核对原有改动。撤回后复跑后端、鸿蒙、Go、边界、笔记检查和签名验证。无数据库升级，无真实安装或服务变更。涉及实际运行版本切换时重新检查任务和签名，保留原应用数据。
 
 ## 选型依据
 
