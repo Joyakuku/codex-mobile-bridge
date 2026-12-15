@@ -10,9 +10,14 @@ mkdir -p "$tools/jdk/ci/Contents" "$tools/sdk/platforms" "$tools/sdk/build-tools
 ln -s "$JAVA_HOME" "$tools/jdk/ci/Contents/Home"
 ln -s "$ANDROID_HOME/platforms/android-35" "$tools/sdk/platforms/android-35"
 ln -s "$ANDROID_HOME/build-tools/35.0.0" "$tools/sdk/build-tools/35.0.0"
-curl --fail --location --silent --show-error --retry 4 --retry-delay 15 --retry-max-time 120 --max-time 60 \
-  "$(python3 scripts/build_dependencies.py url android-zxing)" \
-  --output "$tools/zxing-core-3.5.3.jar"
+zxing_url=$(python3 scripts/build_dependencies.py url android-zxing)
+fetch_zxing() {
+  curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+    --retry 2 --retry-max-time 60 --max-time 45 "$1" --output "$tools/zxing-core-3.5.3.jar"
+}
+# Shared CI runners can hit Maven Central's per-IP limit. Both responses
+# must match the repository's pinned digest before javac or d8 sees them.
+fetch_zxing "$zxing_url" || fetch_zxing "$(printf '%s' "$zxing_url" | sed 's@^https://repo.maven.apache.org/@https://maven-central.storage-download.googleapis.com/@')"
 python3 scripts/build_dependencies.py verify android-zxing "$tools/zxing-core-3.5.3.jar"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
 cp scripts/android-webkit.gradle "$tools/build.gradle"
