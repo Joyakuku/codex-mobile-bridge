@@ -77,6 +77,7 @@ export struct SideComposer {
     this.activity();
   }
   @State busy: boolean = false;
+  preparing: (model: SideTransfer, mode: string) => void = () => {};
   claimed: (model: SideTransfer, preview: string, count: number) => void = () => {};
   @State submitStatus: string = '';
   @State unsaved: boolean = false;
@@ -202,8 +203,9 @@ export struct SideComposer {
     const operation = GatewayHttp.begin('side');
     this.busy = true; this.generation++; this.notice = '';
     this.submitStatus = mode === 'queue' ? '正在请求排队' : mode === 'steer' ? '正在提交补充' : '发送中，等待电脑确认';
-    operation?.mark('feedback');
     try {
+      this.preparing(model, mode);
+      operation?.mark('feedback');
       if (!await model.save()) { this.unsaved = true; this.notice = '尚未保存，请保留正文并核对原侧聊'; return; }
       this.unsaved = false;
       if (!this.active || !this.visible()) { return; }
@@ -223,7 +225,9 @@ export struct SideComposer {
       }
       this.done(answer === 'confirmed' ? (mode === 'queue' ? '已排队' : mode === 'steer' ? '已补充' : '已发送') :
         answer === 'review' ? '未发出，请核对原侧聊' : '发送结果待确认，请在原侧聊的消息管理中核对');
-    } finally { if (this.active) { this.submitStatus = ''; this.busy = false; } }
+    } finally {
+      if (this.active) { this.preparing(model, ''); this.submitStatus = ''; this.busy = false; }
+    }
   }
   @Builder
   private composerSheet() {

@@ -527,3 +527,29 @@ test('A08 A09 a send sample covers the preflight and unique write, receipt loss 
   assert.equal(f.posts().length,1);await transfer.release();
  }
 });
+
+test('A08 local summary precedes the first await and a failed save restores the same draft without a claim',async t=>{
+ const f=await fixture(t);
+ const ui=readFileSync('mobile/harmony/entry/src/main/ets/pages/ConversationInput.ets','utf8');
+ const methods=ui.slice(ui.indexOf('  private checkInput('),ui.indexOf('  @State following:'))+
+  ui.slice(ui.indexOf('  private async submitEditor('),ui.indexOf('  @Builder',ui.indexOf('  private async submitEditor(')));
+ f.context.GatewayHttp.begin=()=>undefined;
+ vm.runInContext(stripTypeScriptTypes('class Local {'+methods+'} globalThis.Local=Local;'),f.context);
+ const wait=Promise.withResolvers(),text='a'.repeat(159)+'📖';
+ const model={fields:{text,quotes:[{}]},files:[{}]};
+ let saves=0,sends=0;
+ const host=Object.assign(new f.context.Local(),{active:true,current:()=>f.proof,workspaceCurrent:()=>true,editingDraft:model,
+  transferDraft:{submit(){sends++;}},flushEditor(){saves++;return wait.promise;},update(){}});
+ const submitted=host.submitEditor('send');
+ await host.submitEditor('send');
+ assert.equal(saves,1);assert.equal(sends,0);
+ assert.equal(host.checkingPreview,'引用 1 · 附件 1 · '+'a'.repeat(159));
+ assert.match(host.submitStatus,/核对/);assert(!host.pendingPreview);
+ wait.resolve(false);await submitted;
+ assert.equal(host.checkingPreview,'');assert.equal(host.submitStatus,'');assert.equal(sends,0);
+ assert.equal(host.editingDraft.fields.text,text);assert.equal(host.editingDraft.files.length,1);
+ for(const mode of ['check','pending','']){host.checkInput(model,mode);assert.equal(host.checkingPreview,'');}
+ host.sideEditor=model;host.editingDraft=null;host.checkInput(model,'queue');assert(host.checkingPreview);
+ host.checkInput(model,'');assert.equal(host.checkingPreview,'');
+ host.active=false;host.checkInput(model,'send');assert.equal(host.checkingPreview,'');
+});

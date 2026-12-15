@@ -84,3 +84,11 @@ python3 -B scripts/perf/trace.py < "$d/network.txt" > "$d/network-summary.json"
 ```
 
 逐请求窗额外向两侧各放宽 1 毫秒，按操作求时钟偏移区间交集，uncertainty_us 为区间半宽，未另估晶振漂移。无可用测点、跨度超过 10 秒、区间不相交时不拟合。跨休眠、路由变化必须拆开采集。request_union_ms 是端侧所有请求活跃区间并集，不是整条操作的关键路径。unassigned 不推断归属。工具忽略格式不符的行并报告数量，不回显未知内容。原始截断日志可能缺少 begin 或结算，不能据此推断失败或成功。
+
+## 主聊提交配对
+
+```bash
+node scripts/perf/send.cjs "$origin" 20 > "$d/send-final-paired.jsonl"
+```
+
+使用上文解出的基线和当前源码。加载实际输入控制器的提交方法、DraftTransfer、OnlineReader、NativeCommands 与内存 SQLite 归档。只为合成目标模拟成功的身份、目录、最近页、回执预检与单次写入。每次 API 调用独立等 30 或 200 毫秒，零延迟组丢回执。每版每组 20 次，交替顺序，每次连续调用两次发送。仅测控件状态赋值、提交登记回调、网关适配器调用与完成回调。该测试不经过 RCP 和 tc，不含设备渲染、真实输入法与模型。原始序列只存数值、类别和一次性随机号。出现异常须保留输出、退出码和失败原因。

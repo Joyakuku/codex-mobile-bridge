@@ -51,6 +51,25 @@ export struct ConversationInput {
   @State fileProgress: string = '';
   @State submitStatus: string = '';
   @State pendingPreview: string = '';
+  @State checkingPreview: string = '';
+  private checkingOwner: ReaderSnapshot | null = null;
+  private checkInput(model: NativeDraft | SideTransfer, mode: string): void {
+    this.checkingPreview = ''; this.checkingOwner = null;
+    if (!['send', 'queue', 'steer'].includes(mode) || !this.active || !this.workspaceCurrent() ||
+        (model !== this.editingDraft && model !== this.sideEditor)) { return; }
+    // This is the disabled draft, before the durable claim. Do not serialize
+    // long quotes, change the draft, or permit typing over it at this stage.
+    const owner = this.current();
+    if (!owner || owner.denied) { return; }
+    this.checkingOwner = owner;
+    const fields = model.fields;
+    const words = fields.text.slice(0, 160).replace(/[\ud800-\udbff]$/, '').trim();
+    const parts: string[] = [];
+    if (fields.quotes.length) { parts.push('引用 ' + fields.quotes.length); }
+    if (model.files.length) { parts.push('附件 ' + model.files.length); }
+    if (words) { parts.push(words); }
+    this.checkingPreview = parts.join(' · ');
+  }
   @State following: string = '';
   private followingOwner: ReaderSnapshot | null = null;
   private prefilled: boolean = false;
@@ -58,7 +77,7 @@ export struct ConversationInput {
     const live = this.current();
     if (!this.active || !proof || !live || !this.workspaceCurrent() || !sameWriter(proof, live)) { return; }
     if (this.followingOwner && !sameWriter(this.followingOwner, live)) { this.following = ''; }
-    this.followingOwner = proof;
+    this.followingOwner = proof; this.checkingPreview = ''; this.checkingOwner = null;
     this.pendingPreview = preview.replace(/[\ud800-\udbff]$/, '') + (count ? ' · 附件 ' + count : '') || '正在提交';
   }
   private takeFollowing(proof: ReaderSnapshot, editor: NativeDraft | SideTransfer): boolean {
@@ -98,7 +117,7 @@ export struct ConversationInput {
     if (this.active && message) { this.getUIContext().getPromptAction().showToast({ message, duration: 2200 }); }
   }
   private reset(preserveFollowing: boolean = false): void {
-    this.pendingPreview = ''; this.prefilled = false;
+    this.checkingPreview = ''; this.checkingOwner = null; this.pendingPreview = ''; this.prefilled = false;
     if (!preserveFollowing || !this.following) { this.following = ''; this.followingOwner = null; }
     this.generation++; this.hideReferences(); this.fileProgress = ''; this.submitStatus = '';
     this.transferDraft?.release(); this.sideEditor?.release();
@@ -108,6 +127,9 @@ export struct ConversationInput {
   }
   private update(): void {
     const proof = this.current();
+    if (this.checkingOwner && (!proof || !this.workspaceCurrent() || !sameWriter(this.checkingOwner, proof))) {
+      this.checkingPreview = ''; this.checkingOwner = null;
+    }
     if (proof && this.followingOwner && !sameWriter(this.followingOwner, proof) &&
         (proof.verifiedSession !== this.followingOwner.verifiedSession || proof.binding !== this.followingOwner.binding ||
          proof.directory !== this.followingOwner.directory || proof.draftGateway !== this.followingOwner.draftGateway ||
@@ -282,8 +304,9 @@ export struct ConversationInput {
     if (!session || this.openingDraft || !this.editingDraft || !this.workspaceCurrent()) { return; }
     const operation = GatewayHttp.begin(mode === 'check' ? 'check' : 'main');
     this.openingDraft = true;
-    this.submitStatus = mode === 'check' ? '正在核对回执' : mode === 'queue' ? '正在请求排队' :
-      mode === 'steer' ? '正在提交补充' : '发送中，等待电脑确认';
+    this.submitStatus = mode === 'check' ? '正在核对回执' : mode === 'queue' ? '正在核对排队条件' :
+      mode === 'steer' ? '正在核对补充条件' : '正在核对发送条件';
+    this.checkInput(this.editingDraft, mode);
     operation?.mark('feedback');
     try {
       if (!await this.flushEditor() || session !== this.transferDraft || !this.workspaceCurrent()) { return; }
@@ -291,7 +314,10 @@ export struct ConversationInput {
       const proof = this.current();
       const status = await session.submit(mode, (preview, count) => {
         operation?.mark('claimed');
-        if (session === this.transferDraft) { this.showPending(proof, preview, count); }
+        if (session === this.transferDraft) {
+          this.submitStatus = mode === 'queue' ? '正在请求排队' : mode === 'steer' ? '正在提交补充' : '发送中，等待电脑确认';
+          this.showPending(proof, preview, count);
+        }
       }, operation);
       operation?.mark(status);
       if (session !== this.transferDraft) { return; }
@@ -303,7 +329,11 @@ export struct ConversationInput {
       this.completed(status === 'submitted' ? (mode === 'queue' ? '已排队' : mode === 'steer' ? '已补充' :
         mode === 'check' ? '已核对回执' : '电脑已受理') : status === 'unknown' ?
         '发送结果待确认，请查看会话记录' : '请核对待发消息');
-    } finally { if (session === this.transferDraft) { this.submitStatus = ''; this.openingDraft = false; this.update(); } }
+    } finally {
+      if (session === this.transferDraft) {
+        this.checkingOwner = null; this.checkingPreview = ''; this.submitStatus = ''; this.openingDraft = false; this.update();
+      }
+    }
   }
   @Builder
   private projectPicker() {
@@ -345,12 +375,13 @@ export struct ConversationInput {
         Text(this.submitStatus).width('100%').fontSize(TypeScale.note).fontColor($r('app.color.ink'))
           .accessibilityText(this.submitStatus)
       }
-      if (this.pendingPreview) {
-        Text((this.side ? '侧聊发送中，等待电脑确认 · ' : '') + this.pendingPreview).width('100%').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (this.pendingPreview || (this.ready && this.checkingPreview)) {
+        Text((this.side ? (this.pendingPreview ? '侧聊发送中，等待电脑确认 · ' : '正在核对侧聊发送条件 · ') : '') +
+          (this.pendingPreview || this.checkingPreview)).width('100%').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           .fontColor($r('app.color.ink')).fontSize(TypeScale.note).padding(PageMetrics.control)
           .backgroundColor($r('app.color.composer')).borderRadius(PageMetrics.inset)
       }
-      if (this.pendingPreview || (this.following && !this.openingDraft)) {
+      if (this.pendingPreview || (this.following && !this.openingDraft && !this.checkingPreview)) {
         if (!this.pendingPreview) {
           Text('下一条尚未合并，请先核对原稿。可在这里复制文字。')
             .fontSize(TypeScale.note).fontColor($r('app.color.ink'))
@@ -381,17 +412,20 @@ export struct ConversationInput {
             submit: (mode: string) => { this.submitEditor(mode); },
             register: (_save, quote, flush) => { this.quote = quote; this.flushEditor = flush; } })
         }.width('100%').constraintSize({ maxHeight: '48%' }).enabled(this.ready && !this.openingDraft)
-          .visibility(this.pendingPreview ? Visibility.None : Visibility.Visible)
+          .visibility(this.pendingPreview || this.checkingPreview ? Visibility.None : Visibility.Visible)
       } else if (this.sideEditor) {
         SideComposer({ model: this.sideEditor, visible: this.workspaceCurrent, writing: this.writing,
           canManage: this.canManage, canStop: this.canStop, manage: this.manage, stop: this.stop,
           done: (message: string) => this.completed(message), refresh: this.refresh,
+          preparing: (model, mode) => {
+            if (model === this.sideEditor) { this.checkInput(model, mode); }
+          },
           claimed: (model, preview, count) => {
             const proof = this.current();
             if (this.sideEditor === model && proof && model.refresh(proof)) { this.showPending(proof, preview, count); }
           },
           registerInput: (update, quote, back) => { this.filesChanged = update; this.quote = quote; this.back = back; } }).enabled(this.ready && !this.openingDraft)
-          .visibility(this.pendingPreview ? Visibility.None : Visibility.Visible)
+          .visibility(this.pendingPreview || this.checkingPreview ? Visibility.None : Visibility.Visible)
       }
     }.width('100%').constraintSize({ maxHeight: '48%' })
       .onTouch((event: TouchEvent) => { if (event.type === TouchType.Down) { event.stopPropagation(); } })
