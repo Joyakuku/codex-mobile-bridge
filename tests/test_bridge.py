@@ -1,4 +1,5 @@
 import copy
+import private_workspace_http as private_http
 import http.client
 import json
 import os
@@ -15,7 +16,7 @@ from contextlib import closing
 from pathlib import Path, PureWindowsPath
 from unittest.mock import patch
 
-from bridge.features.auth.auth import Auth, password_record
+from bridge.features.auth.auth import Auth
 from bridge.features.workspace.files import artifact_paths
 from bridge.api.httpd import GatewayServer
 from bridge.api.assets import asset_bytes, served_asset_bytes
@@ -201,6 +202,72 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual([row['params']['turnStart']['request']['clientUserMessageId'] for row in calls], [first, second])
         self.assertTrue(all(row['targetClientId'] == 'owner' for row in calls))
+
+    def test_delivery_follows_native_turn_id_across_sequential_sends(self):
+        from bridge.features.sessions.offline_delivery import DeliveryBlocked
+        account = 'a' * 64
+        first, second, third = (str(uuid.uuid4()) for _ in range(3))
+        self.fixture.state['turns'] = [{'turnId': 'baseline', 'status': 'completed', 'items': []}]
+        self.assertTrue(self.bridge.view(THREAD)['connected'])
+        session = self.bridge.session(THREAD)
+        with patch.object(self.bridge, '_management_identity', return_value=account):
+            def send(rid):
+                return self.bridge.offline_delivery(THREAD, rid, account, {'text': 'next'})
+
+            self.assertEqual(send(first)['status'], 'accepted')
+            self.assertEqual(self.bridge.submissions[THREAD + ':' + first]['deliveryBeforeTurn'], 'baseline')
+            for latest in [None, {'turnId': 'baseline', 'id': 'render-id', 'status': 'completed'},
+                           {'turnId': 'current', 'status': 'inProgress'}, {'status': 'completed'},
+                           {'turnId': 'history', 'status': 'completed'}]:
+                with self.subTest(latest=latest):
+                    with session.condition:
+                        session.state['turns'] = [latest] if latest else []
+                    self.assertFalse(self.bridge.offline_delivery(THREAD, second, account)['ready'])
+                    with self.assertRaises(DeliveryBlocked):
+                        send(second)
+            with session.condition:
+                session.state['turns'] = [{'turnId': 'current', 'status': 'completed', 'items': []}]
+            self.assertTrue(self.bridge.offline_delivery(THREAD, second, account)['ready'])
+            self.assertEqual(send(second)['status'], 'accepted')
+            self.assertTrue(send(second)['duplicate'])
+            self.assertFalse(self.bridge.offline_delivery(THREAD, third, account)['ready'])
+            with session.condition:
+                session.state['turns'] = [{'turnId': 'last', 'status': 'completed', 'items': []}]
+            self.assertTrue(self.bridge.offline_delivery(THREAD, third, account)['ready'])
+        self.assertEqual(len([r for r in self.fixture.requests if r['method'] == 'thread-follower-start-turn']), 2)
+
+    def test_delivery_legacy_null_baseline_needs_matching_native_user_message(self):
+        account = 'a' * 64
+        old, new, later = (str(uuid.uuid4()) for _ in range(3))
+        previous = {'deliveryAccount': account, 'status': 'accepted', 'deliveryBeforeTurn': None,
+                    'mode': 'send', 'text': 'same text'}
+        self.assertTrue(self.bridge.view(THREAD)['connected'])
+        session = self.bridge.session(THREAD)
+        self.bridge.submissions[THREAD + ':' + old] = previous
+        def snapshot(identifier, status='completed', kind='userMessage'):
+            with session.condition:
+                session.state['turns'] = [{'turnId': 'native', 'status': status, 'items': [
+                    {'type': kind, 'clientId': identifier, 'content': 'same text'}]}]
+        with patch.object(self.bridge, '_management_identity', return_value=account):
+            for args in [(new,), (old, 'inProgress'), (old, 'completed', 'agentMessage')]:
+                snapshot(*args)
+                self.assertFalse(self.bridge.offline_delivery(THREAD, new, account)['ready'])
+            snapshot(old)
+            for status in ('unknown', 'queued', 'uncertain'):
+                previous['status'] = status
+                self.assertFalse(self.bridge.offline_delivery(THREAD, new, account)['ready'])
+            previous['status'] = 'accepted'
+            self.assertTrue(self.bridge.offline_delivery(THREAD, new, account)['ready'])
+            self.assertIsNone(previous['deliveryBeforeTurn'])  # A GET never changes the ledger.
+            self.assertEqual(self.bridge.offline_delivery(THREAD, new, account, {'text': 'next'})['status'], 'accepted')
+            self.assertFalse(self.bridge.offline_delivery(THREAD, later, account)['ready'])
+            # Desktop sends only the most recent turn after a reconnect.
+            with session.condition:
+                session.state['turns'] = [{'turnId': 'newer', 'status': 'completed', 'items': []}]
+            self.bridge.submissions = json.loads(self.bridge.ledger_path.read_text())
+            self.assertTrue(self.bridge.offline_delivery(THREAD, later, account)['ready'])
+            self.assertEqual(self.bridge.offline_delivery(THREAD, old, account)['status'], 'accepted')
+        self.assertEqual(len([r for r in self.fixture.requests if r['method'] == 'thread-follower-start-turn']), 1)
 
     def test_cold_offline_delivery_discovers_running_native_owner_without_opening_chat(self):
         account, request_id = 'a' * 64, str(uuid.uuid4())
@@ -1644,10 +1711,6 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request('GET', path, headers=headers)[0], 400)
         target.timeline_read.assert_not_called()
 
-    @classmethod
-    def setUpClass(cls):
-        cls.record = password_record('correct password test')
-
     def setUp(self):
         class EmptyBridge:
             host = 'local'
@@ -1661,32 +1724,30 @@ class HttpTests(unittest.TestCase):
             def list(self, **kwargs):
                 self.last_list = kwargs
                 return ([], ['cli', 'desktop']) if kwargs.get('include_sources') else []
-        config = {'auth': {'mode': 'password', 'username': 'admin', **self.record}, 'origins': []}
-        self.server = GatewayServer(('127.0.0.1', 0), EmptyBridge(), config, ROOT / 'web')
-        self.port = self.server.server_address[1]
-        self.origin = 'http://127.0.0.1:' + str(self.port)
-        self.server.origins.add(self.origin)
-        self.server.hosts.add('127.0.0.1:' + str(self.port))
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-
-    def tearDown(self):
-        self.server.shutdown()
-        self.server.server_close()
+        self.listen = private_http.WorkspaceEndpoint.listen.__get__(self)
+        private_http.WorkspaceEndpoint.setUp(self)
+        self.server.bridge = EmptyBridge()
+        self.origin = private_http.gateway.ORIGIN
+        self.proxy_headers = private_http.gateway.PROXY_HEADERS.copy()
+        self.private_socket = lambda: private_http.private_socket(self.socket_path)
+        self.private_connection = lambda timeout=3: private_http.PrivateConnection(self.socket_path, timeout)
 
     def request(self, method, path, body=None, headers=None, *, timeout=3):
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=timeout)
-        base = {'Origin': self.origin, 'Content-Type': 'application/json'}
-        base.update(headers or {})
-        conn.request(method, path, body=json.dumps(body) if body is not None else None, headers=base)
-        response = conn.getresponse()
-        status, response_headers, data = response.status, dict(response.getheaders()), response.read()
-        conn.close()
-        return status, response_headers, json.loads(data)
+        with closing(self.private_connection(timeout)) as conn:
+            base = {'Origin': self.origin, 'Content-Type': 'application/json', 'Connection': 'close'}
+            base.update(headers or {})
+            conn.request(method, path, body=json.dumps(body) if body is not None else None, headers=base)
+            response = conn.getresponse()
+            return response.status, dict(response.getheaders()), json.loads(response.read())
 
     def login(self):
-        status, headers, body = self.request('POST', '/api/login', {'username': 'admin', 'password': 'correct password test'})
+        # Obtain the Serve cookie before a test-specific adapter is consulted.
+        with patch.object(self.server, 'desktop_sessions', None):
+            status, headers, body = self.request('GET', '/api/auth')
         self.assertEqual(status, 200)
+        self.assertTrue(body['authenticated'])
         self.assertIn('HttpOnly', headers['Set-Cookie'])
+        self.assertIn('Secure', headers['Set-Cookie'])
         return {'Cookie': headers['Set-Cookie'].split(';')[0], 'X-CSRF-Token': body['csrf']}
 
     def test_offline_delivery_endpoint_validates_gateway_account_and_exact_send_body(self):
@@ -1972,7 +2033,7 @@ class HttpTests(unittest.TestCase):
                                       headers=headers)[0], 400)
         target.timeline_read.assert_called_once()
 
-    def test_gateway_language_updates_without_restart_and_before_login(self):
+    def test_gateway_language_updates_without_restart_on_serve_auth(self):
         with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as folder:
             self.server.ui_language_path = Path(folder) / 'ui-language.json'
             self.assertEqual(self.request('GET', '/api/auth')[2]['uiLanguage'], 'zh')
@@ -1980,7 +2041,7 @@ class HttpTests(unittest.TestCase):
                 self.server.ui_language_path.write_text(value)
                 status, _, data = self.request('GET', '/api/auth')
                 self.assertEqual(status, 200)
-                self.assertFalse(data['authenticated'])
+                self.assertTrue(data['authenticated'])
                 self.assertEqual(data['uiLanguage'], expected)
 
     def test_wsl_registration_is_authenticated_csrf_guarded_and_path_free(self):
@@ -2022,19 +2083,20 @@ class HttpTests(unittest.TestCase):
         self.server.bridge.accounts.switch.assert_not_called()
         self.server.bridge.accounts.public.assert_not_called()
 
-    def test_computer_identity_is_only_available_after_login(self):
-        from unittest.mock import patch
+    def test_computer_identity_is_only_available_through_serve(self):
         with patch('bridge.api.httpd.socket.gethostname', return_value='demo-workstation'):
-            status, _, public = self.request('GET', '/api/auth')
+            status, headers, public = self.request('GET', '/api/auth', headers={'X-Forwarded-For': '192.0.2.1'})
+            self.assertEqual(status, 403)
+            self.assertNotIn('Set-Cookie', headers)
+            for key in ('computer', 'instanceId', 'loginStatus', 'enabledClients', 'csrf', 'draftIdentity'):
+                self.assertNotIn(key, public)
+            status, headers, private = self.request('GET', '/api/auth')
             self.assertEqual(status, 200)
-            self.assertNotIn('computer', public)
-            self.assertIsInstance(public['instanceId'], str)
-            before = public['loginStatus']
-            auth = self.login()
-            status, _, private = self.request('GET', '/api/auth', headers=auth)
+            self.assertIsInstance(private['instanceId'], str)
             self.assertEqual(private['computer']['name'], 'demo-workstation')
             self.assertIn(private['computer']['platform'], ['Darwin', 'Linux', 'Windows'])
-            self.assertEqual(private['loginStatus'], before)
+            auth = {'Cookie': headers['Set-Cookie'].split(';')[0]}
+            self.assertEqual(self.request('GET', '/api/auth', headers=auth)[2]['loginStatus'], private['loginStatus'])
 
     def test_authenticated_navigation_targets_use_configuration_without_runtime_probes(self):
         from types import SimpleNamespace
@@ -2049,7 +2111,7 @@ class HttpTests(unittest.TestCase):
         manager.bridge = SimpleNamespace(entries=SimpleNamespace(hosts=lambda: {entry: {}}))
         manager.applications = Mock(side_effect=AssertionError('runtime scan during authentication'))
         self.server.desktop_sessions = manager
-        self.assertNotIn('enabledClients', self.request('GET', '/api/auth')[2])
+        self.assertEqual(self.request('GET', '/api/auth')[2]['enabledClients'], ['claude', entry])
         auth = self.login()
         self.assertEqual(self.request('GET', '/api/auth', headers=auth)[2]['enabledClients'], ['claude', entry])
         manager.config['enabled']['claude'] = False
@@ -2079,7 +2141,7 @@ class HttpTests(unittest.TestCase):
                       'Sec-Fetch-Dest': 'document', 'Sec-Fetch-User': '?1'}
         for path in ['/', '/?source=link']:
             with self.subTest(path=path):
-                conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+                conn = self.private_connection(3)
                 self.addCleanup(conn.close)
                 # A link from another site has Fetch Metadata but no Origin.
                 conn.request('GET', path, headers=navigation)
@@ -2131,6 +2193,78 @@ class HttpTests(unittest.TestCase):
                 self.assertEqual(self.request('POST', path+'/test', {}, headers)[0], 200)
                 send.assert_called_once()
             self.assertEqual(self.request('POST', path, {'server':'https://other.example'}, headers)[0], 400)
+
+    def test_delivery_overview_is_masked_and_updates_only_a_current_switch(self):
+        from bridge.features.notifications.channels import Notifications, save_settings, save_webhook_endpoint, settings, channels
+        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as directory:
+            self.server.notifications = Notifications(None, directory)
+            endpoint = '/api/notifications/channels/overview'
+            headers = self.login()
+            get = lambda: self.request('GET', endpoint, headers=headers)[2]
+            post = lambda data: self.request('POST', endpoint, data, headers)
+            self.assertEqual(self.request('GET', endpoint)[0], 401)
+            empty = get()
+            self.assertTrue(empty['flags']['thirdPartyEnabled'])
+            self.assertFalse(any(row['configured'] for row in empty['channels']))
+            self.assertFalse((Path(directory)/'notifications.json').exists())
+            body = {'id': 'bark', 'enabled': True, 'revision': empty['revision']}
+            self.assertEqual(self.request('POST', endpoint, body, {'Cookie': headers['Cookie']})[0], 403)
+            self.assertEqual(self.request('POST', endpoint, body, {**headers, 'Origin': 'https://other.test'})[0], 403)
+            for invalid in [body, {**body, 'id': 'mobileEnabled'}, {**body, 'id': 'webhook:fake'},
+                            {**body, 'id': 'securityEnabled', 'enabled': 1}, {**body, 'url': 'bad'}, {}, []]:
+                self.assertEqual(post(invalid)[0], 400)
+            save_settings(directory, {'barkKey': 'fixture-key', 'enabled': True, 'topic': 'fixture-topic',
+                                      'token': 'fixture-token', 'webhookUrl': 'https://fixture.example/hidden',
+                                      'webhookHeaders': {'Authorization': 'fixture-secret'}})
+            _, identifier = save_webhook_endpoint(directory, {'action': 'upsert', 'webhookName': 'Custom',
+                'webhookUrl': 'https://fixture.example/extra', 'webhookHeaders': {'Authorization': 'fixture-secret'}})
+            before = settings(directory)
+            self.assertEqual(post(body)[0], 409)
+            self.assertEqual(settings(directory), before)
+            view = get()
+            self.assertNotIn('fixture', json.dumps(view))
+            self.assertEqual(view['channels'][-1]['id'], 'webhook:' + identifier)
+            for name in ['bark', 'webhook:legacy', 'webhook:' + identifier, 'thirdPartyEnabled', 'includeAnswer']:
+                prior = settings(directory)
+                patch = {'id': name, 'enabled': name != 'thirdPartyEnabled', 'revision': view['revision']}
+                status, _, view = post(patch)
+                self.assertEqual(status, 200)
+                self.assertEqual(view, get())
+                self.assertNotIn('fixture', json.dumps(view))
+                self.assertEqual(post(patch)[0], 409)
+                if name == 'webhook:' + identifier:
+                    prior['webhookEndpoints'][0]['webhookEnabled'] = True
+                else:
+                    prior[{'bark': 'barkEnabled', 'webhook:legacy': 'webhookEnabled'}.get(name, name)] = patch['enabled']
+                self.assertEqual(settings(directory), prior)
+            self.assertEqual(channels(settings(directory)), {})
+            self.assertTrue(settings(directory)['mobileEnabled'])
+            for key in ['requests', 'completion']:
+                before = settings(directory)
+                self.assertTrue(view['flags'][key])
+                status, _, view = post({'id': key, 'enabled': False, 'revision': view['revision']})
+                self.assertEqual(status, 200)
+                self.assertFalse(view['flags'][key])
+                self.assertEqual(settings(directory), before)
+                self.assertEqual(view, get())
+            self.assertEqual(self.server.notifications.defaults(), {'requests': False, 'completion': False})
+            # A legacy server URL with a trailing slash must not cause
+            # normalization of a different channel or loss of its token.
+            legacy = settings(directory)
+            legacy['server'] += '/'
+            legacy['webhookEndpoints'][0]['futureField'] = 'preserve'
+            (Path(directory)/'notifications.json').write_text(json.dumps(legacy))
+            for key in ('includeTitle', 'bark', 'webhook:' + identifier):
+                status, _, view = post({'id': key, 'enabled': False, 'revision': get()['revision']})
+                self.assertEqual(status, 200)
+                if key.startswith('webhook:'):
+                    legacy['webhookEndpoints'][0]['webhookEnabled'] = False
+                else:
+                    legacy['barkEnabled' if key == 'bark' else key] = False
+                self.assertEqual(settings(directory), legacy)
+            save_settings(directory, {'barkKey': 'new-target'})
+            self.assertEqual(post({'id': 'thirdPartyEnabled', 'revision': view['revision'], 'enabled': True})[0], 409)
+            self.assertEqual(channels(settings(directory)), {})
 
     def test_third_party_channels_are_scoped_and_secrets_remain_masked(self):
         from bridge.features.notifications.channels import Notifications, settings
@@ -2286,7 +2420,7 @@ class HttpTests(unittest.TestCase):
     def test_web_appearance_assets_are_served_with_correct_types(self):
         for name, content_type in [('presentation.js', 'text/javascript'), ('presentation.css', 'text/css'),
                                    ('composer-toolbar-editor.css', 'text/css')]:
-            conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+            conn = self.private_connection(3)
             self.addCleanup(conn.close)
             conn.request('GET', '/' + name, headers={'Origin': self.origin})
             response = conn.getresponse()
@@ -2325,9 +2459,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request('POST', path, value, auth)[2]['savedId'], 'fixture')
         manager.change.assert_called_once_with(value)
         self.server.auth = Auth({'mode': 'none'})
-        status, headers, body = self.request('POST', '/api/login', {})
-        self.assertEqual(status, 200)
-        passwordless = {'Cookie': headers['Set-Cookie'].split(';')[0], 'X-CSRF-Token': body['csrf']}
+        passwordless = self.login()
         self.assertEqual(self.request('POST', path, value, passwordless)[0], 403)
         manager.change.assert_called_once_with(value)
 
@@ -2364,44 +2496,39 @@ class HttpTests(unittest.TestCase):
         account.consume.side_effect = PermissionError('Only native login')
         self.assertEqual(self.request('POST', '/api/account/reset', body, auth)[0], 403)
 
-    def test_mobile_pairing_persists_as_revocable_device_across_restart(self):
-        from unittest.mock import patch
-        from bridge.features.auth.pairing import Pairing
+    def test_private_mobile_session_persists_across_restart_and_revocation_requires_new_auth(self):
         for platform in ('Android', 'iOS'):
-            with self.subTest(platform=platform):
-                config = {'mode': 'none', 'sessionHours': 1}
-                temporary = tempfile.TemporaryDirectory(dir=ROOT / '.tmp')
-                self.addCleanup(temporary.cleanup)
-                directory = Path(temporary.name)
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as folder:
+                config = {'mode': 'tailscale', 'sessionHours': 1}
+                directory = Path(folder)
                 self.server.auth = Auth(config, directory)
-                # Local test uses an approved non-loopback alias for QR issuance.
-                origin = 'http://phone.example.test'
-                self.server.auth.new_session('127.0.0.1')
-                pairing = Pairing(self.server.auth, {origin})
-                grant = pairing.control({'action': 'create', 'url': origin})
-                ua = 'Mozilla/5.0 BridgeMobile/0.1-' + platform
-                token, row = pairing.exchange(grant['url'].split('#pair=')[1], origin, '127.0.0.1', ua)
-                headers = {'Cookie': Auth.COOKIE + '=' + token, 'User-Agent': ua}
+                ua = {'User-Agent': 'Mozilla/5.0 BridgeMobile/0.1-' + platform}
+                status, response, first = self.request('GET', '/api/auth', headers=ua)
+                self.assertEqual(status, 200)
+                self.assertTrue(first['trustedDevice'])
+                headers = {**ua, 'Cookie': response['Set-Cookie'].split(';')[0]}
+                row = self.server.auth.manage({})['sessions'][0]
                 with patch('bridge.features.auth.auth.time.time', return_value=row['created'] + 30 * 86400):
                     self.server.auth = Auth(config, directory)
                     status, response, body = self.request('GET', '/api/auth', headers=headers)
                     self.assertEqual(status, 200)
-                    self.assertTrue(body['authenticated'])
+                    self.assertEqual(first['csrf'], body['csrf'])
                     self.assertTrue(body['trustedDevice'])
                     self.assertIn('HttpOnly', response['Set-Cookie'])
                     self.assertIn('Max-Age=34560000', response['Set-Cookie'])
-                    self.server.auth.manage({'action': 'revoke', 'id': Auth.key(token)})
+                    self.server.auth.manage({'action': 'revoke', 'id': row['id']})
                     self.server.auth = Auth(config, directory)
-                    self.assertFalse(self.request('GET', '/api/auth', headers=headers)[2]['authenticated'])
+                    self.assertEqual(self.request('GET', '/api/sessions', headers=headers)[0], 401)
+                    self.assertNotEqual(self.request('GET', '/api/auth', headers=headers)[2]['csrf'], first['csrf'])
 
     def test_login_cookie_lifetime_and_device_revocation(self):
-        self.server.auth = Auth({'mode': 'none', 'sessionHours': 0})
-        status, headers, body = self.request('POST', '/api/login', {}, {'User-Agent': 'iPhone Test'})
+        self.server.auth = Auth({'mode': 'tailscale', 'sessionHours': 0})
+        status, headers, body = self.request('GET', '/api/auth', headers={'User-Agent': 'iPhone Test'})
         self.assertEqual(status, 200)
         self.assertIn('Max-Age=34560000', headers['Set-Cookie'])
         auth = {'Cookie': headers['Set-Cookie'].split(';')[0], 'X-CSRF-Token': body['csrf']}
         row = self.server.auth.manage({})['sessions'][0]
-        self.assertEqual(row['ip'], '127.0.0.1')
+        self.assertEqual(row['ip'], private_http.gateway.PROXY_HEADERS['X-Forwarded-For'])
         self.assertEqual(row['userAgent'], 'iPhone Test')
         status, refreshed, body = self.request('GET', '/api/auth', headers=auth)
         self.assertTrue(body['authenticated'])
@@ -2409,24 +2536,23 @@ class HttpTests(unittest.TestCase):
         self.server.auth.manage({'action': 'revoke', 'id': row['id']})
         self.assertEqual(self.request('GET', '/api/sessions', headers=auth)[0], 401)
 
-    def test_ip_rules_reject_login_pairing_and_existing_sessions(self):
+    def test_ip_rules_reject_serve_auth_and_existing_sessions(self):
         auth = self.login()
-        self.server.auth.manage({'action': 'save', 'policy': {'blocklist': ['127.0.0.1']}})
+        device = private_http.gateway.PROXY_HEADERS['X-Forwarded-For']
+        self.server.auth.manage({'action': 'save', 'policy': {'blocklist': [device]}})
         self.assertEqual(self.request('GET', '/api/sessions', headers=auth)[0], 403)
-        self.assertEqual(self.request('POST', '/api/login', {})[0], 403)
-        self.assertEqual(self.request('POST', '/api/pair', {'token': 'invalid'})[0], 403)
-        # Desktop health discovery must still work while access is blocked.
-        status, _, body = self.request('GET', '/api/auth', headers=auth)
-        self.assertEqual(status, 200)
-        self.assertFalse(body['authenticated'])
+        status, response, body = self.request('GET', '/api/auth', headers=auth)
+        self.assertEqual(status, 403)
+        self.assertNotIn('Set-Cookie', response)
+        self.assertNotIn('csrf', body)
         self.server.auth.manage({'action': 'save', 'policy': {}})
         self.assertEqual(self.request('GET', '/api/sessions', headers=auth)[0], 401)
         self.assertEqual(self.request('POST', '/api/devices', {}, self.login())[0], 404)
 
-    def test_forged_ip_headers_do_not_bypass_direct_access_rules(self):
-        self.server.auth.manage({'action': 'save', 'policy': {'blocklist': ['127.0.0.1']}})
-        headers = {'X-Forwarded-For': '192.0.2.7', 'CF-Connecting-IP': '192.0.2.7'}
-        self.assertEqual(self.request('POST', '/api/login', {}, headers)[0], 403)
+    def test_forged_ip_headers_do_not_bypass_serve_access_rules(self):
+        headers = {**self.login(), 'X-Forwarded-For': '192.0.2.7', 'CF-Connecting-IP': '100.90.0.2'}
+        self.assertEqual(self.request('GET', '/api/auth', headers=headers)[0], 403)
+        self.assertEqual(self.request('GET', '/api/sessions', headers=headers)[0], 403)
 
     def test_create_chat_requires_login_csrf_and_saved_project(self):
         from types import SimpleNamespace
@@ -2493,21 +2619,19 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request('POST', path, body, headers)[0], 200)
         self.assertEqual(calls, [THREAD])
 
-    def test_reverse_proxy_preserved_host_keeps_secure_login(self):
-        origin='https://codex.example.test:9443'
-        host='codex.example.test:9443'
-        self.server.origins.add(origin);self.server.hosts.add(host);self.server.secure_hosts.add(host)
-        headers={'Host':host,'Origin':origin}
-        status,response,body=self.request('POST','/api/login',{'username':'admin','password':'correct password test'},headers)
-        self.assertEqual(status,200)
-        self.assertIn('; Secure',response['Set-Cookie'])
-        headers['Cookie']=response['Set-Cookie'].split(';')[0]
-        self.assertEqual(self.request('GET','/api/sessions',headers=headers)[0],200)
-        self.assertEqual(self.request('GET','/api/sessions',headers={**headers,'Host':'unconfigured.example','X-Forwarded-Host':host})[0],403)
+    def test_serve_preserved_host_keeps_secure_login(self):
+        headers = {'Host': private_http.gateway.HOST, 'Origin': self.origin}
+        status, response, body = self.request('GET', '/api/auth', headers=headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(body['transport'], 'sse')
+        self.assertIn('; Secure', response['Set-Cookie'])
+        headers['Cookie'] = response['Set-Cookie'].split(';')[0]
+        self.assertEqual(self.request('GET', '/api/sessions', headers=headers)[0], 200)
+        self.assertEqual(self.request('GET', '/api/sessions', headers={**headers, 'Host': 'unconfigured.example'})[0], 403)
 
     def test_page_scripts_are_served_with_same_origin_csp(self):
         import re
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+        conn = self.private_connection(3)
         try:
             conn.request('GET', '/')
             response = conn.getresponse()
@@ -2567,7 +2691,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request('POST', defaults, {'requests':False,'completion':True}, auth)[0], 200)
 
     def test_formula_css_fonts_and_path_boundary(self):
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+        conn = self.private_connection(3)
         try:
             for path, mime in [('/vendor/katex/katex.min.css', 'text/css'),
                                ('/vendor/katex/fonts/KaTeX_Main-Regular.woff2', 'font/woff2')]:
@@ -2601,7 +2725,7 @@ class HttpTests(unittest.TestCase):
         auth = self.login()
         for encoding, compressed in [('gzip, deflate, br', True), ('gzip;q=0', False), ('identity', False)]:
             with self.subTest(encoding=encoding):
-                conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+                conn = self.private_connection(3)
                 try:
                     conn.request('GET', '/api/sessions/'+THREAD, headers={**auth, 'Accept-Encoding': encoding})
                     response = conn.getresponse()
@@ -2631,7 +2755,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request('GET', '/api/sessions', headers=auth)[0], 401)
 
     def test_list_cache_identity_is_opaque_and_bound_to_authenticated_session(self):
-        self.assertNotIn('listCacheIdentity', self.request('GET', '/api/auth')[2])
+        self.assertNotIn('listCacheIdentity', self.request('GET', '/api/auth', headers={'X-Forwarded-Proto': 'http'})[2])
         first = self.login()
         one = self.request('GET', '/api/auth', headers=first)[2]
         self.assertEqual(len(one['listCacheIdentity']), 64)
@@ -2641,28 +2765,26 @@ class HttpTests(unittest.TestCase):
         two = self.request('GET', '/api/auth', headers=second)[2]
         self.assertNotEqual(two['listCacheIdentity'], one['listCacheIdentity'])
         self.assertEqual(self.request('POST', '/api/logout', {}, first)[0], 200)
-        self.assertNotIn('listCacheIdentity', self.request('GET', '/api/auth', headers=first)[2])
+        self.assertEqual(self.request('GET', '/api/sessions', headers=first)[0], 401)
+        self.assertNotEqual(self.request('GET', '/api/auth', headers=first)[2]['listCacheIdentity'], one['listCacheIdentity'])
 
-    def test_wrong_password_and_explicit_passwordless(self):
-        self.assertEqual(self.request('POST', '/api/login', {'username': 'admin', 'password': 'wrong'})[0], 403)
-        self.server.auth = Auth({'mode': 'none'})
+    def test_legacy_login_pairing_and_connection_proof_are_unavailable(self):
+        for path, payload in [('/api/login', {'username': 'admin', 'password': 'wrong'}),
+                              ('/api/login', {}), ('/api/pair', {'token': 'invalid'}), ('/api/connection/prove', {})]:
+            status, headers, body = self.request('POST', path, payload)
+            self.assertEqual(status, 404)
+            self.assertNotIn('Set-Cookie', headers)
+            self.assertNotIn('csrf', body)
         self.assertEqual(self.request('GET', '/api/sessions')[0], 401)
-        status, _, body = self.request('POST', '/api/login', {})
-        self.assertEqual(status, 200)
-        self.assertTrue(body['csrf'])
 
-    def test_external_origin_has_secure_cookie_and_poll_transport(self):
-        host = 'test-gateway.trycloudflare.com'
-        origin = 'https://' + host
-        self.server.origins.add(origin)
-        self.server.hosts.add(host)
-        self.server.secure_hosts.add(host)
-        headers = {'Host': host, 'Origin': origin}
-        status, _, body = self.request('GET', '/api/auth', headers=headers)
-        self.assertEqual(body['transport'], 'poll')
-        status, response_headers, body = self.request('POST', '/api/login', {'username': 'admin', 'password': 'correct password test'}, headers)
-        self.assertEqual(status, 200)
-        self.assertIn('; Secure', response_headers['Set-Cookie'])
+    def test_external_origin_cannot_establish_a_private_session(self):
+        host = 'outside.example.test'
+        for headers in ({'Origin': 'https://' + host}, {'Host': host, 'X-Forwarded-Host': host}):
+            status, response, body = self.request('GET', '/api/auth', headers=headers)
+            self.assertEqual(status, 403)
+            self.assertNotIn('Set-Cookie', response)
+            self.assertNotIn('transport', body)
+            self.assertNotIn('csrf', body)
 
     def test_poll_is_authenticated_and_returns_current_state(self):
         session = LiveSession(THREAD)

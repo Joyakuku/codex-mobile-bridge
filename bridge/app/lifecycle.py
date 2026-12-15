@@ -64,7 +64,7 @@ class GatewayControl:
                 if read_record(self.request_path) == self.record:
                     shutdown()
                     return
-                if pairing or cloud:
+                if pairing or cloud or auth:
                     for request in self.pairing_dir.glob('*.request'):
                         value = read_record(request)
                         request.unlink(missing_ok=True)
@@ -107,7 +107,7 @@ class GatewayControl:
                             elif payload.get('action') == 'network-settings' and network_settings:
                                 result = {'ok': True, 'result': network_settings(payload.get('value', {}))}
                             else:
-                                result = {'ok': True, 'result': pairing(payload)}
+                                raise ValueError('不支持此控制操作')
                         except (ValueError, TypeError, OSError) as exc:
                             result = {'ok': False, 'error': str(exc)}
                         private_json(request.with_suffix('.response'), result)

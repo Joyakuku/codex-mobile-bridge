@@ -716,6 +716,14 @@ class CliSessions:
                 if not isinstance(mode, dict) or mode.get('mode') not in ('plan', 'default') or not isinstance(mode.get('settings'), dict):
                     raise AppServerUnsupported('Invalid CLI collaboration mode')
                 native['collaborationMode'] = mode
+            # Hosted desktop sessions share this adapter. Keep the two
+            # desktop follow-up triggers through the final turn/start RPC.
+            trigger = request.get('turnTrigger')
+            if trigger in ('plan_implementation', 'plan_feedback'):
+                expected_mode = 'default' if trigger == 'plan_implementation' else 'plan'
+                if not inputs or native.get('collaborationMode', {}).get('mode') != expected_mode:
+                    raise AppServerUnsupported('Invalid plan follow-up')
+                native['turnTrigger'] = trigger
             result = self.client.request('turn/start', native, timeout=timeout)
             if 'collaborationMode' in native:
                 with self.lock:

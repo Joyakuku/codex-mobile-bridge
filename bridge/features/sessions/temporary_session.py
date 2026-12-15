@@ -71,6 +71,10 @@ class TemporarySession:
             if sync_mode:
                 timeline.meta['syncSourceComplete'] = True
                 result = history_sync.read(timeline, sync_mode, **options)
+                if sync_mode == 'recent' and hasattr(self.bridge, 'side_controls'):
+                    controls = self.bridge.side_controls(chat, view, chat.parent, temporary=True)
+                    if controls:
+                        result['meta'] = dict(result['meta'], sideControl=controls)
                 if sync_mode in ('watch', 'process') or result.get('notModified') and sync_mode == 'body':
                     return result
             else:
@@ -143,9 +147,13 @@ class TemporarySession:
             return {**message_management.snapshot(self._receipts(), receipt_ids, scope=identifier),
                     'draftAccountIdentity': 'temporary:' + identifier}
 
-    def manage_messages(self, identifier, body):
+    def manage_messages(self, identifier, body, *, verify=None):
         chat = self.session(identifier)
         with chat.actions, chat.lock:
+            if chat.closed:
+                raise ValueError('临时侧聊已结束')
+            if verify:
+                verify(chat)
             body = dict(body)
             if body.pop('expectedAccount', None) != 'temporary:' + identifier:
                 raise ValueError('临时侧聊已变化，请重新打开消息管理')

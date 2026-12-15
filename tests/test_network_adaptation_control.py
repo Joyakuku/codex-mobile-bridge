@@ -1,7 +1,5 @@
 """Recovery defaults, explicit choices and public-entry safety regressions."""
 import json
-import http.client
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,8 +9,6 @@ import test_bridge as support
 from bridge.app.desktop import Desktop
 from bridge.app.lifecycle import GatewayControl, request_pairing
 from bridge.features.network.adaptation import NetworkAdaptation, settings
-from bridge.features.network.runtime import DynamicListenerManager, RuntimeNetworkMonitor
-from bridge.api.httpd import GatewayServer
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -55,12 +51,12 @@ class ControlTests(unittest.TestCase):
                 self.assertEqual(settings(self.directory), {'enabled': expected})
                 self.assertEqual(path.read_bytes(), before)
 
-    def test_stopped_desktop_reads_the_shared_default_without_starting_clients(self):
+    def test_stopped_desktop_rejects_lan_status_without_starting_clients(self):
         desktop = Desktop(self.directory)
         desktop.status = lambda: {'running': False, 'portOccupied': False}
         with patch.object(desktop, 'local_services', side_effect=AssertionError('activated')):
-            self.assertEqual(desktop.network_adaptation({'action': 'status'}),
-                             {'enabled': True, 'running': False})
+            with self.assertRaisesRegex(ValueError, 'Tailscale Serve'):
+                desktop.network_adaptation({'action': 'status'})
         self.assertFalse((self.directory / 'network-adaptation.json').exists())
 
     def test_runtime_failure_rolls_back_persisted_setting(self):
@@ -76,9 +72,9 @@ class ControlTests(unittest.TestCase):
         desktop = Desktop(self.directory)
         desktop.status = lambda: {'running': False, 'portOccupied': False}
         with patch.object(desktop, 'local_services', side_effect=AssertionError('activated')):
-            result = desktop.network_adaptation({'action': 'set', 'enabled': True})
-        self.assertEqual(result, {'enabled': True, 'running': False})
-        self.assertTrue(settings(self.directory)['enabled'])
+            with self.assertRaisesRegex(ValueError, 'Tailscale Serve'):
+                desktop.network_adaptation({'action': 'set', 'enabled': True})
+        self.assertFalse((self.directory / 'network-adaptation.json').exists())
 
     def test_live_write_failure_does_not_fall_back_to_disk_or_replay(self):
         desktop = Desktop(self.directory)
@@ -87,24 +83,24 @@ class ControlTests(unittest.TestCase):
                 patch('bridge.app.desktop.request_pairing', side_effect=ValueError('unknown')) as request:
             with self.assertRaises(ValueError):
                 desktop.network_adaptation({'action': 'set', 'enabled': True})
-        request.assert_called_once()
+        request.assert_not_called()
         self.assertFalse((self.directory / 'network-adaptation.json').exists())
 
     def test_busy_control_error_keeps_pairing_channel_alive(self):
         control = GatewayControl(self.directory)
         handler = Mock(side_effect=ValueError('网络检测正在停止，请稍后重试'))
-        control.start(lambda: None, lambda payload: {'states': {}},
-                      instance_id='test', network_adaptation=handler)
+        control.start(lambda: None, auth=Mock(), instance_id='test', network_adaptation=handler,
+                      restart_impact=lambda: {'states': {}})
         try:
             with self.assertRaisesRegex(ValueError, '正在停止'):
                 request_pairing(self.directory, {'action': 'network-adaptation',
                                                 'value': {'action': 'set', 'enabled': True}})
-            self.assertEqual(request_pairing(self.directory, {'action': 'status', 'ids': []}), {'states': {}})
+            self.assertEqual(request_pairing(self.directory, {'action': 'restart-impact'}), {'states': {}})
             self.assertTrue(control.worker.is_alive())
         finally:
             control.close()
 
-    def test_bound_addresses_win_over_detected_pending_addresses(self):
+    def test_only_serve_is_advertised_with_saved_and_pending_addresses(self):
         desktop = Desktop(self.directory)
         desktop.status = lambda: {'running': True, 'pid': 12, 'instanceId': 'owned'}
         (self.directory / 'desktop.json').write_text(json.dumps({
@@ -114,21 +110,20 @@ class ControlTests(unittest.TestCase):
             'interfaces': [{'id': 'en0', 'name': 'Wi-Fi', 'addresses': ['192.168.1.8']}],
             'addresses': ['192.168.1.7'], 'pendingAddresses': ['192.168.1.8'],
             'stable': False, 'error': 'bind failed'}))
-        with patch('bridge.app.desktop.interfaces.enumerate_interfaces', side_effect=AssertionError('poll')):
+        with patch('bridge.app.desktop.interfaces.enumerate_interfaces', side_effect=AssertionError('poll')), \
+                patch('bridge.api.tailnet.local_origin', return_value=support.private_http.gateway.ORIGIN):
             result = desktop.snapshot()
-        self.assertIn('http://192.168.1.7:8787/', result['urls'])
-        self.assertNotIn('http://192.168.1.8:8787/', result['urls'])
-        self.assertEqual(result['notificationUrls'], ['http://192.168.1.7:8787'])
+        self.assertEqual(result['urls'], [support.private_http.gateway.ORIGIN + '/'])
+        self.assertEqual(result['notificationUrls'], result['urls'])
 
     def test_other_instance_status_never_advertises_unconfirmed_addresses(self):
         desktop = Desktop(self.directory)
         desktop.status = lambda: {'running': True, 'pid': 12, 'instanceId': 'current'}
         (self.directory / 'network-status.json').write_text(json.dumps({
             'pid': 12, 'instanceId': 'old', 'mode': 'all', 'addresses': ['192.168.1.7']}))
-        with patch('bridge.app.desktop.interfaces.enumerate_interfaces', return_value=[
-                {'id': 'en0', 'name': 'Wi-Fi', 'addresses': ['192.168.1.8']}]):
+        with patch('bridge.api.tailnet.local_origin', side_effect=OSError):
             result = desktop.snapshot()
-        self.assertEqual(result['urls'], ['http://127.0.0.1:8787/'])
+        self.assertEqual(result['urls'], [])
         self.assertEqual(result['notificationUrls'], [])
 
 
@@ -169,46 +164,12 @@ class ControlHttpTests(unittest.TestCase):
         self.assertEqual(self.request('POST', '/api/network-adaptation', {'enabled': True}, headers)[0], 403)
         self.server.network_adaptation.control.assert_not_called()
 
-    @unittest.skipIf(sys.platform == 'darwin', 'macOS requires configuring additional loopback aliases; do not change host networking')
-    def test_real_listener_change_and_down_up_preserve_authenticated_binding(self):
-        # Simulate DHCP addresses on loopback aliases; do not alter host networking.
-        clock = [0]
-        rows = [{'id': 'test-adapter', 'name': 'Fixture', 'addresses': ['127.0.0.2']}]
+    def test_private_listener_rejects_lan_addresses_and_preserves_binding_after_recovery(self):
         headers = self.login()
-        manager = DynamicListenerManager(self.server, self.port, self.server.bridge,
-                                         {}, ROOT / 'web', GatewayServer)
-        with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as directory:
-            monitor = RuntimeNetworkMonitor(directory, {'lan': True, 'lanInterfaces': ['test-adapter']},
-                self.port, manager, 'fixture', enumerator=lambda: rows, route_enumerator=lambda _: {},
-                clock=lambda: clock[0], enabled=True)
-            self.server.network_adaptation = NetworkAdaptation(directory, monitor)
-
-            def state(address):
-                connection = http.client.HTTPConnection(address, self.port, timeout=2)
-                try:
-                    connection.request('GET', '/api/network-adaptation', headers={
-                        **headers, 'Origin': f'http://{address}:{self.port}'})
-                    response = connection.getresponse()
-                    return response.status, json.loads(response.read())
-                finally:
-                    connection.close()
-
-            try:
-                monitor.scan(initial=True)
-                self.assertEqual(state('127.0.0.2')[0], 200)
-                rows[0]['addresses'] = ['127.0.0.3']
-                monitor.scan()
-                self.assertEqual(monitor.addresses(), ['127.0.0.2'])
-                clock[0] = 4
-                monitor.scan()
-                self.assertEqual(state('127.0.0.3')[1]['addresses'], ['127.0.0.3'])
-                self.assertNotIn(f'127.0.0.2:{self.port}', self.server.hosts)
-                rows[0]['addresses'] = []
-                monitor.scan(); clock[0] = 8; monitor.scan()
-                self.assertEqual(monitor.addresses(), [])
+        for address in ('127.0.0.2', '192.168.1.7', '', '127.0.0.3'):
+            with self.subTest(address=address):
+                denied = {**headers, 'X-Forwarded-For': address}
+                self.assertEqual(self.request('GET', '/api/network-adaptation', headers=denied)[0], 403)
                 self.assertEqual(self.request('GET', '/api/network-adaptation', headers=headers)[0], 200)
-                rows[0]['addresses'] = ['127.0.0.3']
-                monitor.scan(); clock[0] = 12; monitor.scan()
-                self.assertEqual(state('127.0.0.3')[0], 200)
-            finally:
-                monitor.close()
+        self.assertEqual(self.server.hosts, {support.private_http.gateway.HOST})
+        self.server.network_adaptation.control.assert_not_called()

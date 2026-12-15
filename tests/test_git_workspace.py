@@ -1,6 +1,5 @@
 import contextlib
 import io
-import http.client
 import json
 import os
 from pathlib import Path
@@ -14,6 +13,7 @@ from bridge.features.workspace.workspace import Workspace, GitWorkspace, operate
 from bridge.app.service import Bridge
 from bridge.clients.codex.remote import RemoteStore
 import test_bridge as support
+from private_workspace_http import WorkspaceEndpoint
 
 
 class GitWorkspaceTests(unittest.TestCase):
@@ -223,6 +223,26 @@ class GitWorkspaceTests(unittest.TestCase):
         self.assertEqual(path.read_text(), 'two changed')
         with self.assertRaises(ValueError): self.mutate('reset', branch='main')
 
+    def test_confirmed_branch_movement_is_rejected_even_if_current_status_is_unchanged(self):
+        self.baseline()
+        self.git('branch', 'other')
+        owner = GitWorkspace(self.work)
+        confirmed = owner.status()['commit']
+        (self.root / 'hello.txt').write_text('second')
+        self.git('add', 'hello.txt')
+        self.git('commit', '-m', 'second')
+        before = owner.status()
+        self.git('branch', '-f', 'other', 'HEAD')
+        self.assertEqual(owner.status()['version'], before['version'])
+        for action in ('switch-branch', 'merge'):
+            with self.assertRaisesRegex(ValueError, '目标分支已变化'):
+                owner.mutate(action, before['version'], branch='other', branch_revision=confirmed)
+            self.assertEqual(owner.status()['branch'], before['branch'])
+        with self.assertRaisesRegex(ValueError, '目标分支版本无效'):
+            owner.mutate('stage-all', before['version'], branch_revision=confirmed)
+        result = owner.mutate('switch-branch', before['version'], branch='other', branch_revision=before['commit'])
+        self.assertEqual(result['state']['branch'], 'other')
+
     def test_management_merge_conflict_abort_and_resolved_commit(self):
         self.baseline(); self.mutate('create-branch', branch='feature/demo')
         (self.root / 'hello.txt').write_text('feature\n'); self.mutate('stage-all'); self.mutate('commit', message='Feature')
@@ -328,18 +348,15 @@ class GitWorkspaceTests(unittest.TestCase):
                         owner.mutate(action, state['version'], path)
 
 
-class GitHttpTests(unittest.TestCase):
-    setUpClass = classmethod(support.HttpTests.setUpClass.__func__)
-    request = support.HttpTests.request
-    login = support.HttpTests.login
+class GitHttpTests(WorkspaceEndpoint):
     def setUp(self):
-        support.HttpTests.setUp(self)
+        super().setUp()
         self.calls = []
         def workspace(thread, action, params):
             self.calls.append((thread, action, params)); return {'available': True, 'entries': []}
         self.server.bridge.workspace = workspace
         self.path = '/api/sessions/' + support.THREAD + '/workspace/'
-    def tearDown(self): support.HttpTests.tearDown(self)
+
     def test_auth_routing_and_no_write_endpoint(self):
         self.assertEqual(self.request('GET', self.path + 'git-status')[0], 401)
         auth = self.login()
@@ -349,9 +366,9 @@ class GitHttpTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][2], {'path': 'a.txt', 'section': 'staged'})
         self.assertEqual(self.request('POST', self.path + 'git-diff', {}, auth)[0], 405)
         self.assertEqual(self.request('GET', self.path + 'git-status?host=wrong', headers=auth)[0], 404)
-        connection = http.client.HTTPConnection('127.0.0.1', self.port)
-        connection.request('GET', '/git-panel.js'); response = connection.getresponse()
-        self.assertEqual(response.status, 200); self.assertIn(b'class GitPanel', response.read()); connection.close()
+        status, _, script = self.exchange('GET', '/git-panel.js')
+        self.assertEqual(status, 200)
+        self.assertIn(b'class GitPanel', script)
 
     def test_status_paging_contract_is_forwarded_without_changing_legacy_calls(self):
         auth = self.login()
@@ -361,6 +378,17 @@ class GitHttpTests(unittest.TestCase):
             'untracked_path':'bulk/', 'collapse_untracked':True, 'version':'a' * 64})
         self.assertEqual(self.request('POST', self.path+'git-action', {'action':'stage-all','version':'fixture','limit':25}, auth)[0], 200)
         self.assertEqual(self.calls[-1][2]['limit'], 25)
+
+    def test_optional_branch_revision_only_reaches_switch_and_merge(self):
+        auth = self.login()
+        target = self.path + 'git-action'
+        data = {'action': 'merge', 'branch': 'topic', 'branchRevision': 'a' * 40, 'version': 'b' * 64}
+        for revision in [None, '', 'HEAD', 'a' * 41, [], 1]:
+            self.assertEqual(self.request('POST', target, {**data, 'branchRevision': revision}, auth)[0], 400)
+        self.assertEqual(self.request('POST', target, {**data, 'action': 'stage-all'}, auth)[0], 400)
+        self.assertFalse(self.calls)
+        self.assertEqual(self.request('POST', target, data, auth)[0], 200)
+        self.assertEqual(self.calls[-1][2]['branch_revision'], data['branchRevision'])
 
     def test_mutations_require_csrf_and_explicit_action(self):
         target = self.path + 'git-action'

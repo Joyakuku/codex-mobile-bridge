@@ -24,7 +24,7 @@ class PdfPreviewLimitTests(unittest.TestCase):
     request = support.HttpTests.request
 
     def range_request(self, path, auth):
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        conn = self.private_connection(5)
         try:
             conn.request('GET', path, headers={'Origin': self.origin, 'Cookie': auth['Cookie'], 'Range': 'bytes=0-1023'})
             response = conn.getresponse()

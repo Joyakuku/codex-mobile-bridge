@@ -8,6 +8,7 @@ function chatMessageDate(value){
 }
 function chatListTime(value){
   const date=chatMessageDate(value);if(!date||!Number.isFinite(date.getTime()))return '';
+  if(globalThis.window?.AssistantSurface?.online)return window.AssistantSurface.listTime(date);
   const pad=n=>String(n).padStart(2,'0');
   return pad(date.getHours())+':'+pad(date.getMinutes())+' '+pad(date.getMonth()+1)+'/'+pad(date.getDate());
 }
@@ -110,18 +111,28 @@ function refreshChatStickyLocator(viewport){
   if(!viewport?.addEventListener||typeof requestAnimationFrame==='undefined')return;
   if(!viewport.__chatLocatorUpdate){
     viewport.__chatLocatorUpdate=()=>{
-      const top=viewport.getBoundingClientRect().top+viewport.clientTop+(parseFloat(getComputedStyle(viewport).paddingTop)||0);
-      for(const control of viewport.querySelectorAll('.chat-turn-locator')){
-        const edge=top+(parseFloat(getComputedStyle(control).top)||0);
-        control.classList.toggle('is-stuck',viewport.scrollTop>0&&control.getBoundingClientRect().top<=edge+1);
-      }
+      if(viewport.__locatorFrame)return;
+      viewport.__locatorFrame=requestAnimationFrame(()=>{
+        viewport.__locatorFrame=0;
+        const feedback=viewport.querySelector(':scope > .chat-reading-feedback');
+        const visible=!!feedback?.classList.contains('is-visible');
+        const top=viewport.getBoundingClientRect().top+viewport.clientTop+(parseFloat(getComputedStyle(viewport).paddingTop)||0);
+        const controls=[...viewport.querySelectorAll('.chat-turn-locator')];
+        const pinned=controls.map(control=>viewport.scrollTop>0&&
+          control.getBoundingClientRect().top<=top+(parseFloat(getComputedStyle(control).top)||0)+1);
+        feedback?.classList.toggle('with-locator',pinned.includes(true));
+        controls.forEach((control,i)=>{
+          control.classList.toggle('is-stuck',pinned[i]);
+          control.classList.toggle('has-reading-feedback',visible);
+        });
+      });
     };
     viewport.addEventListener('scroll',viewport.__chatLocatorUpdate,{passive:true});
   }
   // Turn controls are assembled before insertion. Read geometry next frame.
-  requestAnimationFrame(viewport.__chatLocatorUpdate);
+  viewport.__chatLocatorUpdate();
 }
-function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=true,onDisclosure,live=false,responsive=false,compact=true}={}){
+function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=true,onDisclosure,live=false,responsive=false,compact=true,meta,hasMore=false,canQuote=true}={}){
   container.classList.toggle('chat-compact-layout',responsive&&compact);
   const turns=new Map(),nodeByKey=new Map(nodes.map(node=>[node.dataset.key,node])),managed=new Set();
   for(const [index,row] of rows.entries()){
@@ -138,6 +149,7 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     }
     turns.set(id,turn);
   }
+  if(window.AssistantSurface?.online)window.AssistantSurface.answerActions?.(nodes,turns,nodeByKey,hasMore,canQuote);
   const existing=new Map([...container.querySelectorAll('[data-key]')].map(node=>[node.dataset.key,node]));
   if(responsive)for(const [key,node] of container.__chatControls||[])existing.set(key,node);
   const controls=new Map();
@@ -216,7 +228,7 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       if(!control.__chatLabel){control.__chatLabel=document.createElement('span');control.__chatLabel.className='chat-turn-label';control.replaceChildren(control.__chatLabel);}
       if(control.__chatLabel.textContent!==text)control.__chatLabel.textContent=text;
       if(control.getAttribute('aria-label')!==label)control.setAttribute('aria-label',label);
-      if(locate)refreshChatStickyLocator(viewport);
+      if(locate&&!window.AssistantSurface?.online)refreshChatStickyLocator(viewport);
     };
     const toggle=open=>{
       if(responsive)control.__chatLayoutOpen[control.__chatLayout]=open;
@@ -230,6 +242,11 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     control.__chatCollapse=()=>toggle(false);
     control.onclick=()=>{
       if(locate){
+        if(window.AssistantSurface?.online){
+          const current=processNodes.findLast(node=>!node.hidden&&!node.__chatProcessGroup?.__prose);
+          current?.__chatProcessGroup?.__setOpen(true);
+          (current||control).scrollIntoView({block:'center'});return;
+        }
         const target=processNodes.find(node=>!node.hidden);
         if(viewport&&control.isConnected&&typeof getComputedStyle==='function'){
           // Measure the original flow position, not its currently pinned box.
@@ -245,14 +262,17 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
         return;
       }
       const open=!(control.__chatProcessOpen??defaultOpen);
-      if(open&&compact&&turn.status==='completed')control.__chatSetGroupsOpen(window.BridgeChatCustomization?.preferences(container)?.expandProcessGroups===true);
+      if(open&&compact&&turn.status==='completed'&&(!window.AssistantSurface?.online||window.BridgeChatCustomization?.preferences(container)?.expandProcessGroups))control.__chatSetGroupsOpen(window.BridgeChatCustomization?.preferences(container)?.expandProcessGroups===true);
       toggle(open);
     };
     const previousOpen=control.__chatOpen;update();
     chatTurnClocks(control,running&&live?()=>{turn.observedAt=Date.now();label=chatTurnCompletionLabel(turn,{live:true,now:turn.observedAt})||runningLabel;update();}:null);
     if(responsive&&previousOpen!==control.__chatOpen)onDisclosure?.(turn.id,control.__chatOpen);
     else if(!responsive&&finished&&foldable&&!control.__chatProcessOpen)onDisclosure?.(turn.id,false);
-    if(responsive&&!compact&&turn.answerKey&&!running)before.set(turn.answerKey,control);
+    if(responsive&&!compact&&turn.answerKey&&!running){
+      const first=window.AssistantSurface?.online?turn.rows.find(({row})=>chatFinalAnswer(row))?.key:null;
+      before.set(first||turn.answerKey,control);
+    }
     else if(process.length)before.set(process[0].key,control);else after.set(turn.last,control);
   }
   for(const node of nodes){
@@ -265,8 +285,13 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     if(!outcomes.has(node))result.push(node);
     if(after.has(node.dataset.key))result.push(after.get(node.dataset.key));
   }
-  if(responsive){container.__chatControls=controls;return groupChatProcessNodes(container,result,{compact});}
-  return result;
+  if(responsive)container.__chatControls=controls;
+  const output=responsive?groupChatProcessNodes(container,result,{compact}):result;
+  if(window.AssistantSurface?.online&&meta){
+    const tail=window.AssistantSurface.taskStatus?.(container,meta,rows,live);
+    if(tail)output.push(tail);
+  }
+  return output;
 }
 function chatFollowsLatest(viewport){
   return viewport.scrollHeight-viewport.scrollTop-viewport.clientHeight<110;
@@ -297,7 +322,7 @@ function captureChatActivityState(node){
   const details=node?.tagName==='DETAILS'?node:node?.querySelector('details.activity');
   if(!details)return null;
   const body=details.querySelector('.activity-body');
-  return {open:details.open,top:body?.scrollTop||0,left:body?.scrollLeft||0,cards:[...details.querySelectorAll('.chat-activity-card')].map(card=>({part:card.dataset.part,open:card.open,wrap:card.dataset.wrap,top:card.querySelector('pre').scrollTop,left:card.querySelector('pre').scrollLeft}))};
+  return {open:details.__disclosureAnimation?details.__disclosureTarget:details.open,top:body?.scrollTop||0,left:body?.scrollLeft||0,cards:[...details.querySelectorAll('.chat-activity-card')].map(card=>({part:card.dataset.part,open:card.open,wrap:card.dataset.wrap,top:card.querySelector('pre').scrollTop,left:card.querySelector('pre').scrollLeft}))};
 }
 function restoreChatActivityState(node,state){
   if(!state)return;
@@ -370,6 +395,7 @@ function renderChatActivityLabel(heading,row,provider='codex'){
     stats.textContent='+'+row.activityFiles.reduce((sum,file)=>sum+file.added,0)+' −'+row.activityFiles.reduce((sum,file)=>sum+file.removed,0);
     heading.append(label,stats);
   }else heading.append(label);
+  if(globalThis.window?.AssistantSurface?.online)window.AssistantSurface.activity(heading,label,row,chatActivityIconKind(row,provider));
 }
 // One history gesture backfills bounded native rows until ordinary dialogue appears.
 // Native pages stay bounded; collect before rendering once, preserving a manual
@@ -392,6 +418,7 @@ async function readChatHistoryBatch(read,before,{known=new Set(),current=()=>tru
 // unchanged rows: even reattaching the same node resets nested scroll areas.
 function syncChatMessageNodes(container,nodes){
   const previous=new Map([...container.children].filter(node=>node.dataset.key!==undefined).map(node=>[node.dataset.key,node]));
+  if(globalThis.window?.AssistantSurface?.online&&container.matches?.('.timeline,#messages,.ds-messages'))window.AssistantSurface.newMessages(container,nodes,previous);
   const reading=new Map(),wanted=new Set(nodes);
   for(const node of nodes){
     const old=previous.get(node.dataset.key);
@@ -411,6 +438,8 @@ function syncChatMessageNodes(container,nodes){
   for(const [node,state] of reading)restoreChatActivityState(node,state);
   for(const [node,state] of container.__chatPendingReading||[])restoreChatActivityState(node,state);
   delete container.__chatPendingReading;
+  // A completed turn may remove the last pinned control without a scroll event.
+  container.closest?.('.timeline')?.__chatLocatorUpdate?.();
 }
 // All chat surfaces render native task evidence through this shared indicator.
 function renderChatProgress(node,{agentName='',active=false,waiting=false,blocked=false,connected=true,fresh=true}={}){

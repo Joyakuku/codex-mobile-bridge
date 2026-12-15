@@ -197,7 +197,7 @@ class MobileUpdateHttpTests(unittest.TestCase):
         self.assertEqual(completed(self.server.mobile_updates, job)['state'], 'ready')
         path = '/api/mobile/update/packages/' + job['id']
         self.assertEqual(self.request('GET', path)[0], 401)
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+        conn = self.private_connection(3)
         conn.request('GET', path, headers={**headers, 'Range': 'bytes=10-99'})
         response = conn.getresponse()
         self.assertEqual(response.status, 206)

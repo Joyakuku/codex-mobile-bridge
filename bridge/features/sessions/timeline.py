@@ -137,6 +137,7 @@ class Timeline:
         self.source_anchor = next((entry[0] for entry in entries[start:]
                                    if entry[2] is not None and entry[2].get('kind') != 'fileChanges' and not entry[2].get('_historyCarry')), None)
         rows, details, detail_sources, initial_users = [], {}, {}, set()
+        question_cards = set()
         file_patches = {}
         self.source_attachments = {}
         for identity, turn, message, first_user in entries[start:]:
@@ -144,6 +145,8 @@ class Timeline:
                 base = hashlib.sha256(encoded(identity[:3])).hexdigest()[:24]
                 ordinal = identity[3]
                 key = base + '-' + str(ordinal)
+                if message.get('_questionCard'):
+                    question_cards.add(key)
                 text = _message_text(message)
                 parts = text if isinstance(text, tuple) else (text,)
                 activity = message['role'] in ('activity', 'fileChanges') and not assistant_output(message)
@@ -161,8 +164,8 @@ class Timeline:
                 row.update(key=key, turnId=turn['id'], order=len(rows), version=version,
                            text=_text_slice(parts, 0, preview_limit),
                            truncated=(activity and bool(text)) or size > TEXT_PREVIEW, turnStatus=turn.get('status'),
-                           editable=turn.get('actionable', True) and first_user and message.get('kind') == 'userMessage',
-                           forkable=turn.get('actionable', True) and message['role'] == 'assistant' and message.get('phase') != 'commentary' and turn.get('status') == 'completed')
+                           editable=turn.get('actionable', True) and first_user and message.get('kind') == 'userMessage' and message.get('interaction') != 'response',
+                           forkable=turn.get('actionable', True) and message['role'] == 'assistant' and message.get('phase') != 'commentary' and key not in question_cards and turn.get('status') == 'completed')
                 row.update(_activity_parts(message))
                 if message.get('kind') == 'commandExecution' and message.get('_detailSource'):
                     source = message['_detailSource'][0]
@@ -220,7 +223,10 @@ class Timeline:
         old_keys = [row['key'] for row in self.rows]
         new_keys = [row['key'] for row in rows]
         conversation_keys, seen_process, boundary, turn_id = [], set(), 'start', None
-        for row in rows:
+        # Native question cards have their own request/response surface.
+        # Retain their original flat records and detail keys for older clients.
+        visible = [row for row in rows if row['key'] not in question_cards]
+        for row in visible:
             if row['turnId'] != turn_id:
                 boundary, turn_id = 'start', row['turnId']
             if process_row(row):
@@ -262,7 +268,7 @@ class Timeline:
         self.detail_image_evidence.clear()
         self.positions = {row['key']: i for i, row in enumerate(rows)}
         self.conversation_rows, self.process_groups, boundary, turn_id = [], {}, 'start', None
-        for row in rows:
+        for row in visible:
             if row['turnId'] != turn_id:
                 boundary, turn_id = 'start', row['turnId']
             if not process_row(row):
@@ -282,8 +288,37 @@ class Timeline:
                             r.get('timestamp'), r.get('model'), r.get('effort'))
                            for r in self.process_groups[row['key']]]
                 row['version'] = hashlib.sha256(encoded(entries)).hexdigest()[:24]
+                # A collapsed segment may span more than one page. A late
+                # failure must stay discoverable even outside the visible slice.
+                row['processCount'] = len(entries)
+                # A single page of steps need not represent the whole group.
+                # Expose just the split, so a filtered reader can skip groups
+                # without fetching hidden reasoning or command bodies.
+                row['reasoningCount'] = sum(
+                    step.get('role') == 'reasoning' or step.get('kind') == 'reasoning'
+                    for step in self.process_groups[row['key']])
+                states = {entry[2] for entry in entries if isinstance(entry[2], str)}
+                if states.intersection(('pendingApproval', 'waitingForApproval')):
+                    row['processAlert'] = 'approval'
+                elif states.intersection(('failed', 'error', 'errored')):
+                    row['processAlert'] = 'failed'
         self.conversation_positions = {row['key']: i for i, row in enumerate(self.conversation_rows)}
         self.meta = {k: v for k, v in view.items() if k != 'turns'}
+        # The conversation projection can hide a whole process behind a
+        # cursor. Carry only its live phase, never its content or permissions.
+        if view.get('connected') and view.get('status') == 'active' and view.get('turns'):
+            current = view['turns'][-1]
+            if current.get('status') == 'inProgress' and current.get('id') not in (None, '', 'history'):
+                tail = (current.get('messages') or [{}])[-1]
+                role, kind, status = tail.get('role'), tail.get('kind'), tail.get('status')
+                phase = 'running'
+                if not tail or role == 'user' or (role == 'reasoning' or kind == 'reasoning') and status not in ('failed', 'completed'):
+                    phase = 'thinking'
+                elif role == 'assistant':
+                    phase = 'thinking' if tail.get('phase') == 'commentary' and status == 'completed' else 'output'
+                elif role == 'activity' and status in ('inProgress', 'running', 'pending'):
+                    phase = 'tool'
+                self.meta['liveActivity'] = {'turnId': current['id'], 'phase': phase}
         self.meta['latestUserTurnId'] = next((t['id'] for t in reversed(view['turns'])
                                               if any(m['role'] == 'user'
                                                      and (not m.get('requestId') or m['requestId'] not in activation_ids)

@@ -220,10 +220,6 @@ class OrganizationTests(unittest.TestCase):
 
 
 class OrganizationHttpTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.record = test_bridge.password_record('correct password test')
-
     setUp = test_bridge.HttpTests.setUp
     tearDown = test_bridge.HttpTests.tearDown
     request = test_bridge.HttpTests.request

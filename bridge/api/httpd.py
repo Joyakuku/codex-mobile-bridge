@@ -24,6 +24,7 @@ from bridge.features.workspace.uploads import MAX_FILE
 from bridge.features.workspace.workspace import MAX_TRANSFER, UPLOAD_CHUNK, Workspace
 from bridge.features.workspace.preferences import transfer_settings
 from bridge.features.workspace.files import workspace_relative_path, media_type
+from bridge.features.notifications.channels import change_delivery, delivery_overview
 from bridge.features.notifications.channels import settings as notification_settings, save_settings as save_notification_settings, save_webhook_endpoint, webhook_config, publish, publish_bark, publish_pushplus, publish_webhook, visible_webhook, WebhookDeliveryError, resolved_webhook_provider
 from socketserver import TCPServer
 from urllib.parse import parse_qs, parse_qsl, urlsplit, quote
@@ -33,7 +34,7 @@ from bridge.app.service import SubmissionRejected
 from bridge.clients.uploads import DesktopUploads
 from bridge.clients.deepseek.legacy_gateway import Harness
 from bridge.clients.deepseek.legacy_proxy import proxy as harness_proxy
-from bridge.features.auth.pairing import Pairing
+from bridge.api import tailnet
 from bridge.features.auth.auth import Auth, LoginRejected
 from bridge.features.updates.mobile import MobileUpdates
 from bridge.clients.codex.ipc import IPCError
@@ -74,7 +75,7 @@ from bridge.features.sessions.sync import parse_query as sync_query, wait_for_wa
 from bridge.features.sessions.offline_delivery import DeliveryBlocked, request as delivery_request
 from bridge.features.sessions.history_transfer import HistoryTransfer, HistorySources, CHUNK_BYTES as HISTORY_CHUNK_BYTES
 
-THREAD_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})(?:/(events|send|continue-task|delivery|stop|history|respond|reconnect|cli-network|queue|catalog|settings|permissions|poll|timeline|conversation|process|changes|sync|detail|notifications|uploads|message-action|message-management|rename|pin|archive|delete|organization|compact))?$")
+THREAD_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})(?:/(events|send|composer-action|continue-task|delivery|stop|interrupt-turn|reply-request|model-choice|draft-upload|history|respond|reconnect|cli-network|queue|catalog|settings|permissions|poll|timeline|conversation|process|changes|sync|detail|notifications|uploads|message-action|message-management|rename|pin|archive|delete|organization|compact))?$")
 UPLOAD_PREVIEW_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/uploads/([0-9a-f-]{36})/preview$")
 UPLOAD_THUMB_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/uploads/([0-9a-f-]{36})/thumb$")
 DESKTOP_IMAGE_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/desktop-images/([0-9a-f]{64})$")
@@ -105,10 +106,10 @@ class GatewayServer(ThreadingHTTPServer):
     def local_access(self, value):
         self.access_policy['localAccess'] = value
 
-    def __init__(self, address, bridge, config, web_dir, data_dir=None, shared=None, *, transfer_usage=None, updates=None, display_preferences=None):
+    def __init__(self, address, bridge, config, web_dir, data_dir=None, shared=None, *, transfer_usage=None, updates=None, display_preferences=None, listener=None):
         self.display_preferences = (shared.display_preferences if shared is not None else
                                     display_preferences if display_preferences is not None else DisplayPreferences(data_dir))
-        self.address_family = socket.AF_INET6 if ':' in address[0] else socket.AF_INET
+        self.address_family = socket.AF_UNIX if isinstance(address, str) else socket.AF_INET6 if ':' in address[0] else socket.AF_INET
         self.transfer_directory = data_dir if shared is None else shared.transfer_directory
         self.auth_owner = shared is None
         self.mobile_updates_owner = shared is None and data_dir is not None
@@ -131,7 +132,7 @@ class GatewayServer(ThreadingHTTPServer):
             self.instance_id = secrets.token_hex(16)
             self.auth = Auth(config["auth"], data_dir, transfer_usage=transfer_usage)
             self.origins = set(config["origins"])
-            self.pairing = Pairing(self.auth, self.origins)
+
             self.hosts = {urlsplit(o).netloc for o in self.origins}
             self.secure_hosts = {urlsplit(o).netloc for o in self.origins if o.startswith("https://")}
             self.ui_language_path = Path(data_dir) / 'ui-language.json' if data_dir else None
@@ -141,13 +142,23 @@ class GatewayServer(ThreadingHTTPServer):
         else:
             # Listeners serve one gateway: shared sessions, pairing, limits and
             # mutable tunnel origins, with a single notification manager.
-            for name in ('bridge', 'cli_connections', 'harness', 'desktop_sessions', 'desktop_uploads', 'history_transfer', 'notifications', 'network_adaptation', 'instance_id', 'auth', 'origins', 'pairing', 'hosts', 'secure_hosts', 'web_dir', 'slots', 'terminal_sockets', 'ui_language_path'):
+            for name in ('bridge', 'cli_connections', 'harness', 'desktop_sessions', 'desktop_uploads', 'history_transfer', 'notifications', 'network_adaptation', 'instance_id', 'auth', 'origins', 'hosts', 'secure_hosts', 'web_dir', 'slots', 'terminal_sockets', 'ui_language_path'):
                 setattr(self, name, getattr(shared, name))
         self.display_gateway_id = shared.display_gateway_id if shared is not None else self.auth.gateway_id
         self._resources_closed = False
         try:
-            super().__init__(address, Handler)
-        except OSError:
+            if listener is None:
+                super().__init__(address, Handler)
+            else:
+                if (not isinstance(address, str) or listener.family != socket.AF_UNIX
+                        or listener.type != socket.SOCK_STREAM or listener.getsockname() != address
+                        or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)):
+                    raise ValueError('需要与私网网关路径一致的 Unix 监听套接字')
+                super().__init__(address, Handler, bind_and_activate=False)
+                self.socket.close()
+                self.socket = listener.dup()
+                self.server_name, self.server_port = 'localhost', 0
+        except (OSError, ValueError):
             if shared is None:
                 if self.harness:
                     self.harness.close()
@@ -191,7 +202,10 @@ class GatewayServer(ThreadingHTTPServer):
         # HTTPServer resolves the listening IP with getfqdn(), which can stall
         # startup on machines without working reverse DNS. Origins are explicit.
         TCPServer.server_bind(self)
-        self.server_name, self.server_port = self.server_address[:2]
+        if isinstance(self.server_address, str):
+            self.server_name, self.server_port = 'localhost', 0
+        else:
+            self.server_name, self.server_port = self.server_address[:2]
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
@@ -207,6 +221,15 @@ class GatewayServer(ThreadingHTTPServer):
     def process_request_thread(self, request, client_address):
         self.request_slot.held = True
         try:
+            # Verify before creating a handler or reading HTTP. A slow daemon
+            # socket may occupy one bounded worker, never the accept loop.
+            if isinstance(self.server_address, str):
+                try:
+                    tailnet.verify_proxy(request)
+                except OSError:
+                    request.close()
+                    return
+                client_address = ('127.0.0.1', 0)
             super().process_request_thread(request, client_address)
         finally:
             self.release_request_slot()
@@ -425,9 +448,14 @@ class Handler(BaseHTTPRequestHandler):
         return f"{self.server.auth.cookie_name}={token}; Path=/; HttpOnly; SameSite=Strict{lifetime}{secure}"
 
     def client(self):
+        if hasattr(self, '_device'):
+            return self._device
         return self.server.auth.client(self.client_address[0], self.headers, self.headers.get('Host') in self.server.secure_hosts)
 
     def login_session(self):
+        session = self.server.auth.get(self.token())
+        if not session or session.get('source') != 'tailscale' or session['ip'] != self.client()['ip']:
+            return None
         return self.server.auth.get(self.token(), self.client(), self.headers.get('User-Agent', ''))
 
     def token(self):
@@ -499,6 +527,16 @@ class Handler(BaseHTTPRequestHandler):
         if files:
             body['resolvedFiles'] = files
 
+    def read_attachment(self):
+        sizes = self.headers.get_all('Content-Length', [])
+        if self.headers.get('Transfer-Encoding') or len(sizes) != 1 or not sizes[0].isdigit() or not 0 < int(sizes[0]) <= MAX_FILE:
+            raise ValueError('每个附件需为 1 字节至 20 MB')
+        size = int(sizes[0])
+        data = self.rfile.read(size)
+        if len(data) != size:
+            raise ValueError('附件上传中断，请重试')
+        return data
+
     def read_json(self):
         if self.headers.get("Transfer-Encoding"):
             raise ValueError("不支持分块请求体")
@@ -552,6 +590,7 @@ class Handler(BaseHTTPRequestHandler):
         traced = operation in ('send', 'reconnect', 'message-management') or ray != '-' and path in STATIC
         self._transport_trace = {'id': secrets.token_hex(8), 'ray': ray} if traced else None
         self._session_meter = None
+        self._reconnect_mode = 'unparsed'
         self._transport_status, self._transport_written = 0, False
         started = time.monotonic()
         if traced:
@@ -564,14 +603,13 @@ class Handler(BaseHTTPRequestHandler):
                 elapsed = (time.monotonic() - started) * 1000
                 level = logging.WARNING if not self._transport_written or self._transport_status >= 400 or elapsed >= 2000 else (
                     logging.INFO if operation else logging.DEBUG)
-                LOG.log(level, 'HTTP transport id=%s ray=%s route=%s stage=response status=%d written=%s elapsed_ms=%.1f',
-                        self._transport_trace['id'], ray, operation or 'static', self._transport_status, self._transport_written, elapsed)
+                detail = ' mode=' + self._reconnect_mode if operation == 'reconnect' else ''
+                LOG.log(level, 'HTTP transport id=%s ray=%s route=%s stage=response status=%d written=%s elapsed_ms=%.1f%s',
+                        self._transport_trace['id'], ray, operation or 'static', self._transport_status, self._transport_written, elapsed, detail)
 
     def _handle_method(self, write):
         try:
-            if urlsplit(self.path).path == '/harness' or urlsplit(self.path).path.startswith('/harness/'):
-                return harness_proxy(self)
-            if not write and self.path == '/api/health':
+            if not isinstance(self.server.server_address, str) and not write and self.path == '/api/health':
                 expected = {'127.0.0.1:' + str(self.server.server_port), 'localhost:' + str(self.server.server_port)}
                 if (self.client_address[0] != '127.0.0.1' or self.connection.getsockname()[0] != '127.0.0.1'
                         or self.headers.get_all('Host', []) not in [[host] for host in expected]
@@ -579,7 +617,15 @@ class Handler(BaseHTTPRequestHandler):
                     raise PermissionError('仅允许本机状态检查')
                 return self.output(200, {'service': 'codex-mobile-bridge', 'instanceId': self.server.instance_id,
                                          'notifications': self.server.notifications is not None})
+            if not isinstance(self.server.server_address, str):
+                raise PermissionError('仅允许 Tailscale Serve')
+            self._device = tailnet.source(self.headers, self.server.secure_hosts)
+            if urlsplit(self.path).path == '/harness' or urlsplit(self.path).path.startswith('/harness/'):
+                return harness_proxy(self)
             self.check_request(write)
+            if urlsplit(self.path).path in ("/api/login", "/api/pair", "/api/connection/prove"):
+                self.close_connection = True
+                return self.output(404, {"error": "接口不存在"})
             path = urlsplit(self.path).path
             query = parse_qs(urlsplit(self.path).query)
             if not write and path == '/mobile-channel':
@@ -605,7 +651,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.static_output(path, 'font/ttf' if file.suffix == '.ttf' else 'application/octet-stream')
             if not write and path == "/api/auth":
                 session = self.login_session()
-                discovery = getattr(self.server, 'connection_discovery', None)
+                token = self.token()
+                if not session:
+                    token, session = self.server.auth.new_session(self.client()['ip'], self.headers.get('User-Agent', ''), self.client())
                 return self.output(200, {"uiLanguage": self.server.ui_language(), "authenticated": bool(session), "trustedDevice": bool(session and session.get("trustedDevice")), "csrf": session["csrf"] if session else None,
                                          "loginStatus": self.server.auth.login_status(self.client()["ip"]),
                                          "instanceId": self.server.instance_id, "cookieName": self.server.auth.cookie_name,
@@ -615,38 +663,9 @@ class Handler(BaseHTTPRequestHandler):
                                          **({'enabledClients': self.server.desktop_sessions.navigation_clients() if self.server.desktop_sessions else ['codex']} if session else {}),
                                          **({'listCacheIdentity': hashlib.sha256((self.server.instance_id + '\0' + session['csrf']).encode()).hexdigest()} if session else {}),
                                          **({"computer": {"name": socket.gethostname(), "platform": platform.system()}} if session else {}),
-                                         **({'mobileRoutes': discovery.mobile_routes(self.token())} if session and discovery and self.server.auth.mobile_client(self.headers.get('User-Agent', '')) else {}),
-                                         **({'connection': discovery.descriptor(self.token())} if session and discovery else {}),
                                          "notifications": self.server.notifications is not None,
-                                         "passwordless": self.server.auth.config.get("mode") == "none",
-                                         "transport": "poll" if self.headers.get("Host", "").endswith(".trycloudflare.com") else "sse"},
-                                   cookie=self.cookie(self.token()) if session else None)
-            if not write and path == '/api/connection/prove':
-                discovery = getattr(self.server, 'connection_discovery', None)
-                if discovery is None or not self.server.auth.permitted(self.client()['ip']):
-                    raise PermissionError('Connection discovery unavailable')
-                host = self.headers.get('Host', '')
-                target = ('https://' if host in self.server.secure_hosts else 'http://') + host
-                return self.output(200, discovery.prove(query.get('id', [''])[0], query.get('challenge', [''])[0], target, query.get('device', [None])[0]))
-            if not self.server.auth.permitted(self.client()['ip']) and path != '/api/login':
-                raise PermissionError('此 IP 已被访问规则禁止')
-            if write and path == "/api/login":
-                body = self.read_json()
-                username, password = body.get("username", ""), body.get("password", "")
-                if not isinstance(username, str) or not isinstance(password, str) or len(username) > 200 or len(password) > 1000:
-                    raise ValueError("账号或密码格式不正确")
-                token, session = self.server.auth.login(username, password, self.client()['ip'], self.headers.get('User-Agent', ''), self.client(), remember=body.get('remember'))
-                self.server.auth.logout(self.token())
-                return self.output(200, {"csrf": session["csrf"]}, cookie=self.cookie(token))
-            if write and path == '/api/pair':
-                body = self.read_json()
-                host = self.headers.get('Host', '')
-                origin = ('https://' if host in self.server.secure_hosts else 'http://') + host
-                if self.headers.get('Origin') != origin:
-                    raise PermissionError('不允许的请求来源')
-                token, session = self.server.pairing.exchange(body.get('token'), origin, self.client()['ip'], self.headers.get('User-Agent', ''), self.client())
-                self.server.auth.logout(self.token())
-                return self.output(200, {'csrf': session['csrf']}, cookie=self.cookie(token))
+                                         "passwordless": False, "transport": "sse"},
+                                   cookie=self.cookie(token))
             auth = self.authorized(write)
             if not auth:
                 return
@@ -665,6 +684,8 @@ class Handler(BaseHTTPRequestHandler):
                 return update_api.serve(self, write, auth)
             if path.startswith('/api/history-transfer/'):
                 return self.history_transfer(path, write, auth)
+            if not write and path == '/api/session-transfers/summary':
+                return self.output(200, self.server.auth.transfer_summary(self.token(), totals_only=True))
             if not write and path == '/api/session-transfers':
                 return self.output(200, self.server.auth.transfer_summary(self.token()))
             if not write:
@@ -1336,11 +1357,22 @@ class Handler(BaseHTTPRequestHandler):
                 if self.server.notifications is None:
                     raise ValueError('当前网关未启用通知服务')
                 return self.output(200, self.server.notifications.defaults(self.read_json() if write else None))
+            if path == '/api/notifications/channels/overview':
+                manager = self.server.notifications
+                if manager is None:
+                    return self.output(404, {'error': '当前网关未启用通知服务'})
+                body = self.read_json() if write else None
+                with manager.lock:
+                    overview = (change_delivery(manager, body) if write else
+                                delivery_overview(notification_settings(manager.data_dir), manager.defaults()))
+                if overview is None:
+                    return self.output(409, {'error': '通知设置已变化，请重新读取'})
+                return self.output(200, overview)
             if path == '/api/notifications/channels/common':
                 manager = self.server.notifications
                 if manager is None:
                     raise ValueError('当前网关未启用通知服务')
-                fields = ('includeTitle', 'includeAnswer', 'clickBase', 'securityEnabled', 'addressEnabled', 'addressName')
+                fields = ('thirdPartyEnabled', 'includeTitle', 'includeAnswer', 'clickBase', 'securityEnabled', 'addressEnabled', 'addressName')
                 with manager.lock:
                     if write:
                         body = self.read_json()
@@ -1447,6 +1479,79 @@ class Handler(BaseHTTPRequestHandler):
                           'permissions': {'action', 'id', 'preset', 'confirmed'}, 'cancel-queued': {'action', 'id', 'submissionId'}, 'settings': {'action', 'id', 'model', 'effort'},
                           'close': {'action', 'id'}, 'stop': {'action', 'id'},
                           'respond': {'action', 'id', 'requestId', 'response'}, 'read': set(), 'list': set()}
+                if (not write and 'queue' in query.get('view', [])) or action == 'queue-change':
+                    if write:
+                        if (set(query) != {'host'} or query['host'] != [bridge.host] or
+                                set(body) != {'action', 'id', 'temporary', 'account', 'parentAccount', 'version', 'change'} or
+                                type(body['temporary']) is not bool or not isinstance(body['change'], dict) or
+                                not all(isinstance(body[k], str) for k in ('id', 'account', 'parentAccount', 'version')) or
+                                not re.fullmatch('[a-f0-9]{64}', body['parentAccount']) or
+                                (body['account'] != 'temporary:' + body['id'] if body['temporary'] else
+                                 not re.fullmatch('[a-f0-9]{64}', body['account'])) or
+                                body['change'].get('expectedAccount') != body['account'] or
+                                body['change'].get('action') not in ('withdraw', 'reorder', 'edit', 'ignore')):
+                            raise ValueError('请核对侧聊队列操作')
+                    else:
+                        if (set(query) - {'host', 'view', 'id', 'temporary', 'version', 'receipt'} or
+                                query.get('host') != [bridge.host] or query.get('view') != ['queue'] or
+                                query.get('temporary') not in (['true'], ['false']) or
+                                any(len(query.get(k, [])) != 1 for k in ('id', 'version')) or
+                                len(query.get('receipt', [])) > 1):
+                            raise ValueError('请核对侧聊队列来源')
+                        action = 'queue-view'
+                        body = dict(id=query['id'][0], temporary=query['temporary'] == ['true'],
+                                    version=query['version'][0], receipts=query.get('receipt', []))
+                    if (not re.fullmatch('[a-f0-9]{24}', body['version']) or body['id'] == side_match[1] or
+                            not all(re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', identifier)
+                                    for identifier in [body['id'], *body.get('receipts', [])])):
+                        raise ValueError('请核对侧聊与消息编号')
+                    return self.output(200, bridge.side_chat(side_match[1], owner, action, body))
+                if not write and 'models' in query.get('view', []):
+                    if (set(query) - {'host', 'view', 'id', 'temporary', 'version', 'refresh'} or
+                            query.get('view') != ['models'] or query.get('host') != [bridge.host] or
+                            query.get('temporary') not in (['true'], ['false']) or
+                            'refresh' in query and query['refresh'] != ['true'] or
+                            len(query.get('id', [])) != 1 or len(query.get('version', [])) != 1 or
+                            not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', query['id'][0]) or
+                            query['id'][0] == side_match[1] or not re.fullmatch(r'[a-f0-9]{24}', query['version'][0])):
+                        raise ValueError('请核对侧聊模型目录')
+                    args = dict(id=query['id'][0], temporary=query['temporary'] == ['true'],
+                                version=query['version'][0], refresh='refresh' in query)
+                    return self.output(200, bridge.side_chat(side_match[1], owner, 'models', args))
+                if action == 'end-temporary' or (action in ('create', 'create-temporary') and 'version' in body):
+                    ending = action == 'end-temporary'
+                    expected = {'action', 'account', 'version'} | ({'closeVersion', 'id'} if ending else {'creationId'})
+                    if (not write or set(query) != {'host'} or query['host'] != [bridge.host] or
+                            set(body) != expected or not all(isinstance(v, str) for v in body.values()) or
+                            not re.fullmatch(r'[a-f0-9]{64}', body['account']) or
+                            not re.fullmatch(r'[a-f0-9]{24}', body['version']) or
+                            not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',
+                                             body['id' if ending else 'creationId']) or
+                            ending and (body['id'] == side_match[1] or
+                                        not re.fullmatch(r'[a-f0-9]{24}', body['closeVersion']))):
+                        raise ValueError('请核对侧聊来源与状态')
+                    fields[action] = expected
+                if action in ('interrupt-turn', 'reply-request', 'model-choice'):
+                    required = {'action', 'id', 'temporary', 'account', 'parentAccount', 'version'}
+                    model = action == 'model-choice'
+                    required.update(('catalog', 'model', 'effort') if model else ('turnId',))
+                    reply = action == 'reply-request'
+                    if reply:
+                        required.update(('requestId', 'response'))
+                    if (not write or set(query) != {'host'} or query['host'] != [bridge.host] or
+                            set(body) != required or type(body['temporary']) is not bool or
+                            not all(isinstance(body[k], str) for k in required - {'temporary', 'response'}) or
+                            not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', body['id']) or
+                            body['id'] == side_match[1] or not re.fullmatch(r'[a-f0-9]{24}', body['version']) or
+                            not re.fullmatch(r'[a-f0-9]{64}', body['parentAccount']) or
+                            (body['account'] != 'temporary:' + body['id'] if body['temporary'] else
+                             not re.fullmatch(r'[a-f0-9]{64}', body['account'])) or
+                            (not re.fullmatch(r'[a-f0-9]{24}', body['catalog']) if model else
+                             not re.fullmatch(r'[^\x00-\x1f\x7f]{1,512}', body['turnId'])) or
+                            reply and (not isinstance(body['response'], dict) or
+                                       not re.fullmatch(r'[^\x00-\x1f\x7f]{1,512}', body['requestId']))):
+                        raise ValueError('请核对侧聊任务与连接')
+                    fields[action] = required
                 if action not in fields or set(body) - fields[action] or (write and action in ('read', 'list')):
                     raise ValueError('无效侧边聊天操作')
                 return self.output(200, bridge.side_chat(side_match[1], owner, action, body))
@@ -1501,8 +1606,14 @@ class Handler(BaseHTTPRequestHandler):
                 if write:
                     if operation == 'git-action':
                         body = self.read_json()
-                        if set(body) - {'action', 'version', 'path', 'branch', 'message', 'limit'} or not {'action', 'version'} <= set(body):
+                        if set(body) - {'action', 'version', 'path', 'branch', 'message', 'limit', 'branchRevision'} or not {'action', 'version'} <= set(body):
                             raise ValueError('Git 操作请求无效')
+                        if 'branchRevision' in body:
+                            revision = body.pop('branchRevision')
+                            if (body['action'] not in ('switch-branch', 'merge') or not isinstance(revision, str)
+                                    or not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', revision)):
+                                raise ValueError('目标分支版本无效')
+                            body['branch_revision'] = revision
                         return self.output(200, bridge.workspace(thread_id, operation, body))
                     if operation != 'upload': return self.output(405, {'error': '不支持此文件操作'})
                     policy_limit = transfer_settings(self.server.transfer_directory)['clickDownloadMiB'] * 1024 * 1024
@@ -1614,6 +1725,22 @@ class Handler(BaseHTTPRequestHandler):
             if not match:
                 return self.output(404, {"error": "页面不存在"})
             thread_id, action = match.groups()
+            if action == 'model-choice':
+                if (side is not None or not hasattr(bridge, 'model_choice') or query.get('host') != [bridge.host]
+                        or len(query.get('version', [])) != 1 or not re.fullmatch(r'[a-f0-9]{24}', query['version'][0])
+                        or set(query) - {'host', 'version', 'refresh'}
+                        or 'refresh' in query and (write or query['refresh'] != ['true'])):
+                    raise ValueError('请核对模型设置目标')
+                version = query['version'][0]
+                if not write:
+                    return self.output(200, bridge.model_choice(thread_id, version, refresh='refresh' in query))
+                body = self.read_json()
+                if (not isinstance(body, dict) or set(body) != {'account', 'catalog', 'model', 'effort'}
+                        or not all(isinstance(field, str) for field in body.values())
+                        or not re.fullmatch(r'[a-f0-9]{24}', body['catalog'])
+                        or not re.fullmatch(r'[a-f0-9]{64}', body['account'])):
+                    raise ValueError('模型设置参数无效')
+                return self.output(200, bridge.model_choice(thread_id, version, body))
             if action == 'delivery':
                 if side is not None or len(query.get('host', [])) != 1 or not hasattr(bridge, 'offline_delivery'):
                     raise DeliveryBlocked('此接入暂不支持离线投递')
@@ -1639,14 +1766,33 @@ class Handler(BaseHTTPRequestHandler):
                 if not hasattr(bridge, 'organization'):
                     raise ValueError('此客户端暂未提供原生项目与分区')
                 return self.output(200, bridge.organization(thread_id, self.read_json() if write else None))
+            if action == 'draft-upload':
+                fields = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                child = 'child' in fields
+                allowed = {'host', 'id', 'version'} | ({'name'} if write else set())
+                if child:
+                    if self.server.auth.config.get('mode') == 'none':
+                        raise PermissionError('侧边聊天需要启用网关密码保护')
+                    allowed.update(('child', 'temporary'))
+                if (side is not None or fields.get('host') != [bridge.host] or set(fields) != allowed
+                        or not hasattr(bridge, 'side_draft_upload' if child else 'draft_upload')
+                        or any(len(values) != 1 for values in fields.values())
+                        or not re.fullmatch(r'[a-f0-9]{24}', fields['version'][0])
+                        or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', fields['id'][0])):
+                    raise ValueError('请核对附件目标')
+                if child and (fields['temporary'] not in (['true'], ['false']) or fields['child'][0] == thread_id or
+                              not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', fields['child'][0])):
+                    raise ValueError('请核对侧聊附件目标')
+                target = (thread_id, fields['child'][0], fields['temporary'] == ['true']) if child else (thread_id,)
+                args = (*target, fields['version'][0], fields['id'][0])
+                upload = bridge.side_draft_upload if child else bridge.draft_upload
+                if not write:
+                    return self.output(200, upload(*args))
+                if self.headers.get_all('Content-Type') != ['application/octet-stream']:
+                    raise ValueError('请核对附件格式')
+                return self.output(200, upload(*args, fields['name'][0], self.read_attachment()))
             if write and action == 'uploads':
-                sizes = self.headers.get_all('Content-Length', [])
-                if self.headers.get('Transfer-Encoding') or len(sizes) != 1 or not sizes[0].isdigit() or not 0 < int(sizes[0]) <= MAX_FILE:
-                    raise ValueError('每个附件需为 1 字节至 20 MB')
-                size = int(sizes[0])
-                data = self.rfile.read(size)
-                if len(data) != size:
-                    raise ValueError('附件上传中断，请重试')
+                data = self.read_attachment()
                 return self.output(200, bridge.side_attachment(thread_id, side, 'put', query.get('id', [''])[0], query.get('name', [''])[0], data) if side is not None else bridge.upload(thread_id, query.get('id', [''])[0], query.get('name', [''])[0], data))
             if action == 'notifications':
                 if getattr(bridge, 'capabilities', {}).get('notifications') is False:
@@ -1713,6 +1859,12 @@ class Handler(BaseHTTPRequestHandler):
             body = self.read_json()
             if action == "message-action":
                 result = bridge.message_action(thread_id, body)
+            elif action == 'composer-action':
+                if (side is not None or query != {'host': [bridge.host]} or not hasattr(bridge, 'composer_action')
+                        or not isinstance(body, dict) or set(body) != {'action', 'account', 'version', 'id', 'objective'}
+                        or not all(isinstance(value, str) for value in body.values())):
+                    raise ValueError('输入框操作无效')
+                result = bridge.composer_action(thread_id, body)
             elif action == "send":
                 result = bridge.send(thread_id, body.get("text"), body.get("id", ""), body.get("mode", "send"),
                                      body.get("skills", []), work_mode=body.get("workMode"),
@@ -1744,6 +1896,26 @@ class Handler(BaseHTTPRequestHandler):
                 if set(body) != {'id'} or not isinstance(body.get('id'), str):
                     raise ValueError('上下文压缩请求无效')
                 result = bridge.compact(thread_id, body['id'])
+            elif action == 'reply-request':
+                if (side is not None or set(query) != {'host'} or query['host'] != [bridge.host] or
+                        not hasattr(bridge, 'reply_request') or
+                        set(body) != {'requestId', 'version', 'account', 'response'} or
+                        not isinstance(body['response'], dict) or
+                        not all(isinstance(body[k], str) for k in ('requestId', 'version', 'account')) or
+                        not re.fullmatch(r'[^\x00-\x1f\x7f]{1,512}', body['requestId']) or
+                        not re.fullmatch(r'[a-f0-9]{24}', body['version']) or
+                        not re.fullmatch(r'[a-f0-9]{64}', body['account'])):
+                    raise ValueError('请核对当前请求与连接')
+                result = bridge.reply_request(thread_id, body['requestId'], body['version'], body['account'], body['response'])
+            elif action == 'interrupt-turn':
+                if (side is not None or set(query) != {'host'} or query['host'] != [bridge.host] or
+                        not hasattr(bridge, 'interrupt_turn') or set(body) != {'turnId', 'version', 'account'} or
+                        not all(isinstance(value, str) for value in body.values()) or
+                        not re.fullmatch(r'[^\x00-\x1f\x7f]{1,512}', body['turnId']) or
+                        not re.fullmatch(r'[a-f0-9]{24}', body['version']) or
+                        not re.fullmatch(r'[a-f0-9]{64}', body['account'])):
+                    raise ValueError('请核对当前任务与连接')
+                result = bridge.interrupt_turn(thread_id, body['turnId'], body['version'], body['account'])
             elif action == "stop":
                 result = bridge.interrupt(thread_id)
             elif action == "history":
@@ -1757,6 +1929,7 @@ class Handler(BaseHTTPRequestHandler):
                 if 'rebuild' in body and (body.get('rebuild') is not True or body.get('activate') is not True or set(body) != {'activate', 'rebuild'}):
                     raise ValueError('重建连接请求无效')
                 if body.get('activate') is True:
+                    self._reconnect_mode = 'rebuild' if body.get('rebuild') else 'activate'
                     if hasattr(bridge, 'reconnect_session'):
                         session = bridge.reconnect_session(thread_id, rebuild=bool(body.get('rebuild')))
                     else:
@@ -1764,9 +1937,11 @@ class Handler(BaseHTTPRequestHandler):
                         session = bridge.rebuild_connection(thread_id) if body.get('rebuild') else bridge.activate(thread_id)
                     result = {'ok': True, 'connected': session.connected}
                 elif body.get('progressive'):
+                    self._reconnect_mode = 'progressive'
                     bridge.session(thread_id, background=True, force=True)
                     result = {'ok': True}
                 else:
+                    self._reconnect_mode = 'view'
                     result = bridge.view(thread_id, background=True, force=True)
             elif action == "queue":
                 result = bridge.cancel_queued(thread_id, body.get("id", ""))

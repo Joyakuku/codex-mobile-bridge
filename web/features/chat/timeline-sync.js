@@ -55,7 +55,7 @@ class ChatTimelineSync {
   }
   active(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.foreground()&&this.target.authorized?.()!==false;}
   previewActive(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.visible()&&this.target.authorized?.()!==false;}
-  dispose(){this.initial?.cancel();window.BridgeSyncPrefetch?.settled(this.target.scope,this.target.focusToken);this.cancelWatch();window.removeEventListener('bridge-cache-cleared',this.onClear);}
+  dispose(){this.target.measure?.dispose();this.initial?.cancel();window.BridgeSyncPrefetch?.settled(this.target.scope,this.target.focusToken);this.cancelWatch();window.removeEventListener('bridge-cache-cleared',this.onClear);}
   unavailable(error){return [404,405,501].includes(error.status);}
   invalidate(turnIds){
     this.clearRevision++;
@@ -69,7 +69,7 @@ class ChatTimelineSync {
     this.paint({history:true});this.host.syncNotice?.();
   }
   async read(mode,params={},source='manual',signal){
-    const revision=this.clearRevision;
+    const revision=this.clearRevision,attempt=mode==='recent'?this.target.measure?.capture():null;
     // A repaint may replace a reply while its chunk is still being read. Share
     // only that ordinary body read, never file patches or cancellable requests.
     const key=mode==='body'&&params.fileIndex===undefined&&!signal&&this.active()
@@ -87,6 +87,7 @@ class ChatTimelineSync {
     if(mode==='body'&&page&&page.version!==params.version&&revision===this.clearRevision&&this.active()){
       this.resume();throw Error(timelineText('消息内容已变化，请重试'));
     }
+    if(attempt&&revision===this.clearRevision)this.target.measure.received(page,attempt);
     return revision===this.clearRevision?page:null;
   }
   async start(source='manual'){
@@ -238,6 +239,7 @@ class ChatTimelineSync {
       this.before=page.before;this.hasMore=!!page.hasMore;
     }
     this.paint({cached:cached||!!pending&&!!this.host.cached,history});
+    if(!history)this.target.measure?.applied(page,cached);
     this.host.readFeedback?.contentChanged();
     if(!cached&&!history&&!pending)this.host.readFeedback?.finish();
     if(!cached&&!pending){
@@ -371,7 +373,9 @@ class ChatTimelineSync {
   watching(){return this.active()&&!this.target.offline&&!window.OfflineChatReader?.enabled;}
   async recoverConnection(){
     const meta=this.value?.session||this.value?.meta,access=meta?.access;
-    if(!this.watching()||this.host.cached||!this.target.reconnectUrl||meta?.connected!==false||access?.source!=='desktop'||access.canReconnect===false||access.readOnly)return true;
+    if(!this.watching()||this.host.cached)return true;
+    if(meta?.connected===true)this.recoveryAt=undefined;
+    if(!this.target.reconnectUrl||meta?.connected!==false||access?.source!=='desktop'||access.canReconnect===false||access.readOnly)return true;
     if(meta.connecting||meta.activating)return false;
     const now=Date.now();
     if(this.recoveryAt!==undefined&&now-this.recoveryAt<15000)return false;

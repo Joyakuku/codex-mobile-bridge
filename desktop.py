@@ -113,8 +113,7 @@ def main():
     if args.action == 'serve':
         import run
         sys.argv = [sys.argv[0], *desktop.argv()]
-        run.main(connections=desktop.preferences()['connections'], connection_secrets=json.loads(sys.stdin.read(1000000) or '{}') if args.connection_secrets_stdin else {},
-                 defer_legacy_credentials=args.defer_legacy_credentials and sys.platform == 'darwin')
+        run.main()
         return
     try:
         if args.action == 'update-preflight':

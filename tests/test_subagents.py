@@ -8,6 +8,7 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 import test_bridge as support
+from private_workspace_http import WorkspaceEndpoint
 from bridge.app.service import Bridge
 from bridge.clients.codex.remote import RemoteStore
 
@@ -54,9 +55,7 @@ class SubagentTests(unittest.TestCase):
             self.assertEqual(call.call_args.args[1],{'thread_id':support.THREAD,'agent_id':child})
 
 
-class SubagentHttpTests(unittest.TestCase):
-    setUpClass=classmethod(support.HttpTests.setUpClass.__func__)
-    setUp=support.HttpTests.setUp;tearDown=support.HttpTests.tearDown;request=support.HttpTests.request;login=support.HttpTests.login
+class SubagentHttpTests(WorkspaceEndpoint):
     def test_auth_read_only_and_host(self):
         path='/api/sessions/'+support.THREAD+'/subagents';calls=[]
         self.server.bridge.subagents=lambda thread,agent:calls.append((thread,agent)) or {'agents':[]}

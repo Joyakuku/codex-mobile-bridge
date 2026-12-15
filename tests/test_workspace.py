@@ -1,6 +1,5 @@
 import base64
 import contextlib
-import http.client
 import io
 import json
 import os
@@ -14,6 +13,7 @@ from bridge.features.workspace.workspace import Workspace, operate, MAX_TRANSFER
 from bridge.app.service import Bridge
 from bridge.clients.codex.remote import RemoteStore
 import test_bridge as support
+from private_workspace_http import WorkspaceEndpoint
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -168,23 +168,18 @@ class WorkspaceTests(unittest.TestCase):
             with self.assertRaises(ValueError): Bridge.workspace(bridge, support.THREAD, 'preview', {'path': '../project/hello.txt'})
 
 
-class WorkspaceHttpTests(unittest.TestCase):
-    setUpClass = classmethod(support.HttpTests.setUpClass.__func__)
-    request = support.HttpTests.request
-    login = support.HttpTests.login
-
+class WorkspaceHttpTests(WorkspaceEndpoint):
     def setUp(self):
-        support.HttpTests.setUp(self)
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory(dir=support.ROOT / '.tmp'); self.root = Path(self.temp.name)
         self.server.bridge.workspace = lambda thread, action, params: operate(str(self.root), action, params)
         self.path = '/api/sessions/' + support.THREAD + '/workspace'
 
-    def tearDown(self): support.HttpTests.tearDown(self); self.temp.cleanup()
+        self.addCleanup(self.temp.cleanup)
 
     def raw(self, path, data, headers):
-        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
-        connection.request('POST', path, body=data, headers={'Origin': self.origin, **headers})
-        response = connection.getresponse(); result = response.status, json.loads(response.read()); connection.close(); return result
+        status, _, result = self.exchange('POST', path, data, {'Content-Type': 'application/octet-stream', **headers})
+        return status, json.loads(result)
 
     def test_info_path_is_authenticated_and_workspace_bounded(self):
         (self.root / 'target.txt').write_text('target')
@@ -230,14 +225,36 @@ class WorkspaceHttpTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b'text')
         self.assertEqual(self.raw(target, b'changed', auth)[0], 400)
 
+    def test_native_folder_identity_and_explicit_download_keep_the_same_zip_across_ranges(self):
+        import zipfile
+        from urllib.parse import quote
+        auth = self.login()
+        name = '资料 &scope=host'
+        directory = self.root / name
+        directory.mkdir()
+        (directory / 'example.txt').write_bytes(b'original')
+        path = self.path + '/download?host=local&path=' + quote(name, safe='')
+        status, _, info = self.request('GET', path + '&info=1', headers=auth)
+        self.assertEqual((status, info['path'], info['name'], info['kind'], info['size']), (200, name, name, 'directory', None))
+        self.assertGreater(info['clickDownloadMiB'], 0)
+        download = path + '&explicit=1&archive=1'
+        status, headers, prefix = self.exchange('GET', download, headers={**auth, 'Range': 'bytes=0-31'})
+        self.assertEqual((status, len(prefix)), (206, 32))
+        (directory / 'example.txt').write_bytes(b'changed')
+        status, more, suffix = self.exchange('GET', download, headers={
+            **auth, 'Range': 'bytes=32-', 'If-Range': headers['ETag']})
+        self.assertEqual((status, more['ETag']), (206, headers['ETag']))
+        with zipfile.ZipFile(io.BytesIO(prefix + suffix)) as archive:
+            self.assertEqual(archive.read(name + '/example.txt'), b'original')
+
     def test_authenticated_binary_download_and_no_overwrite(self):
         auth = self.login(); data = b'\0binary\xff'; target = self.path + '/upload?path=test.apk'
         self.assertEqual(self.raw(target, data, auth)[0], 200)
         self.assertEqual(self.raw(target, b'changed', auth)[0], 400)
-        connection = http.client.HTTPConnection('127.0.0.1', self.port)
-        connection.request('GET', self.path + '/download?path=test.apk', headers=auth)
-        response = connection.getresponse(); self.assertEqual(response.status, 200)
-        self.assertIn('attachment', response.getheader('Content-Disposition')); self.assertEqual(response.read(), data); connection.close()
+        status, headers, binary = self.exchange('GET', self.path + '/download?path=test.apk', headers=auth)
+        self.assertEqual(status, 200)
+        self.assertIn('attachment', headers['Content-Disposition'])
+        self.assertEqual(binary, data)
         self.assertEqual(self.request('GET', self.path + '/download?path=../outside', headers=auth)[0], 403)
 
     def test_static_assets_and_invalid_host(self):

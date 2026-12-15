@@ -29,7 +29,7 @@ class DesktopUploadHTTP(unittest.TestCase):
         self.manager.call.return_value = {'session': {'id': 'native'}}
 
     def binary(self, method, path, data=None, headers=None):
-        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+        connection = self.private_connection(3)
         connection.request(method, path, data, {'Origin': self.origin, **(headers or {})})
         response = connection.getresponse()
         result = response.status, dict(response.getheaders()), response.read()

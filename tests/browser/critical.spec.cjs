@@ -55,24 +55,46 @@ test('select choices retain focus without a residual outline in every host',asyn
       await ready(page,'session-menu');await page.waitForFunction(()=>document.querySelectorAll('#sessions .session').length>0);
       await page.evaluate(native=>document.documentElement.classList.toggle('bridge-mobile',native),host!=='browser');
       expect(await page.evaluate(()=>BridgeHost.kind())).toBe(host);
-      const select=page.locator('#list-mode');await select.focus();await page.keyboard.press('ArrowDown');
-      await select.selectOption('project');await expect(select).toBeFocused();
+      const harmony=host==='harmony';
+      if(harmony){
+        await page.locator('#ca-toggle').click();
+        await expect(page.locator('.list-heading #client-switch button').first()).toBeVisible();
+        await expect(page.locator('.client-picker-dialog')).not.toBeVisible();
+        await expect(page.locator('#list-mode')).toBeHidden();
+        await page.locator('#ca-settings').click();
+        await page.locator('.ca-categories button').nth(1).click();
+      }
+      const select=page.locator(harmony?'#appearance-theme':'#list-mode');await select.focus();await page.keyboard.press('ArrowDown');
+      await select.selectOption(harmony?{index:1}:'project');await expect(select).toBeFocused();
       const keyboard=await select.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow,value:node.value}));
       expect(keyboard.outline,host+' keyboard outline').toBe('none');expect(keyboard.shadow).toBe('none');
-      await select.tap();await page.keyboard.press('Escape');await select.selectOption('recent');await expect(select).toBeFocused();
+      await select.tap();
+      // Headless WebKit dispatches Escape to the containing dialog even when
+      // the native touch picker did not open. Re-enter the same settings page.
+      await page.keyboard.press('Escape');
+      if(harmony&&!await select.isVisible()){
+        const category=page.locator('.ca-categories button').nth(1);
+        await expect(category).toBeFocused();await category.click();await select.focus();
+      }
+      await select.selectOption(harmony?{index:0}:'recent');await expect(select).toBeFocused();
       const touch=await select.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow,value:node.value}));
       expect(touch.outline,host+' touch outline').toBe('none');expect(touch.shadow).toBe('none');
       await page.keyboard.press('Tab');expect(await select.evaluate(node=>document.activeElement===node)).toBe(false);
-      await page.evaluate(()=>document.getElementById('appearance-dialog').showModal());
-      for(const id of ['appearance-theme','appearance-density','appearance-list-density']){
-        const control=page.locator('#'+id);await control.focus();await page.keyboard.press('ArrowDown');
-        expect(await control.evaluate(node=>getComputedStyle(node).outlineStyle),host+' '+id).toBe('none');await expect(control).toBeFocused();
+      if(harmony){
+        await page.locator('.ca-top button').first().click();
+        await page.locator('.ca-top button').first().click();
+      }else{
+        await page.evaluate(()=>document.getElementById('appearance-dialog').showModal());
+        for(const id of ['appearance-theme','appearance-density','appearance-list-density']){
+          const control=page.locator('#'+id);await control.focus();await page.keyboard.press('ArrowDown');
+          expect(await control.evaluate(node=>getComputedStyle(node).outlineStyle),host+' '+id).toBe('none');await expect(control).toBeFocused();
+        }
+        await page.keyboard.press('Escape');
+        const picker=page.locator('.client-picker');await picker.focus();await page.keyboard.press('Enter');
+        await expect(page.locator('.client-picker-dialog')).toBeVisible();await page.locator('.client-picker-options [data-client-id="codex"]').press('Enter');
+        await expect(picker).toBeFocused();expect(await picker.evaluate(node=>getComputedStyle(node).outlineStyle),host+' custom client picker').toBe('none');
+        await page.keyboard.press('Enter');await page.keyboard.press('Escape');await expect(picker).toBeFocused();
       }
-      await page.keyboard.press('Escape');
-      const picker=page.locator('.client-picker');await picker.focus();await page.keyboard.press('Enter');
-      await expect(page.locator('.client-picker-dialog')).toBeVisible();await page.locator('.client-picker-options [data-client-id="codex"]').press('Enter');
-      await expect(picker).toBeFocused();expect(await picker.evaluate(node=>getComputedStyle(node).outlineStyle),host+' custom client picker').toBe('none');
-      await page.keyboard.press('Enter');await page.keyboard.press('Escape');await expect(picker).toBeFocused();
       await page.evaluate(()=>{
         document.getElementById('chat').hidden=false;document.getElementById('welcome').hidden=true;document.getElementById('app').classList.add('chat-open');
         state={status:'active',connected:true};document.getElementById('message').value='Synthetic unsent draft';composerToolbar.setCollapsed(false);
@@ -314,27 +336,23 @@ test('quota account switch stays below native connection and syncs across gatewa
   await other.close();
 });
 
-test('login status follows language changes without resetting attempts or credentials', async ({page}) => {
-  await page.route('**/api/auth', route => route.fulfill({json: {
-    authenticated: false, passwordless: false,
-    loginStatus: {attemptsRemaining: 3, attemptLimit: 5, blocked: false},
-  }}));
+test('private sign-in keeps the Tailscale recovery route across language changes without exposing password controls',async({page})=>{
+  const writes=[];
+  page.on('request',request=>{if(request.method()!=='GET')writes.push(request.url());});
+  await page.route('**/api/auth',route=>route.fulfill({json:{authenticated:false,passwordless:false,
+    loginStatus:{attemptsRemaining:3,attemptLimit:5,blocked:false}}}));
   await ready(page);
-  await page.locator('#password').fill('synthetic-unsent-password');
+  const login=page.locator('#login');
+  await expect(login).toBeVisible();
+  await expect(login.locator('input,form')).toHaveCount(0);
+  await expect(page.locator('#app')).toBeHidden();
   await page.locator('#phone-language').selectOption('en');
-  await expect(page.locator('#login-attempts')).toHaveText('Attempts remaining: 3/5; 5 consecutive failures will block this IP.');
+  await expect(login.getByRole('alert')).toHaveText('Check your Tailscale connection and reload the page.');
+  await expect(login.getByRole('link',{name:'Reconnect to the private network'})).toHaveAttribute('href','/');
   await page.locator('#phone-language').selectOption('zh');
-  await expect(page.locator('#login-attempts')).toHaveText('剩余尝试次数：3/5；连续输错 5 次将封禁此 IP。');
-  // Native/shared language changes also use the public language event.
-  await page.evaluate(() => BridgeI18n.setLanguage('en'));
-  await expect(page.locator('#login-attempts')).toHaveText('Attempts remaining: 3/5; 5 consecutive failures will block this IP.');
-  await expect(page.locator('#password')).toHaveValue('synthetic-unsent-password');
-  await expect(page.locator('#login-button')).toBeEnabled();
-  await page.evaluate(() => renderLoginStatus({attemptsRemaining: 0, attemptLimit: 5, blocked: true}));
-  await expect(page.locator('#login-attempts')).toHaveText( 'This IP is blocked. Unblock it under Login devices in the desktop gateway app.');
-  await page.locator('#phone-language').selectOption('zh');
-  await expect(page.locator('#login-attempts')).toHaveText('此 IP 已被封禁，请在电脑网关 App 的“登录设备”中解除。');
-  await expect(page.locator('#login-button')).toBeDisabled();
+  await expect(login.getByRole('alert')).toHaveText('请检查 Tailscale 私网连接后刷新页面');
+  await expect(login.getByRole('link',{name:'重新连接私网'})).toHaveAttribute('href','/');
+  expect(writes).toEqual([]);
 });
 
 test('shared composer preserves complete loading and unsupported slots', async ({page}, testInfo) => {

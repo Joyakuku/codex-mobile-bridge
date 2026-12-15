@@ -26,8 +26,8 @@ function timelineFilePath(path,cwd){
 // History and live changes share stable keys, but never share a request queue.
 class ChatTimeline {
   static clearCache(key){if(key)recentTimelinePages.delete(key);else recentTimelinePages.clear();window.BridgeChatHistoryCache?.forget(key);}
-  constructor({url, request, renderMeta, renderCachedContext, renderText, status, onAction, onFile, onAgent, onReady, canEdit = () => true, elements = {}, active = () => true, cacheKey = '', syncTarget, initialSync, updates}) {
-    Object.assign(this,{url,request,renderMeta,renderCachedContext,renderText,status,onAction,onFile,onAgent,onReady,active,cacheKey,syncTarget,updateSpec:updates});
+  constructor({url, request, canQuote=()=>true, renderMeta, renderCachedContext, renderText, status, onAction, onFile, onAgent, onReady, canEdit = () => true, elements = {}, active = () => true, cacheKey = '', syncTarget, initialSync, updates}) {
+    Object.assign(this,{url,request,canQuote,renderMeta,renderCachedContext,renderText,status,onAction,onFile,onAgent,onReady,active,cacheKey,syncTarget,updateSpec:updates});
     this.canEdit=()=>!this.cached&&canEdit();
     this.viewport=elements.viewport||document.getElementById('timeline');
     this.container=elements.container||document.getElementById('messages');
@@ -139,7 +139,7 @@ class ChatTimeline {
     this.refreshActions();
     this.restore(anchor,bottom);
   }
-  foldOptions(following=this.following){return {viewport:this.viewport,following,responsive:true,compact:this.compact,live:!this.cached&&this.active()&&!globalThis.window?.OfflineChatReader?.enabled,onDisclosure:(id,open)=>this.sync?.disclosure(id,open)};}
+  foldOptions(following=this.following){return {viewport:this.viewport,meta:this.meta,hasMore:this.hasMore,canQuote:this.canQuote?.()!==false,following,responsive:true,compact:this.compact,live:!this.cached&&this.active()&&!globalThis.window?.OfflineChatReader?.enabled,onDisclosure:(id,open)=>this.sync?.disclosure(id,open)};}
   collapseRetained(){
     for(const control of this.container.children)if(control.__chatRetained)control.__chatCollapse();
   }
@@ -165,7 +165,7 @@ class ChatTimeline {
   }
   renderSync({rows,files,before,hasMore,value,cached,history,process}){
     const retained=new Set(rows.map(row=>row.key));
-    for(const key of this.rows.keys())if(!retained.has(key)){this.rows.delete(key);this.nodes.delete(key);this.details.delete(key);}
+    for(const key of this.rows.keys())if(!retained.has(key)){this.streamScope='';this.rows.delete(key);this.nodes.delete(key);this.details.delete(key);}
     const meta=value?.meta||{requests:[]};
     if(process){before=this.before;hasMore=this.hasMore;}
     this.apply({rows,files,before,hasMore,epoch:'sync',sequence:this.sequence+1,meta},this.epoch!=='sync',history||process,cached??this.cached??!value);
@@ -209,7 +209,13 @@ class ChatTimeline {
     }catch(e){if(this.abort.signal.aborted)return;if(!window.BridgePageLifecycle?.cancelled(e)){this.readFeedback?.fail();this.status(e.message);}this.updates();}
     finally{this.starting=false;}
   }
-  historyStatus(){this.older.hidden=!this.hasMore||!!this.cached;this.older.disabled=this.busy;this.older.textContent=this.busy?timelineText('正在读取更早内容…'):this.retryCount?timelineText('历史加载失败，点击重试'):timelineText('查看更早内容');}
+  historyStatus(){
+    const hidden=!this.hasMore||!!this.cached;
+    const label=this.busy?timelineText('正在读取更早内容…'):this.retryCount?timelineText('历史加载失败，点击重试'):timelineText('查看更早内容');
+    if(this.older.hidden!==hidden)this.older.hidden=hidden;
+    if(this.older.disabled!==this.busy)this.older.disabled=this.busy;
+    if(this.older.textContent!==label)this.older.textContent=label;
+  }
   async loadOlder(count){
     if(this.cached||this.busy||!this.hasMore||this.abort.signal.aborted)return;
     this.busy=true;this.retryCount=0;this.historyStatus();
@@ -241,6 +247,41 @@ class ChatTimeline {
     }catch(e){if(this.abort.signal.aborted)return;this.retryCount=count;}
     finally{this.busy=false;if(!this.abort.signal.aborted)this.historyStatus();}
   }
+  // A nonempty, still-streaming final segment cannot introduce a new
+  // disclosure boundary. Any change to turn evidence, capability, ordering
+  // or another row must go through the full presentation pass.
+  streamContext(){
+    const m=this.meta;
+    if(!globalThis.window?.AssistantSurface?.online||!m?.connected||m.status!=='active'||m.requests?.length||
+       m.turnStatus&&m.turnStatus!=='inProgress'||
+       m.loadingHistory||m.activating||this.cached||!this.active()||window.OfflineChatReader?.enabled)return '';
+    return JSON.stringify([m.id,m.host,m.draftAccountIdentity,m.latestUserTurnId,m.turnId,m.turnStatus,
+      this.hasMore,this.canQuote(),this.canEdit(),this.compact,this.showProcess,this.showReasoning,this.showToolImages]);
+  }
+  updateStreamingTail(change,ordered){
+    if(!change||change.row!==ordered.at(-1)||this.streamCount!==ordered.length||
+       !this.streamScope||this.streamContext()!==this.streamScope)return false;
+    const {row,previous,old}=change;
+    if(this.meta.turnId&&this.meta.turnId!==row.turnId||!old||old.parentNode!==this.container||old.hidden||!old.__answerActions||old.__answerParts||
+       old.__chatProcessGroup||!previous||row.role!=='assistant'||row.phase!=='final_answer'||
+       row.turnStatus!=='inProgress'||!row.turnId||row.turnId==='history'||row.turnError||row.truncated||
+       row.forkable||row.editable||row.agentEvent||row.fileSummary||row.attachments?.length||
+       !row.text?.trim()||!previous.text?.trim()||row.turnId!==previous.turnId)return false;
+    const {text,version,...now}=row,{text:oldText,version:oldVersion,...then}=previous;
+    if(JSON.stringify(now)!==JSON.stringify(then))return false;
+    // Preserve the row shell. Replacing a timeline child invalidates sibling
+    // selectors across every previous message on long ArkWeb pages.
+    if(!old.__paintStream||this.details.has(row.key)||row.offlinePartial)return false;
+    old.__paintStream(row);
+    this.nodes.get(row.key).stamp=change.stamp;
+    const control=this.container.__chatControls?.get('turn-completion:'+row.turnId);
+    const entry=control?.__chatTurn?.rows.at(-1);
+    if(entry?.key===row.key)entry.row=row;
+    const status=window.AssistantSurface.taskStatus(this.container,this.meta,ordered,true);
+    if(status){if(status!==this.container.lastElementChild)this.container.append(status);}
+    else this.container.__taskStatus?.remove();
+    return true;
+  }
   apply(page,reset=false,history=false,cached=false){
     if(!history&&!this.sync){
       if(cached)this.renderCachedContext?.(chatSyncContextPreview(page.meta));
@@ -251,7 +292,7 @@ class ChatTimeline {
       // An empty owner-discovery response is not an empty conversation.
       if(!page.rows.length&&page.meta.loadingHistory){
         this.sequence=page.sequence;this.epoch=page.epoch;this.meta=page.meta;
-        this.renderMeta({...page.meta,files:page.files||[]});return;
+        this.renderMeta({...page.meta,files:page.files||[]});this.refreshActions();return;
       }
       reset=true;
     }
@@ -267,24 +308,39 @@ class ChatTimeline {
       this.files.set(file.id,file);
     }
     if((!history&&page.sequence>=this.sequence)||reset){this.sequence=page.sequence;this.meta=page.meta;if(!cached)this.renderMeta({...page.meta,files:[...this.files.values()]});}
+    if(!history&&!cached&&this.meta===page.meta&&!page.meta.loadingHistory)globalThis.window?.AssistantSurface?.acceptStatus?.(this.container,this.meta);
     if(!history)this.pendingRequests=!cached&&!!page.meta.requests?.length;
-    let changed=false;
+    let changed=false,tailChange=null;
+    let stream=!reset&&!history&&!cached&&!filesChanged&&!!this.streamScope&&this.meta===page.meta&&
+      page.epoch===this.epoch&&(!this.sync||page.hasMore===this.hasMore);
     for(const row of page.rows){
       const previous=this.rows.get(row.key);
       if(previous&&previous.sequence>page.sequence)continue;
       this.rows.set(row.key,{row,sequence:page.sequence});
       const {order,turnStatus,turnError,turnStartedAt,turnCompletedAt,turnCompletionKnown,...presentation}=row;
       const stamp=JSON.stringify(this.sync?[presentation,!!cached&&!!row.attachments?.length]:row),old=this.nodes.get(row.key);
+      if(stream&&old?.stamp===stamp&&this.sync&&previous){
+        const prior=previous.row;
+        if(prior.order!==order||prior.turnStatus!==turnStatus||prior.turnError!==turnError||
+           prior.turnStartedAt!==turnStartedAt||prior.turnCompletedAt!==turnCompletedAt||
+           prior.turnCompletionKnown!==turnCompletionKnown)stream=false;
+      }
       if(old?.stamp===stamp){old.node.__chatMessage=row;if(filesChanged)old.node.__refreshFileLinks?.();if(!cached&&!history)old.node.__loadReply?.();continue;}
       if(old&&previous&&previous.row.timestamp!==row.timestamp){
         const {timestamp:priorTime,...before}=previous.row,{timestamp,...after}=row;
         const actions=old.node.querySelector('.message-actions');
         if(actions&&JSON.stringify(before)===JSON.stringify(after)){
+          stream=false;
           // Late native clocks must not replace text selection or a player.
           actions.querySelector('.message-time')?.remove();renderChatMessageTime(actions,timestamp);
           old.node.__chatMessage=row;old.stamp=stamp;continue;
         }
       }
+      if(stream&&!tailChange&&old&&previous&&previous.row.timestamp===row.timestamp&&row.phase==='final_answer'&&row.turnStatus==='inProgress'){
+        tailChange={row,previous:previous.row,old:old.node,stamp};
+        continue;
+      }
+      stream=false;
       const node=this.renderRow(row);node.dataset.key=row.key;
       node.hidden=!this.rowVisible(row);changed=changed||!node.hidden;
       this.nodes.set(row.key,{node,stamp});
@@ -296,9 +352,21 @@ class ChatTimeline {
       for(const row of ordered.slice(0,-160)){this.rows.delete(row.key);this.nodes.delete(row.key);this.details.delete(row.key);}
       ordered=ordered.slice(-160);this.before=this.epoch+'.'+ordered[0].key;this.hasMore=true;this.windowRevision++;
     }
-    syncChatMessageNodes(this.container,chatNodesWithTurnCompletions(this.container,ordered.map(row=>this.nodes.get(row.key).node),ordered,this.foldOptions(bottom)));
     if(reset||history||this.sync){this.before=page.before;this.hasMore=page.hasMore;this.windowRevision++;}
-    this.refreshActions();this.historyStatus();this.restore(anchor,bottom);
+    if(stream&&this.updateStreamingTail(tailChange,ordered)){
+      changed=true;
+    }else{
+      if(tailChange&&this.nodes.get(tailChange.row.key)?.node===tailChange.old){
+        const {row,stamp}=tailChange,node=this.renderRow(row);
+        node.dataset.key=row.key;node.hidden=!this.rowVisible(row);
+        changed=changed||!node.hidden;
+        this.nodes.set(row.key,{node,stamp});
+      }
+      syncChatMessageNodes(this.container,chatNodesWithTurnCompletions(this.container,ordered.map(row=>this.nodes.get(row.key).node),ordered,this.foldOptions(bottom)));
+      this.refreshActions();
+      this.streamScope=this.streamContext();this.streamCount=ordered.length;
+    }
+    this.historyStatus();this.restore(anchor,bottom);
     this.readFeedback?.contentChanged();
     if(!cached&&!history&&!page.meta.loadingHistory)this.readFeedback?.finish();
     if(!history&&!bottom&&(changed||page.meta.requests?.length)){this.newer.textContent=page.meta.requests?.length?timelineText('有待确认请求 ↓'):timelineText('有新内容 ↓');this.newer.hidden=false;}
@@ -329,6 +397,11 @@ class ChatTimeline {
     const presentation=createChatMessagePresentation(row,{open,agentName:'CODEX',onProcess:(...args)=>this.sync.processAction(...args),onAgent:this.onAgent,onFile:(path,value,index)=>this.onFile?.(path,value,index,this),toolImages:this.rowHasProcessImages(row)});
     const {node,content,body,activity,toolImages}=presentation;
     if(presentation.complete)return node;
+    if(window.AssistantSurface?.enabled&&row.role==='assistant'&&['plan','planImplementation'].includes(row.kind)){
+      node.classList.add('ca-plan');
+      const label=document.createElement('strong');label.className='ca-plan-label';
+      label.textContent=timelineText('计划');content.prepend(label);
+    }
     body.__mermaidScope=this.mermaidScope;body.__mermaidIdentity=row.key;
     body.__visualizeAssistant=row.role==='assistant';
     body.__visualizeContext={key:JSON.stringify([this.cacheKey,this.url('visualizations'),row.key]),url:id=>this.url('visualizations/'+id),signal:this.abort.signal,canCompose:()=>!this.cached&&!this.abort.signal.aborted&&this.active()};
@@ -361,6 +434,9 @@ class ChatTimeline {
       restoreChatActivityState(node,reading);paintAttachments();
     };
     if(!activity)node.__refreshFileLinks=paint;
+    if(automatic&&row.phase==='final_answer'&&row.turnStatus==='inProgress'){
+      node.__paintStream=next=>{row=next;node.__chatMessage=row;paint();};
+    }
     const load=async()=>{
       if(more.disabled||this.abort.signal.aborted)return;
       if(automatic&&(this.cached&&!this.syncTarget?.offline||!this.active()||row.offlinePartial))return;
@@ -420,13 +496,16 @@ class ChatTimeline {
     })();
   }
   refreshActions(){
+    if(!this.onAction)return;
+    const allowed=this.canEdit();
     for(const [key,{node}] of this.nodes){
-      const row=this.rows.get(key)?.row,bar=node.querySelector('.message-actions');if(!bar||!row)continue;
-      if(!this.onAction)continue;
+      const row=this.rows.get(key)?.row;
+      if(!row?.editable&&!row?.forkable)continue;
+      const bar=node.querySelector('.message-actions');if(!bar)continue;
       const add=(action,label,disabled)=>setChatMessageAction(bar,{className:action==='fork'?'message-fork':'message-edit',label,disabled,onClick:()=>this.onAction(action,row,this)});
-      for(const action of bar.querySelectorAll('.message-edit,.message-fork'))action.hidden=!this.canEdit();
-      if(row.editable&&this.canEdit()){const latest=this.meta?.latestUserTurnId===row.turnId;add(latest?'edit':'edit-fork',latest?'编辑并重新发送':'编辑并新建分支',row.turnStatus==='inProgress'||latest&&this.meta?.status==='active');}
-      if(row.forkable&&this.canEdit())add('fork','从这里分支',false);
+      for(const action of bar.querySelectorAll('.message-edit,.message-fork'))if(action.hidden===allowed)action.hidden=!allowed;
+      if(row.editable&&allowed){const latest=this.meta?.latestUserTurnId===row.turnId;add(latest?'edit':'edit-fork',latest?'编辑并重新发送':'编辑并新建分支',row.turnStatus==='inProgress'||latest&&this.meta?.status==='active');}
+      if(row.forkable&&allowed)add('fork','从这里分支',false);
       window.BridgeMessageUI?.label(node);
     }
   }
@@ -471,7 +550,7 @@ class ChatTimeline {
           through=page.next||'';
           if(!through){this.updateAfter=snapshot;return;}
         }while(!this.abort.signal.aborted);
-      }catch(e){if(!this.abort.signal.aborted){this.readFeedback?.fail();this.status(timelineText('重新连接中'));return false;}}
+      }catch(e){if(!this.abort.signal.aborted){globalThis.window?.AssistantSurface?.invalidateStatus?.(this.container);this.readFeedback?.fail();this.status(timelineText('重新连接中'));return false;}}
     },{active:()=>this.active()&&!this.abort.signal.aborted});
   }
 }

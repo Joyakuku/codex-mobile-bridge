@@ -57,9 +57,9 @@ class IOSReleaseBuildTests(unittest.TestCase):
         with zipfile.ZipFile(archive) as result:
             self.assertEqual(set(result.namelist()), set(builder.REQUIRED_SOURCES))
             self.assertNotIn('mobile/ios/secret.p12', result.namelist())
-            self.assertIn('native/bridge-vnt/Cargo.toml', result.namelist())
-            self.assertIn('native/bridge-vnt/vendor/vnt-core/LICENSE', result.namelist())
-        self.assertIn('native/bridge-vnt', listing.call_args.args[0])
+            self.assertIn('mobile/harmony/tsnet/go.mod', result.namelist())
+            self.assertIn('mobile/harmony/tsnet/LICENSE.tailscale', result.namelist())
+        self.assertIn('mobile/harmony/tsnet', listing.call_args.args[0])
 
     def test_source_zip_requires_all_project_resources(self):
         names = self.sources()[1:]
@@ -86,7 +86,7 @@ class IOSReleaseBuildTests(unittest.TestCase):
             (bundle/'Info.plist').write_bytes(plistlib.dumps(info))
             (bundle/bundle.stem).write_bytes(b'fixture executable')
         for name in ('mobile-ui.js', 'mobile-clipboard.js', 'mobile-system-bars.js', 'channel-link.js', 'mobile-offline.js',
-                     'offline-shell/manifest.json', 'offline-shell/index.html', 'offline-shell/bootstrap.js', 'offline-shell/app.js', 'codex.png', 'claude.png', 'deepseek.png', 'zcode.png', 'LICENSE', 'NOTICE', 'LICENSE.upstream', 'VNT-Apache-2.0.txt', 'Mobile-NOTICE.md'):
+                     'offline-shell/manifest.json', 'offline-shell/index.html', 'offline-shell/bootstrap.js', 'offline-shell/app.js', 'codex.png', 'claude.png', 'deepseek.png', 'zcode.png', 'LICENSE', 'NOTICE', 'LICENSE.tailscale'):
             (app/name).parent.mkdir(parents=True, exist_ok=True)
             (app/name).write_bytes(b'fixture resource')
         with patch.object(builder.subprocess, 'run') as native:
@@ -94,10 +94,10 @@ class IOSReleaseBuildTests(unittest.TestCase):
             self.assertEqual(native.call_count, 3)
             for call in native.call_args_list:
                 self.assertEqual(call.args[0][-2:], ['-verify_arch', 'arm64'])
-            (app/'LICENSE.upstream').unlink()
-            with self.assertRaisesRegex(RuntimeError, 'Missing iOS resource: LICENSE.upstream'):
+            (app/'LICENSE.tailscale').unlink()
+            with self.assertRaisesRegex(RuntimeError, 'Missing iOS resource: LICENSE.tailscale'):
                 builder.verify_app(app, '2.0.0', '27')
-            (app/'LICENSE.upstream').write_bytes(b'fixture upstream license')
+            (app/'LICENSE.tailscale').write_bytes(b'fixture upstream license')
             with self.assertRaisesRegex(RuntimeError, 'identity/version mismatch'):
                 builder.verify_app(app, '2.0.0', '28')
             (app/'embedded.mobileprovision').write_bytes(b'private signing profile')

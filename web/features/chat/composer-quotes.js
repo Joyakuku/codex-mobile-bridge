@@ -16,7 +16,7 @@ class ComposerQuotes {
     this.action.addEventListener('pointerdown',()=>{this.pressed=this.snapshot;});
     this.action.addEventListener('pointercancel',()=>{this.pressed=null;this.capture();});
     this.action.addEventListener('click',()=>{const selected=this.pressed||this.snapshot;this.pressed=null;if(this.valid(selected))this.add(selected.text,selected.source);this.snapshot=null;this.action.hidden=true;this.visibility();});
-    doc.addEventListener('selectionchange',()=>this.capture());
+    this.onSelection=()=>this.capture();doc.addEventListener('selectionchange',this.onSelection);
     messages.addEventListener('bridge-compose-quote',event=>{
       if(!messages.contains(event.target)||!event.target.isConnected||!event.target.closest('.message.assistant,.message.user'))return;
       this.quoteMessage(event.detail?.getText,event.detail?.source,event.target);
@@ -28,6 +28,7 @@ class ComposerQuotes {
       onPrompt(text);
     });
   }
+  dispose(){this.doc.removeEventListener('selectionchange',this.onSelection);}
   identity(){return JSON.stringify(this.scope()||null);}
   available(){return !!this.scope()&&this.messages.isConnected&&!this.messages.closest('[hidden]');}
   valid(value){return !!value&&this.canQuote()&&this.available()&&value.scope===this.identity()&&value.body.isConnected&&this.messages.contains(value.body);}

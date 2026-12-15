@@ -15,6 +15,7 @@ from contextlib import closing, contextmanager, ExitStack
 from pathlib import Path
 
 ROLLOUT_TIME_BYTES = 2 * 1024 * 1024
+PROCESS_TAIL_BYTES = 8 * 1024 * 1024
 
 
 def project_root_key(path, platform=None):
@@ -900,7 +901,8 @@ class SessionStore:
                     matches.append(path)
         return matches[0] if len(matches) == 1 else None
 
-    def _index_tail(self, conn, rollout, thread_id, size, limit, segments=None, *, metadata=False, questions=False, file_changes=None):
+    def _index_tail(self, conn, rollout, thread_id, size, limit, segments=None, *, metadata=False, questions=False,
+                    file_changes=None, byte_budget=None):
         # Newer rollouts can be branches: their filename supplies the physical
         # index key, while every segment's header identifies the logical chat.
         columns = {row[1] for row in conn.execute('PRAGMA table_info(thread_items)')}
@@ -951,9 +953,20 @@ class SessionStore:
                 return None
             clause = '' if end is None else 'AND rollout_ordinal < ? AND COALESCE(updated_at_ordinal, rollout_ordinal) < ? '
             args = (segment,) if end is None else (segment, end, end)
-            rows.extend(conn.execute('SELECT ' + ', '.join(fields) + ' FROM thread_items WHERE thread_id=? '
-                                     + clause + message_filter + 'ORDER BY rollout_ordinal DESC LIMIT ?',
-                                     (*args, *filter_args, limit - len(rows) if limit is not None else -1)))
+            cursor = conn.execute('SELECT ' + ', '.join(fields) + ' FROM thread_items WHERE thread_id=? '
+                                  + clause + message_filter + 'ORDER BY rollout_ordinal DESC LIMIT ?',
+                                  (*args, *filter_args, limit - len(rows) if limit is not None else -1))
+            if byte_budget is None:
+                rows.extend(cursor)
+            else:
+                for row in cursor:
+                    payload = row['item_json']
+                    if not isinstance(payload, (str, bytes)):
+                        return None
+                    byte_budget -= len(payload.encode('utf-8') if isinstance(payload, str) else payload)
+                    if byte_budget < 0:
+                        return None
+                    rows.append(row)
             if (limit is not None and len(rows) >= limit) or not header.get('history_base'):
                 return rows
             base = header['history_base']
@@ -1227,7 +1240,11 @@ class SessionStore:
                 return indexed
         return self._history(thread_id, meta, turn_limit)
 
-    def _indexed_history(self, thread_id, meta, item_limit):
+    def indexed_process_tail(self, thread_id):
+        """Optional bounded display evidence, without a whole-rollout fallback."""
+        return self._indexed_history(thread_id, self.get(thread_id), 100, process_only=True)
+
+    def _indexed_history(self, thread_id, meta, item_limit, *, process_only=False):
         """Read the native persisted projection, without starting/resuming Codex.
 
         Internal schema support is optional. Missing/incompatible/empty indexes
@@ -1251,13 +1268,16 @@ class SessionStore:
                 segments, sources = {}, {}
                 columns = {row[1] for row in conn.execute('PRAGMA table_info(thread_turns)')}
                 has_offsets = 'rollout_byte_offset' in columns
-                rows = self._index_tail(conn, rollout, thread_id, rollout_stat.st_size, item_limit + 1, segments)
+                if process_only and hasattr(conn, 'setlimit'):
+                    conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, PROCESS_TAIL_BYTES)
+                rows = self._index_tail(conn, rollout, thread_id, rollout_stat.st_size, item_limit + 1, segments,
+                                        byte_budget=PROCESS_TAIL_BYTES if process_only else None)
                 if not rows:
                     return None
                 more = len(rows) > item_limit
                 selected = list(reversed(rows[:item_limit]))
-                metadata_rows = self._index_tail(conn, rollout, thread_id, rollout_stat.st_size,
-                                                 100, segments, metadata=True) or []
+                metadata_rows = [] if process_only else self._index_tail(
+                    conn, rollout, thread_id, rollout_stat.st_size, 100, segments, metadata=True) or []
                 turns, headers = {}, {}
 
                 def header_for(row):
@@ -1296,6 +1316,12 @@ class SessionStore:
                     if item.get('type') in ('agentMessage', 'assistantMessage', 'userMessage', 'steeringUserMessage') and item.get('timestamp') is None:
                         item.update(_indexed_item_clock(row, item.get('id')))
                     turns[row['turn_id']]['items'].append(item)
+                if process_only:
+                    # No separate file patch query, label scan, permissions,
+                    # incomplete head, or inherited runtime state for display.
+                    return {'id': thread_id, 'cwd': meta['cwd'], 'modelProvider': meta.get('model_provider'),
+                            'turns': [dict(turn, _nativeFileChanges=[]) for turn in turns.values()
+                                      if turn['_itemsComplete'] and turn['status'] == 'completed']}
                 metadata_turns = {}
                 for row in reversed(metadata_rows):
                     if not isinstance(row['item_id'], str) or not row['item_id']:

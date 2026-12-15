@@ -145,7 +145,7 @@
     const align=[['start','靠左'],['center','居中'],['end','靠右']];select(actions,'用户操作对齐','userAlign',align);select(actions,'回复操作对齐','assistantAlign',align);orderControls(actions,'actionOrder',ChatPreferences.actions,'hiddenActions');
     const process=section('中间过程');select(process,'默认折叠','processDefault',[['auto','运行中展开，完成后收起'],['open','展开'],['closed','收起']]);
     if(layout==='narrow')toggle(process,'展开用时时，同时展开思考与执行','expandProcessGroups');
-    const limit=node('label','chat-customization-row'),check=node('input');check.type='checkbox';check.checked=p.processHeight!==0;check.onchange=()=>{change('processHeight',check.checked?35:0);render();};limit.append(node('span','','限制过程区域高度'),check);process.append(limit);
+    const limit=node('label','chat-customization-row'),check=node('input');check.type='checkbox';check.checked=p.processHeight!==0;check.onchange=()=>{change('processHeight',check.checked?ChatPreferences.defaults('narrow').processHeight:0);render();};limit.append(node('span','','限制过程区域高度'),check);process.append(limit);
     if(p.processHeight)slider(process,'最大高度','processHeight',20,60,p.processHeight,'%');
     toggle(process,'默认展开输入','inputOpen');toggle(process,'默认展开输出','outputOpen');toggle(process,'代码自动换行','codeWrap');
     const workspace=section('工作区');select(workspace,'标签栏','workspaceMode',[['auto','按需显示'],['pinned','固定显示']]);orderControls(workspace,'toolOrder',ChatPreferences.tools);

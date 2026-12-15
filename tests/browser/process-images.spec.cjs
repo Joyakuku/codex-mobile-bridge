@@ -1,5 +1,7 @@
 'use strict';
 const {test,expect}=require('@playwright/test');
+// The isolated loopback Serve fixture creates a fresh self-signed certificate.
+test.use({ignoreHTTPSErrors:true});
 const {spawn}=require('node:child_process');
 const {createInterface}=require('node:readline');
 const path=require('node:path');
@@ -23,7 +25,7 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
       const url=new URL(response.url());
       if(processDetail(url))details.push(response);
     });
-    await page.goto(origin);await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');await page.locator('#login-button').click();
+    await page.goto(origin);await expect(page.locator('#app')).toBeVisible();
     const selected=page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'});
     const initialized=legacy?page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/changes')):null;
     await selected.click();await expect(page.locator('#messages')).toContainText('Answer 89');

@@ -343,12 +343,15 @@ class Auth:
             if self._owns_usage:
                 self.usage.close()
 
-    def transfer_summary(self, token):
+    def transfer_summary(self, token, *, totals_only=False):
         with self.lock:
             key = self.key(token)
             session = self.sessions.get(key)
             if not self._closed and session and self.valid(session):
-                return self.usage.summary(session.get('transferOwner', key))
+                login = session.get('transferOwner', key)
+                return self.usage.totals(login) if totals_only else self.usage.summary(login)
+        if totals_only:
+            raise PermissionError('登录已失效')
         return {'totalBytes': 0, 'totalReusedBytes': 0, 'sessions': []}
 
     def record_transfer(self, key, provider, host, session_id, title, size, *, method='', host_label='', reused_bytes=0):

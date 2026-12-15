@@ -20,7 +20,7 @@ class TransportTests(unittest.TestCase):
 
     def test_fast_cloudflare_asset_keeps_id_without_routine_info_records(self):
         headers = {'CF-Ray': 'abcdef0123456789-SIN'}
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+        conn = self.private_connection(3)
         self.addCleanup(conn.close)
         # Python 3.9 has assertLogs but not assertNoLogs.
         with self.assertLogs('bridge.api.httpd', level='INFO') as captured:
@@ -66,7 +66,7 @@ class TransportTests(unittest.TestCase):
             return original(writer, data)
         with self.assertLogs('bridge.api.httpd', level='INFO') as logs, patch.object(socketserver._SocketWriter, 'write', interrupted):
             with self.assertRaises(http.client.IncompleteRead):
-                connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+                connection = self.private_connection(3)
                 self.addCleanup(connection.close)
                 connection.request('POST', '/api/sessions/' + test_bridge.THREAD + '/send',
                     json.dumps({'id': 'ab7bd811-51aa-4a8c-b89f-4ad4d64c0ac0', 'text': 'PRIVATE_MESSAGE', 'mode': 'send'}),

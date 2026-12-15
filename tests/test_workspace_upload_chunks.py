@@ -210,7 +210,7 @@ class ChunkHttpTests(unittest.TestCase):
 
     def raw(self, path, data, headers):
         import http.client
-        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+        connection = self.private_connection(10)
         try:
             try: connection.request('POST', path, body=data, headers={'Origin': self.origin, **headers})
             except BrokenPipeError: pass  # A header-level rejection can arrive before the body is sent.
@@ -291,10 +291,10 @@ class ChunkHttpTests(unittest.TestCase):
         self.assertEqual(self.send(auth, identifier, 'start')[0], 200)
         query = urlencode(dict(path='large.bin', uploadId=identifier, uploadAction='append',
                                total=30 * CHUNK, offset=0, digest=hashlib.sha256(b'x' * CHUNK).hexdigest()))
-        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        connection = self.private_connection(5)
         try:
-            connection.putrequest('POST', self.path + '/upload?' + query)
-            for key, value in {'Origin': self.origin, 'Content-Length': str(CHUNK), **auth}.items():
+            connection.putrequest('POST', self.path + '/upload?' + query, skip_host=True)
+            for key, value in {**self.proxy_headers, 'Origin': self.origin, 'Content-Length': str(CHUNK), **auth}.items():
                 connection.putheader(key, value)
             connection.endheaders(); connection.send(b'x' * 32768)
             connection.sock.shutdown(socket.SHUT_WR)

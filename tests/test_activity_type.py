@@ -19,6 +19,13 @@ def project(messages, sequence=1):
 
 
 class NativeActivityTypes(unittest.TestCase):
+    def test_native_plan_is_readable_without_expanding_tool_history(self):
+        for full in (True, False):
+            row = normalize_item({'id': 'p', 'type': 'plan', 'text': '## Tasks\n1. Read'}, include_body=full)
+            self.assertEqual((row['role'], row['text'], row['activityType']), ('assistant', '## Tasks\n1. Read', 'plan'))
+            self.assertNotIn('_detailSource', row)
+            self.assertEqual(normalize_item({'type': 'functionCall', 'name': 'update_plan'}, include_body=full)['role'], 'activity')
+
     def test_codex_file_operation_tags_distinguish_create_delete_edit_move_and_mixed_patches(self):
         for change, expected in (
                 ({'kind': {'type': 'add'}, 'diff': 'new content'}, 'file-create'),

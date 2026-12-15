@@ -146,7 +146,7 @@ class VisualizeHttpTests(unittest.TestCase):
     login = support.HttpTests.login
 
     def raw(self, path, headers=None):
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+        conn = self.private_connection(3)
         try:
             conn.request('GET', path, headers=headers or {})
             response = conn.getresponse()

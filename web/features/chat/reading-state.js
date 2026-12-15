@@ -25,12 +25,12 @@ class ChatReadingFeedback {
     const text=this.state==='error'?'暂未更新，点击重试':this.hasContent()?'正在刷新…':'正在加载…';
     this.button.textContent=window.BridgeI18n?.t(text)||text;
     this.button.disabled=this.state!=='error';
-    this.root.classList.add('is-visible');
+    this.root.classList.add('is-visible');this.root.parentElement?.__chatLocatorUpdate?.();
   }
   contentChanged(){if(this.root.classList.contains('is-visible'))this.render();}
-  finish(){clearTimeout(this.timer);this.state=null;this.root.classList.remove('is-visible');}
-  fail(){clearTimeout(this.timer);this.state='error';this.render();}
-  dispose(){this.disposed=true;clearTimeout(this.timer);this.root.remove();}
+  finish(){clearTimeout(this.timer);this.state=null;this.root.classList.remove('is-visible');this.root.parentElement?.__chatLocatorUpdate?.();}
+  fail(){window.AssistantSurface?.invalidateStatus?.(this.root.parentElement);clearTimeout(this.timer);this.state='error';this.render();}
+  dispose(){this.disposed=true;clearTimeout(this.timer);this.root.parentElement?.__chatLocatorUpdate?.();this.root.remove();}
 }
 
 // Transport chunks are an implementation detail. Only body identity/version and

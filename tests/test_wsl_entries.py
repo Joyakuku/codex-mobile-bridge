@@ -357,6 +357,7 @@ class WslSessionTests(unittest.TestCase):
 
     def test_disable_after_http_upload_headers_rejects_delayed_body(self):
         from bridge.api.httpd import Handler
+        from test_private_gateway import HOST, PROXY_HEADERS
         root = Path(self.temp.name)/'project'
         root.mkdir()
         self.entry.store = SimpleNamespace(get=lambda _: {'cwd': str(root)})
@@ -378,13 +379,16 @@ class WslSessionTests(unittest.TestCase):
         handler = Handler.__new__(Handler)
         handler.path = '/api/sessions/' + self.identifier + '/workspace/upload?host=' + self.entry.host + '&path=late.txt'
         handler.headers = Message()
+        for name, value in PROXY_HEADERS.items():
+            handler.headers[name] = value
         handler.headers['Content-Length'] = '7'
         handler.rfile = SimpleNamespace(read=body)
         handler.check_request = Mock()
         handler.client = lambda: {'ip': '127.0.0.1'}
         handler.authorized = lambda _: {'csrf': 'fixture'}
         handler.output = Mock()
-        handler.server = SimpleNamespace(bridge=SimpleNamespace(for_host=entries.get),
+        handler.server = SimpleNamespace(server_address=str(Path(self.temp.name) / 'serve.sock'), secure_hosts={HOST},
+            bridge=SimpleNamespace(for_host=entries.get),
             transfer_directory=Path(self.temp.name),
             desktop_sessions=SimpleNamespace(require_enabled=lambda _: None),
             auth=SimpleNamespace(permitted=lambda _: True, config={'mode': 'password'}))
@@ -659,6 +663,11 @@ class WslSessionTests(unittest.TestCase):
                          [{'threadId': self.identifier, 'excludeTurns': True}])
         self.assertEqual(self.entry.send(self.identifier, 'synthetic input', identifier, work_mode='default'), result)
         self.assertEqual(sum(m == 'turn/start' for m, _ in self.entry.server.calls), 1)
+        # Both sends may schedule a live refresh. Keep the fixture open until
+        # the worker releases the session, just as the real daemon would be.
+        session = self.entry.session(self.identifier, attach=False)
+        with session.condition:
+            self.assertTrue(session.condition.wait_for(lambda: not session.refreshing, timeout=2))
 
     def test_offline_delivery_revalidates_wsl_account_before_receipt_and_native_send(self):
         from bridge.features.sessions.offline_delivery import DeliveryBlocked

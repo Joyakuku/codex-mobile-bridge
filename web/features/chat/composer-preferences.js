@@ -19,9 +19,10 @@ const composerTools = Object.freeze(
     { id: 'sendMode', label: '发送方式', zone: 'more', display: 'text' },
     { id: 'plan', label: '计划模式', zone: 'more' },
     { id: 'goal', label: '目标模式', zone: 'more' },
-  ].map(Object.freeze),
+  ].filter(tool => tool.id !== 'quota' || typeof BridgeHost === 'undefined' || BridgeHost.kind?.() !== 'harmony').map(Object.freeze),
 );
-const composerSubmitTool = Object.freeze({ id: 'submit', label: '发送按钮', display: 'both' });
+const assistantComposer=typeof BridgeHost!=='undefined'&&BridgeHost.kind?.()==='harmony';
+const composerSubmitTool = Object.freeze({ id: 'submit', label: '发送按钮', display: assistantComposer?'icon':'both' });
 const composerToolIds = Object.freeze(composerTools.map((tool) => tool.id));
 const composerZones = Object.freeze([
   'topLeft',
@@ -37,6 +38,10 @@ const composerPreferenceModes =
     : composerFollowUpModes;
 
 function defaultComposerLayout() {
+  if(assistantComposer)return {
+    topLeft:[],topRight:[],bottomLeft:['more','model'],bottomRight:['context'],
+    more:['attachments','permissions','skills','collapse','sendMode','plan','goal'],
+  };
   return Object.fromEntries(
     composerZones.map((zone) => [
       zone,
@@ -50,7 +55,7 @@ function composerPreset(id) {
   if (id === 'single') {
     layout.topLeft = [];
     layout.topRight = [];
-    layout.bottomLeft = ['more', 'model', 'quota'];
+    layout.bottomLeft = ['more', 'model', 'quota'].filter(id => composerToolIds.includes(id));
     layout.bottomRight = ['context', 'attachments'];
     layout.more = ['permissions', 'collapse', 'skills', 'sendMode', 'plan', 'goal'];
     display.collapse = 'hidden';

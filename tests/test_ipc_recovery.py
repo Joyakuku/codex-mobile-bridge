@@ -8,6 +8,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
+from bridge.features.network.updates import UpdateBroker
 from bridge.clients.codex.ipc import DesktopIPC, IPCError
 from bridge.clients.codex.desktop_host import _Follower
 import test_bridge
@@ -111,6 +112,182 @@ class RecoveryTests(unittest.TestCase):
                 self.bridge._call(session, 'thread-follower-start-turn', {})
             request.assert_called_once()
         self.assertFalse(session.connected)
+
+    @unittest.skipIf(os.name == 'nt', 'Unix IPC replacement')
+    def test_shared_subscription_recovers_idle_owner_without_a_phone_poll(self):
+        session = self.bridge.session(THREAD)
+        self.assertEqual(session.viewers, 0)
+        broker = UpdateBroker()
+        spec = [{'kind': 'session', 'id': THREAD}]
+        def subscribe():
+            event = threading.Event()
+            source = broker.acquire(spec, lambda _: self.bridge.sync_watch_source(THREAD), event, owner='test')
+            self.addCleanup(broker.release, source, event)
+            return event, source[0][1]
+        self.addCleanup(broker.close)
+        ready, first = subscribe()
+        _, second = subscribe()
+        self.assertIs(first, second)
+        self.assertTrue(ready.wait(1))
+        self.fixture.state['title'] = 'Rejoined'
+        with session.condition:
+            self.fixture.client.shutdown(socket.SHUT_RDWR)
+            self.assertTrue(session.condition.wait_for(
+                lambda: session.connected and session.state['title'] == 'Rejoined', timeout=2))
+        self.assertEqual([r['method'] for r in self.fixture.requests], ['initialize', 'initialize'])
+        self.assertEqual(session.desktop_recovery_until, 0)
+        self.opened_desktop.assert_not_called()
+        broker.close()
+
+    def test_visible_owner_retries_only_when_due_and_still_registered(self):
+        session = self.bridge.session(THREAD)
+        probe, _, _ = self.bridge.sync_watch_source(THREAD)
+        self.bridge._disconnected()
+        with patch.object(self.bridge, '_refresh_async') as refresh:
+            for attr, value in [('origin', 'cli'), ('origin', 'ide'), ('runtime', 'cli'),
+                                ('activating', True), ('connecting', True), ('desktop_stream_error', 'blocked'),
+                                ('notification_connecting', True), ('retry_at', time.monotonic()+15)]:
+                with patch.object(session, attr, value):
+                    probe()
+                    refresh.assert_not_called()
+            with patch.object(self.bridge, 'accounts') as accounts:
+                accounts.check_ready.side_effect = ValueError('account switch in progress')
+                probe()
+                refresh.assert_not_called()
+            probe()
+            refresh.assert_called_once_with(session)
+            self.bridge.live.pop(THREAD)
+            probe()
+            refresh.assert_called_once_with(session)
+
+    def test_shared_source_waits_for_delayed_owner_and_stops_probing_on_release(self):
+        session = self.bridge.session(THREAD)
+        broker, wake = UpdateBroker(), threading.Event()
+        self.addCleanup(broker.close)
+        sources = broker.acquire([{'kind': 'session', 'id': THREAD}],
+                                 lambda _: self.bridge.sync_watch_source(THREAD), wake, owner='test')
+        self.assertTrue(wake.wait(1))
+        attempts = []
+        follow = self.bridge.ipc.follow
+        def delayed(*args, **kwargs):
+            attempts.append(time.monotonic())
+            if len(attempts) == 1:
+                raise IPCError('no-client-found')
+            follow(*args, **kwargs)
+        with patch.object(self.bridge.ipc, 'follow', side_effect=delayed):
+            with session.condition:
+                self.bridge._disconnected()
+                self.assertTrue(session.condition.wait_for(
+                    lambda: session.connected and not session.connecting, timeout=3))
+            self.assertEqual(len(attempts), 2)
+            self.assertGreaterEqual(attempts[1] - attempts[0], .49)
+            self.assertIsNone(session.error)
+            broker.release(sources, wake)
+            sources[0][1].thread.join(timeout=1)
+            self.assertFalse(sources[0][1].thread.is_alive())
+            self.bridge._disconnected()
+            self.assertEqual(len(attempts), 2)
+        self.opened_desktop.assert_not_called()
+        self.assertEqual([r['method'] for r in self.fixture.requests], ['initialize'])
+
+    def test_foreground_recent_retains_notification_owner_when_scan_ends(self):
+        session = self.bridge.session(THREAD)
+        session.activity_only = session.watched = True
+        with patch.object(self.bridge.ipc, 'follow') as follow:
+            self.bridge.timeline_read(THREAD, 'sync', sync_mode='recent', indexOnly=True)
+            self.assertTrue(session.activity_only)
+            before = self.bridge.timeline_read(THREAD, 'sync', sync_mode='recent')['meta']
+            self.assertTrue(self.bridge.release_notification_session(session))
+            after = self.bridge.timeline_read(THREAD, 'sync', sync_mode='recent')['meta']
+            self.assertTrue(before['connected'] and after['connected'])
+            self.assertEqual(after['access']['runtime'], 'desktop')
+            self.assertFalse(session.activity_only)
+            self.assertFalse(session.watched)
+            follow.assert_not_called()
+            self.opened_desktop.assert_not_called()
+
+    def test_notification_only_release_drops_cached_control_and_ignores_late_owner(self):
+        session = self.bridge.session(THREAD)
+        session.activity_only = session.watched = True
+        before = session.connection_epoch
+        self.assertTrue(session.timeline_view(True)['connected'])
+        self.assertTrue(self.bridge.release_notification_session(session))
+        self.assertFalse(session.timeline_view(True)['connected'])
+        self.assertEqual(session.timeline_view(True)['status'], 'notLoaded')
+        self.assertIsNone(session.owner)
+        self.assertEqual(session.connection_epoch, before + 1)
+        self.opened_desktop.assert_not_called()
+
+    def test_verified_recent_then_shared_subscription_observes_loaded_desktop_without_activation(self):
+        session = self.bridge.session(THREAD, background=True, attach=False)
+        with patch.object(self.bridge.store, 'history_revision', return_value=(1, 2, 3)), \
+                patch.object(self.bridge.store, 'history', return_value={'id': THREAD, 'cwd': '/work', 'turns': []}):
+            self.bridge.timeline_read(THREAD, 'sync', sync_mode='recent')
+            self.assertFalse(session.connected)
+            self.assertFalse(self.fixture.requests)
+            probe, _, _ = self.bridge.sync_watch_source(THREAD)
+            with patch.object(session, 'activity_only', True):
+                probe()
+                self.assertFalse(session.desktop_recovery_until)
+            probe()
+            self.assertTrue(session.desktop_recovery_until)
+            session.retry_at = 0
+            probe()
+            with session.condition:
+                self.assertTrue(session.condition.wait_for(lambda: session.connected and not session.connecting, timeout=2))
+        self.opened_desktop.assert_not_called()
+        self.assertEqual([r['method'] for r in self.fixture.requests], ['initialize'])
+
+    def test_cold_subscription_only_retries_after_an_initial_read_misses_the_owner(self):
+        session = self.bridge.session(THREAD, background=True, attach=False)
+        probe, _, _ = self.bridge.sync_watch_source(THREAD)
+        probe()
+        self.assertFalse(session.connecting)
+        self.assertEqual(self.fixture.requests, [])
+        with patch.object(self.bridge.ipc, 'follow', side_effect=IPCError('no-client-found')):
+            self.bridge.session(THREAD, background=True)
+            with session.condition:
+                self.assertTrue(session.condition.wait_for(lambda: not session.connecting, timeout=2))
+                self.assertIn('自动重试', session.error)
+        probe()
+        deadline = session.desktop_recovery_until
+        self.assertGreater(deadline, time.monotonic())
+        self.assertLess(session.retry_at - time.monotonic(), 1)
+        probe()
+        self.assertEqual(deadline, session.desktop_recovery_until)
+        self.assertFalse(session.connecting)
+        with session.condition:
+            session.retry_at = 0
+            probe()
+            self.assertTrue(session.condition.wait_for(lambda: session.connected, timeout=2))
+        self.opened_desktop.assert_not_called()
+
+    def test_late_discovery_failure_cannot_erase_a_verified_snapshot(self):
+        session = self.bridge.session(THREAD)
+        session.connected = False
+        self.bridge.ipc.hosted = True
+        def late(*args, **kwargs):
+            self.fixture.snapshot()
+            with session.condition:
+                self.assertTrue(session.condition.wait_for(lambda: session.connected, timeout=1))
+            raise IPCError('no-client-found')
+        with patch.object(self.bridge.ipc, 'owner', side_effect=late):
+            self.bridge._attach(session)
+        self.assertTrue(session.connected)
+        self.assertIsNone(session.error)
+
+    def test_repeated_handshake_loss_does_not_extend_the_fast_retry_window(self):
+        session = self.bridge.session(THREAD)
+        self.bridge._disconnected()
+        deadline = session.desktop_recovery_until
+        session.connecting = True
+        self.bridge._disconnected()
+        self.assertEqual(session.desktop_recovery_until, deadline)
+        self.assertGreater(session.retry_at, time.monotonic())
+        session.desktop_recovery_until = time.monotonic()-1
+        self.bridge._disconnected()
+        self.assertGreater(session.retry_at-time.monotonic(), 14)
+        session.connecting = False
 
     def test_observed_socket_disconnect_recovers_before_old_success_cooldown(self):
         if os.name == 'nt':

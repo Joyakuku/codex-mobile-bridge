@@ -177,7 +177,7 @@ test('native patch syntax, change colors and shared message spacing survive wrap
   expect(gaps.user.buttonHeight).toBeGreaterThanOrEqual(32);
 });
 
-test('password fallback is reachable even with an authenticated gateway session',async({page,context,baseURL})=>{
+test('a legacy password link cannot override a verified private session',async({page,context,baseURL})=>{
   const writes=[];
   await context.route('**/*',route=>{
     if(new URL(route.request().url()).origin!==baseURL)return route.abort();
@@ -185,10 +185,10 @@ test('password fallback is reachable even with an authenticated gateway session'
     return route.continue();
   });
   await page.goto('/?case=session-menu&login=password#saved-chat~local');
-  await expect(page.locator('#credentials')).toBeVisible();
-  await expect(page.locator('#app')).toBeHidden();
-  await expect(page.locator('#password')).toBeVisible();
-  expect(new URL(page.url()).searchParams.has('login')).toBe(false);
+  await expect(page.locator('#app')).toBeVisible();
+  await expect(page.locator('#credentials')).toHaveCount(0);
+  await expect(page.locator('#password')).toHaveCount(0);
+  await expect(page.locator('#login')).toBeHidden();
   expect(new URL(page.url()).hash).toBe('#saved-chat~local');
   expect(writes.filter(path=>/logout|revoke|pair/.test(path))).toEqual([]);
 });

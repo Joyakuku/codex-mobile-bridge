@@ -275,6 +275,18 @@ class SideChatServiceTests(unittest.TestCase):
             spawn.assert_not_called()
         self.assertEqual(self.fixture.state, before)
 
+    def test_directory_never_projects_temporary_history(self):
+        child = Mock(id=str(uuid.uuid4()), closed=False)
+        child.view.side_effect = AssertionError('directory must not normalize history')
+        with patch.dict(self.bridge.side_chats.chats, {support.THREAD: child}), \
+             patch.object(self.bridge.store, 'attached_children', side_effect=lambda _: []):
+            self.assertIsNone(self.bridge.side_chats.directory_entry(str(uuid.uuid4())))
+            result = self.bridge.side_chat(support.THREAD, 'phone', 'list', {})
+            self.assertEqual(result['chats'][0]['id'], child.id)
+            child.closed = True
+            self.assertFalse(self.bridge.side_chat(support.THREAD, 'phone', 'list', {})['chats'])
+            child.view.assert_not_called()
+
     def test_native_directory_does_not_discover_or_activate_an_owner(self):
         rows = [{'id': str(uuid.uuid4()), 'title': 'Native side', 'archived': 1}]
         with patch.object(self.bridge.store, 'attached_children', return_value=rows), \

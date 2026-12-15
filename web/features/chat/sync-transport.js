@@ -143,8 +143,9 @@ function beginSelectedChatSync(target,active){
   const close=()=>{if(target.scope)window.removeEventListener('bridge-cache-cleared',cleared);};
   window.BridgeSyncPrefetch?.focus(target.scope,token);
   const valid=()=>!cancelled&&!removedTurns&&(!target.authorized||target.authorized());
+  const attempt=target.measure?.capture();
   const promise=readChatSync(target,'recent',{},'manual',()=>valid()&&active()&&chatSyncForeground())
-    .then(page=>({page}),error=>({error}));
+    .then(page=>{target.measure?.received(page,attempt);return {page};},error=>({error}));
   const cache=window.BridgeChatSyncCache,epoch=cache?.epoch,generation=cache?.generation;
   // An already authorized tab can read its local preview while loading the renderer.
   const mayPreview=()=>valid()&&chatSyncVisible()&&cache?.active(target.scope)&&cache.epoch===epoch&&

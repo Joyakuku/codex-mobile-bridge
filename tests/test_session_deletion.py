@@ -1,16 +1,14 @@
 """Permanent deletion is native, scope-confirmed, and never replayed on doubt."""
 import copy
-import http.client
 import json
 import sqlite3
 import tempfile
-import threading
 import unittest
 import uuid
 from pathlib import Path
 from unittest.mock import Mock
 from types import SimpleNamespace
-from bridge.api.httpd import GatewayServer
+import private_workspace_http as private_http
 from bridge.app.lifecycle import private_json
 
 from bridge.features.sessions.create import CreationError, DeleteRejected, native_delete_error
@@ -168,34 +166,24 @@ class DeletionTests(unittest.TestCase):
         snapshot = deletion_scope(self.store, self.root)
         bridge = SimpleNamespace(deletion=Mock(return_value=snapshot))
         bridge.for_host = lambda host: bridge
-        server = GatewayServer(('127.0.0.1', 0), bridge, {'auth': {'mode': 'password'}, 'origins': []},
-                               Path(__file__).resolve().parents[1] / 'web')
-        origin = 'http://127.0.0.1:' + str(server.server_address[1])
-        server.origins.add(origin); server.hosts.add(origin.removeprefix('http://'))
-        token, session = server.auth.new_session('127.0.0.1')
-        auth = {'Cookie': server.auth.cookie_name + '=' + token, 'X-CSRF-Token': session['csrf']}
-        worker = threading.Thread(target=server.serve_forever, daemon=True); worker.start()
+        endpoint = private_http.workspace_fixture(self, bridge)
+        auth = endpoint.login()
         def request(method, body=None, headers=None):
-            connection = http.client.HTTPConnection('127.0.0.1', server.server_address[1], timeout=5)
-            connection.request(method, '/api/sessions/' + self.root + '/delete', None if body is None else json.dumps(body),
-                               {'Origin': origin, 'Content-Type': 'application/json', **(headers or {})})
-            response = connection.getresponse(); status = response.status; response.read(); connection.close()
-            return status
-        try:
-            body = {'id': str(uuid.uuid4()), 'scope': snapshot['scope'], 'confirmed': True}
-            self.assertEqual(request('GET'), 401)
-            self.assertEqual(request('POST', body, {'Cookie': auth['Cookie']}), 403)
-            self.assertEqual(request('POST', {**body, 'confirmed': False}, auth), 400)
-            self.assertEqual(request('POST', {**body, 'force': True}, auth), 400)
-            bridge.deletion.assert_not_called()
-            self.assertEqual(request('GET', headers=auth), 200)
-            self.assertEqual(request('POST', body, auth), 200)
-            bridge.deletion.assert_called_with(self.root, body['id'], body['scope'])
-            retry = [str(uuid.uuid4())]
-            self.assertEqual(request('POST', {**body, 'retry': retry}, auth), 200)
-            bridge.deletion.assert_called_with(self.root, body['id'], body['scope'], retry=retry)
-        finally:
-            server.shutdown(); server.server_close(); worker.join(timeout=2)
+            return endpoint.request(method, '/api/sessions/' + self.root + '/delete', body, headers)[0]
+
+        body = {'id': str(uuid.uuid4()), 'scope': snapshot['scope'], 'confirmed': True}
+        self.assertEqual(request('GET'), 401)
+        self.assertEqual(request('POST', body, {'Cookie': auth['Cookie']}), 403)
+        self.assertEqual(request('POST', {**body, 'confirmed': False}, auth), 400)
+        self.assertEqual(request('POST', {**body, 'force': True}, auth), 400)
+        bridge.deletion.assert_not_called()
+        self.assertEqual(request('GET', headers=auth), 200)
+        self.assertEqual(request('POST', body, auth), 200)
+        bridge.deletion.assert_called_with(self.root, body['id'], body['scope'])
+        retry = [str(uuid.uuid4())]
+        self.assertEqual(request('POST', {**body, 'retry': retry}, auth), 200)
+        bridge.deletion.assert_called_with(self.root, body['id'], body['scope'], retry=retry)
+
 
 
 if __name__ == '__main__':

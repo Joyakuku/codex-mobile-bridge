@@ -70,7 +70,7 @@ function chatSetDisclosure(details,open){
   const from=details.getBoundingClientRect().height;
   details.open=true;
   const to=open?details.scrollHeight:details.querySelector('summary').getBoundingClientRect().height;
-  if(!details.animate||matchMedia('(prefers-reduced-motion: reduce)').matches){details.open=open;return;}
+  if(!details.animate||matchMedia('(prefers-reduced-motion: reduce)').matches){details.__disclosureAnimation=null;details.style.overflow='';details.open=open;return;}
   details.style.overflow='hidden';
   const animation=details.animate([{height:from+'px'},{height:to+'px'}],{duration:200,easing:'ease-out'});
   details.__disclosureAnimation=animation;
@@ -148,12 +148,23 @@ function createChatMessagePresentation(row,{open=false,agentName='',provider='co
 function setChatMessageAction(bar,{className,label,onClick,disabled=false}){
   let button=bar.querySelector('.'+className);
   if(!button){button=document.createElement('button');button.type='button';button.className='plain '+className;bar.insertBefore(button,bar.querySelector('.message-time'));}
-  button.textContent=BridgeI18n.t(label);button.disabled=disabled;button.onclick=onClick;return button;
+  const text=BridgeI18n.t(label);
+  if(button.textContent!==text)button.textContent=text;
+  if(button.disabled!==disabled)button.disabled=disabled;
+  button.onclick=onClick;return button;
 }
 function renderChatMessageActions(node,row,{readText,onQuote,actions=[]}){
   const bar=document.createElement('div');bar.className='message-actions';
-  const copy=setChatMessageAction(bar,{className:'message-copy',label:'复制',onClick:()=>window.BridgeMessageUI?.copy(readText,copy)});
-  if(['user','assistant'].includes(row.role))setChatMessageAction(bar,{className:'message-quote',label:'引用',onClick:onQuote||(()=>node.dispatchEvent(new CustomEvent('bridge-compose-quote',{bubbles:true,detail:{getText:readText,source:row.key}})))});
+  const grouped=window.AssistantSurface?.online&&row.role==='assistant';
+  // The turn pass supplies the full answer only once all boundaries are known.
+  if(grouped)node.__answerSource=readText;
+  const readAnswer=grouped?()=>node.__answerText?.():readText;
+  const copy=setChatMessageAction(bar,{className:'message-copy',label:'复制',onClick:()=>window.BridgeMessageUI?.copy(readAnswer,copy)});
+  if(['user','assistant'].includes(row.role))setChatMessageAction(bar,{className:'message-quote',label:'引用',onClick:onQuote?()=>onQuote(readAnswer):()=>node.dispatchEvent(new CustomEvent('bridge-compose-quote',{bubbles:true,detail:{getText:readAnswer,source:row.key}}))});
+  if(grouped){
+    node.__answerActions=[copy,bar.querySelector('.message-quote')];
+    for(const button of node.__answerActions)button.hidden=true;
+  }
   for(const action of actions)setChatMessageAction(bar,action);
   renderChatMessageTime(bar,row.timestamp);node.append(bar);window.BridgeMessageUI?.label(node);return bar;
 }
@@ -168,6 +179,21 @@ function setChatProcessVisibility(nodes,open){
   }
 }
 function groupChatProcessNodes(container,nodes,{compact}){
+  const assistant=window.AssistantSurface?.online===true;
+  // A new visible prose segment ends the preceding run, even before the turn finishes.
+  // Track the boundary on the group so streaming edits never undo a manual reopen.
+  const finished=new Set();
+  if(assistant){
+    const proseTurns=new Set();
+    for(let i=nodes.length-1;i>=0;i--){
+      const node=nodes[i],row=node.__chatMessage;
+      if(!row||node.hidden)continue;
+      if(row.role==='assistant'&&!chatActivityKind(row)&&!row.fileSummary&&!row.agentEvent&&
+          !['loading','placeholder','contextCompaction','syncProcessPage'].includes(row.kind)&&row.text?.trim()){
+        proseTurns.add(row.turnId);
+      }else if(proseTurns.has(row.turnId)&&chatTurnProcessRow(row))finished.add(node);
+    }
+  }
   const groups=container.__chatGroups||new Map(),next=new Map(),result=[];
   // A changed first row creates a new group. Restore its children's offsets
   // only after that group is attached; detached layouts clamp them to zero.
@@ -185,6 +211,7 @@ function groupChatProcessNodes(container,nodes,{compact}){
       const region=document.createElement('div');region.className='chat-process-group-region';
       const body=document.createElement('div');body.className='chat-process-group-body';region.append(body);inner.append(toggle,region);group.append(inner);
       chainChatProcessScroll(body);
+      window.AssistantSurface?.observeProcess?.(body);
       Object.assign(group,{__body:body,__toggle:toggle,__region:region,__open:true});
       group.__setOpen=open=>{group.__open=open;group.__paint();};
       toggle.onclick=()=>group.__setOpen(!group.__open);
@@ -192,25 +219,32 @@ function groupChatProcessNodes(container,nodes,{compact}){
     group.dataset.key=key;group.__prose=prose;
     if(group.__compact&&!compact)group.__compactScroll=group.__body.scrollTop;
     const resized=group.__compact!==compact;group.__compact=compact;
+    const ended=assistant&&!prose&&run.some(node=>finished.has(node));
+    if(ended&&!group.__segmentEnded){
+      group.__segmentEnded=true;
+      if(!run.some(node=>['failed','error','pendingApproval','waitingForApproval'].includes(node.__chatMessage.status)))group.__open=false;
+    }
+    const segment=assistant&&!prose;
     group.__paint=()=>{
-      const open=!group.__compact||group.__prose||group.__count<2||group.__open;
-      group.classList.toggle('is-wide',!group.__compact);group.classList.toggle('is-closed',!open);
+      const open=group.__prose||group.__open||(!segment&&(!group.__compact||group.__count<2));
+      group.classList.toggle('is-wide',!group.__compact&&!segment);group.classList.toggle('is-closed',!open);
       group.__toggle.setAttribute('aria-expanded',String(open));group.__region.inert=!open;
-      const label=document.createElement('span');label.textContent=BridgeI18n.t('思考与执行')+' '+group.__count;group.__toggle.replaceChildren(chatProcessIcon('process'),label);
+      const label=document.createElement('span');label.textContent=BridgeI18n.t('思考与执行')+(assistant?' · '+group.__count+(BridgeI18n.language()==='en'?'':' 项'):' '+group.__count);group.__toggle.replaceChildren(chatProcessIcon('process'),label);
     };
     group.__count=run.filter(node=>!node.hidden&&node.__chatMessage?.kind!=='syncProcessPage').length;
     group.classList.toggle('is-prose',prose);group.classList.toggle('is-single',group.__count<2);
-    group.__toggle.hidden=prose||group.__count<2;
+    group.__toggle.hidden=prose||!group.__count||(!segment&&group.__count<2);
     const closed=run.some(node=>node.classList.contains('chat-process-collapsed'));
     const control=run.find(node=>node.__chatTurnControl)?.__chatTurnControl;
     const status=control?.__chatTurn?.status;
     // Only initialize at the completion boundary or for a newly loaded group.
     // Routine history refreshes must retain independent manual group choices.
-    if(status==='completed'&&!control.__chatRetained&&(group.__turnStatus!==status||group.__chatTurnControl!==control))group.__open=control.__chatGroupOpen??(window.BridgeChatCustomization?.preferences(container)?.expandProcessGroups===true);
+    if(!segment&&status==='completed'&&!control.__chatRetained&&(group.__turnStatus!==status||group.__chatTurnControl!==control))group.__open=control.__chatGroupOpen??(window.BridgeChatCustomization?.preferences(container)?.expandProcessGroups===true);
     group.__turnStatus=status;
     for(const node of run){node.__chatProcessGroup=group;node.classList.remove('chat-process-collapsed');node.inert=false;node.removeAttribute('aria-hidden');}
     group.__chatTurnControl=control;
     const top=group.__body.scrollTop,left=group.__body.scrollLeft;
+    if(assistant&&!prose)window.AssistantSurface.timeline(run);
     syncChatMessageNodes(group.__body,run);group.__body.scrollTop=top;group.__body.scrollLeft=left;
     group.__paint();if(resized&&compact)group.__body.scrollTop=group.__compactScroll||0;setChatProcessVisibility([group],control?.__chatOpen??!closed);
     next.set(key,group);result.push(group);run=[];

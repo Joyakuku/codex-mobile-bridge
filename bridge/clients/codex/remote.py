@@ -1,7 +1,9 @@
 """Read existing App SSH metadata; turns still use the desktop's IPC owner."""
 import base64
 import copy
+from concurrent.futures import Future
 from contextlib import contextmanager
+from functools import lru_cache
 import json
 import sqlite3
 import os
@@ -11,6 +13,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import zlib
 from pathlib import Path, PurePath
 
 from bridge.clients.codex.catalog import CatalogError, CatalogIdentityChanged
@@ -147,6 +150,16 @@ def ssh_cli_probe(alias, value):
         client.close()
 
 
+@lru_cache(maxsize=1)
+def _history_reader(archive, store):
+    # Only the static, stand-alone reader is cached. Keep the selected home,
+    # thread and all other arguments outside the compressed source.
+    source = ('import types\n_bridge_index_archive=types.ModuleType("bridge_native_saved_index")\n'
+              + 'exec(' + repr(archive) + ', _bridge_index_archive.__dict__)\n' + store)
+    packed = base64.b64encode(zlib.compress(source.encode('utf-8')))
+    return ('import base64,zlib\nexec(zlib.decompress(base64.b64decode(' + repr(packed) + ')))\n')
+
+
 class RemoteStore:
     def __init__(self, alias):
         self.alias = alias
@@ -158,6 +171,7 @@ class RemoteStore:
         self.poll_lock = threading.Lock()
         self.poll_results = {}
         self.poll_pending = set()
+        self.revision_reads = {}
 
     def poll(self, method, args, ttl=15):
         """Passive discovery returns promptly even during the first SSH timeout."""
@@ -187,9 +201,8 @@ class RemoteStore:
         raise RemoteUnavailable('正在后台读取 SSH 主机；本机会话可正常使用。')
 
     def call(self, method, args, *, home=None):
-        source = ('import types\n_bridge_index_archive=types.ModuleType("bridge_native_saved_index")\n'
-                  + 'exec(' + repr(source_text('features/sessions/index_archive.py')) + ', _bridge_index_archive.__dict__)\n'
-                  + source_text('features/sessions/store.py'))
+        source = _history_reader(source_text('features/sessions/index_archive.py'),
+                                 source_text('features/sessions/store.py'))
         suffix = ('\nimport os\nhome_source = "environment" if os.environ.get("CODEX_HOME") else "default"\n'
                   's = SessionStore(' + ('Path(' + repr(str(home)) + ')' if home is not None else
                     'Path(os.environ.get("CODEX_HOME", str(Path.home()/".codex")))') + ')\n'
@@ -231,7 +244,28 @@ class RemoteStore:
         return self.call('get', {'thread_id': thread_id})
 
     def history_revision(self, thread_id):
-        return self.call('history_revision', {'thread_id': thread_id})
+        # An overlapping subscription and recent read may share one probe.
+        # Never reuse a completed result, or hold a lock across SSH.
+        with self.poll_lock:
+            pending = self.revision_reads.get(thread_id)
+            if pending is None:
+                pending = self.revision_reads[thread_id] = Future()
+                leader = True
+            else:
+                leader = False
+        if not leader:
+            return copy.deepcopy(pending.result())
+        try:
+            value = self.call('history_revision', {'thread_id': thread_id})
+        except BaseException as error:
+            with self.poll_lock:
+                del self.revision_reads[thread_id]
+            pending.set_exception(error)
+            raise
+        with self.poll_lock:
+            del self.revision_reads[thread_id]
+        pending.set_result(value)
+        return value
 
     def question_replies(self, thread_id):
         return self.call('question_replies', {'thread_id': thread_id})

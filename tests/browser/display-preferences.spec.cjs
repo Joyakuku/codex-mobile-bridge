@@ -1,5 +1,7 @@
 'use strict';
 const {test,expect}=require('@playwright/test');
+// The isolated loopback Serve fixture creates a fresh self-signed certificate.
+test.use({ignoreHTTPSErrors:true});
 const {spawn}=require('node:child_process');
 const fs=require('node:fs'),path=require('node:path');
 
@@ -16,7 +18,6 @@ test.afterAll(async()=>{
 });
 
 async function open(page,connection,legacy){
-  await page.context().addCookies([{...connection.cookie,url:connection.origin}]);
   const loggedOut=route=>route.fulfill({json:{authenticated:false,passwordless:false}});
   await page.route('**/api/auth',loggedOut);
   await page.goto(connection.origin);await page.waitForFunction(()=>window.BridgeAppearance&&window.BridgeDisplayPreferences&&document.getElementById('bootstrap-status')?.hidden);
@@ -36,7 +37,7 @@ async function open(page,connection,legacy){
 const remote=page=>page.evaluate(async()=> (await fetch('/api/display-preferences')).json());
 const font=(page,layout='narrow')=>page.evaluate(layout=>BridgeAppearance.get().chatLayouts[layout].fontSize,layout);
 
-test('real authenticated origins share saved UI and toolbar styles while other gateways stay separate',async({page,context},info)=>{
+test('real authenticated origins share saved UI and toolbar styles while other gateways stay separate',async({page,browser},info)=>{
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await open(page,proof.direct,{fontSize:19});
   expect((await remote(page)).values.appearance.fontSize).toBe(19);
@@ -56,27 +57,32 @@ test('real authenticated origins share saved UI and toolbar styles while other g
   await page.evaluate(()=>composerToolbar.preferences.update({followUpMode:'steer',display:{model:'both'}}));
   await expect.poll(async()=> (await remote(page)).values['composer-preferences']?.followUpMode).toBe('steer');
 
-  const cloud=await context.newPage();cloud.on('pageerror',error=>errors.push(error.message));
-  await open(cloud,proof.cloud,{fontSize:12});
-  expect(new URL(cloud.url()).origin).not.toBe(new URL(page.url()).origin);
-  expect(await font(cloud)).toBe(22);
-  expect(await cloud.evaluate(()=>BridgeAppearance.get().chatLayouts.narrow.toolOrder[0])).toBe('terminal');
-  expect(await cloud.evaluate(()=>BridgeAppearance.get().chatLayouts.narrow.expandProcessGroups)).toBe(true);
-  expect(await cloud.evaluate(()=>composerToolbar.preferences.value.followUpMode)).toBe('steer');
-  await cloud.evaluate(()=>{const value=BridgeAppearance.get();value.chatLayouts.narrow.fontSize=24;value.chatLayouts.narrow.expandProcessGroups=false;BridgeAppearance.commit(value);});
-  await expect.poll(()=>font(page)).toBe(24);
-  await expect.poll(()=>font(cloud)).toBe(24);
-  await expect.poll(()=>page.evaluate(()=>BridgeAppearance.get().chatLayouts.narrow.expandProcessGroups)).toBe(false);
-  await cloud.evaluate(()=>BridgeChatCustomization.open());
-  await cloud.getByRole('dialog',{name:'自定义界面'}).getByRole('button',{name:'窄屏',exact:true}).click();
-  await cloud.screenshot({path:info.outputPath('cloud-shared-customization.png')});
-  await cloud.getByRole('dialog',{name:'自定义界面'}).getByRole('button',{name:'取消',exact:true}).click();
+  // Cookies are shared across ports. Use a second browser profile so
+  // the simulated device cannot replace the first device's cookie.
+  const peer=await browser.newPage({ignoreHTTPSErrors:true,viewport:page.viewportSize()});
+  try{
+    peer.on('pageerror',error=>errors.push(error.message));
+    await open(peer,proof.peer,{fontSize:12});
+    expect(new URL(peer.url()).origin).not.toBe(new URL(page.url()).origin);
+    expect(await font(peer)).toBe(22);
+    expect(await peer.evaluate(()=>BridgeAppearance.get().chatLayouts.narrow.toolOrder[0])).toBe('terminal');
+    expect(await peer.evaluate(()=>BridgeAppearance.get().chatLayouts.narrow.expandProcessGroups)).toBe(true);
+    expect(await peer.evaluate(()=>composerToolbar.preferences.value.followUpMode)).toBe('steer');
+    await peer.evaluate(()=>{const value=BridgeAppearance.get();value.chatLayouts.narrow.fontSize=24;value.chatLayouts.narrow.expandProcessGroups=false;BridgeAppearance.commit(value);});
+    await expect.poll(()=>font(page)).toBe(24);
+    await expect.poll(()=>font(peer)).toBe(24);
+    await expect.poll(()=>page.evaluate(()=>BridgeAppearance.get().chatLayouts.narrow.expandProcessGroups)).toBe(false);
+    await peer.evaluate(()=>BridgeChatCustomization.open());
+    await peer.getByRole('dialog',{name:'自定义界面'}).getByRole('button',{name:'窄屏',exact:true}).click();
+    await peer.screenshot({path:info.outputPath('peer-shared-customization.png')});
+    await peer.getByRole('dialog',{name:'自定义界面'}).getByRole('button',{name:'取消',exact:true}).click();
 
-  const other=await context.newPage();await open(other,proof.other,{fontSize:14});
-  expect((await remote(other)).gatewayId).not.toBe((await remote(page)).gatewayId);
-  expect(await font(other)).toBeNull();
-  expect(await other.evaluate(()=>BridgeAppearance.get().fontSize)).toBe(14);
-  expect(await font(page)).toBe(24);
-  await open(page,proof.direct);expect(await font(page)).toBe(24);
-  expect(errors).toEqual([]);
+    const other=await page.context().newPage();await open(other,proof.other,{fontSize:14});
+    expect((await remote(other)).gatewayId).not.toBe((await remote(page)).gatewayId);
+    expect(await font(other)).toBeNull();
+    expect(await other.evaluate(()=>BridgeAppearance.get().fontSize)).toBe(14);
+    expect(await font(page)).toBe(24);
+    await open(page,proof.direct);expect(await font(page)).toBe(24);
+    expect(errors).toEqual([]);
+  }finally{await peer.close();}
 });

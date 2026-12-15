@@ -77,6 +77,59 @@ def text_content(content):
     return ""
 
 
+def _without_desktop_context(content):
+    """Drop only complete Codex context blocks, never arbitrary mentions or quoted examples."""
+    if not isinstance(content, list):
+        return content
+    visible = []
+    for block in content:
+        if isinstance(block, dict) and block.get('type') in ('input_text', 'inputText', 'text'):
+            text = block.get('text')
+            if isinstance(text, str) and text.startswith(('# AGENTS.md instructions for ', '<environment_context>')):
+                # StoredString holds only a preview. Inspect the actual closing
+                # tag without materializing other large history leaves.
+                tail = text.slice(max(0, text.chars - 128), text.chars) if isinstance(text, StoredString) else text[-128:]
+                if (re.match(r'^# AGENTS\.md instructions for [^\r\n]+\r?\n\s*<INSTRUCTIONS>\s*', text) and
+                        tail.rstrip().endswith('</INSTRUCTIONS>')):
+                    continue
+                if (text.startswith('<environment_context>') and tail.rstrip().endswith('</environment_context>')
+                        and re.search(r'<(?:cwd|current_date|timezone|sandbox_mode|filesystem|workspace_roots|shell)>', text)):
+                    continue
+        visible.append(block)
+    return visible if len(visible) != len(content) else content
+
+
+def _same_user_text(left, right):
+    # Stored strings may share a preview while differing after the first 1 KiB.
+    if isinstance(left, StoredString) or isinstance(right, StoredString):
+        if isinstance(left, StoredString) and isinstance(right, StoredString):
+            return left.chars == right.chars and left.digest == right.digest
+        stored, plain = (left, right) if isinstance(left, StoredString) else (right, left)
+        return stored.chars == len(plain) and stored.slice(0, stored.chars) == plain
+    return left == right
+
+
+def _conversation_items(items, accepted=()):
+    visible = []
+    for item in items:
+        # Accepted/client-tagged input is positive evidence of a real user
+        # message, even if someone pasted a complete instruction document.
+        if item.get('type') == 'userMessage' and not request_id(item):
+            content = item.get('content')
+            filtered = _without_desktop_context(content)
+            if filtered is not content:
+                if accepted:
+                    original = text_content(content)
+                    if any(_same_user_text(original, text_content(entry.get('content'))) for entry in accepted):
+                        visible.append(item)
+                        continue
+                if not filtered:
+                    continue
+                item = {**item, 'content': filtered}
+        visible.append(item)
+    return visible
+
+
 def request_id(item):
     """Return the bridge submission id attached to a desktop user message."""
     return item.get("clientId") or item.get("clientUserMessageId") or item.get("client_id")
@@ -241,6 +294,11 @@ def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer
             _, images = extract(content)
             if images:
                 row['attachments'] = images
+        return row
+    # Native Codex plans are readable Markdown, even in the lightweight
+    # timeline. A tool invocation such as update_plan remains an activity.
+    if kind == "plan" and isinstance(item.get("text"), str):
+        row.update(role="assistant", title="计划", text=item["text"])
         return row
     if not include_body and kind not in ('userMessage', 'steeringUserMessage', 'agentMessage', 'assistantMessage', 'error', 'planImplementation'):
         titles = {'reasoning': '思考摘要', 'commandExecution': '执行命令', 'fileChange': '文件变更',
@@ -489,19 +547,97 @@ def prepend_saved_process(live_turns, saved_turns):
             turn.pop('itemsComplete', None)
 
 
+def _delegated_input(item):
+    """Only a native Desktop delegation envelope can open a displayed turn."""
+    if (item.get('type') != 'functionCallOutput' or item.get('namespace') != 'codex_app'
+            or item.get('name') not in ('create_thread', 'send_message_to_thread')
+            or not isinstance(item.get('id'), str) or not item['id']):
+        return None
+    output = item.get('output')
+    if isinstance(output, dict) and output.get('truncated') is False:
+        output = output.get('text')
+    if not isinstance(output, str):
+        return None
+    match = re.fullmatch(
+        r'<codex_delegation>\s*<source_thread_id>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+        r'</source_thread_id>\s*<input>(.*?)</input>\s*</codex_delegation>\s*', output, re.DOTALL)
+    if not match or not match[1].strip() or '</input>' in match[1] or '<input>' in match[1]:
+        return None
+    return match[1]
+
+
+def condensed_completion(turn):
+    """A terminal event can report only accepted inputs and the last reply."""
+    messages = turn['messages']
+    return (turn['status'] == 'completed' and turn.get('actionable') and turn.get('itemsComplete', True)
+            and bool(messages) and messages[-1]['kind'] == 'agentMessage'
+            and messages[-1].get('phase') == 'final_answer' and not messages[-1].get('_questionCard')
+            and all(row['kind'] == 'userMessage' for row in messages[:-1]))
+
+
+def restore_indexed_process(live, saved):
+    """Fill gaps in a display projection only. Never merge owner state or requests."""
+    if not all(live.get(k) and live[k] == saved.get(k) for k in ('id', 'cwd', 'provider')):
+        return
+    by_id = {turn['id']: turn for turn in saved['turns']}
+    if len(by_id) != len(saved['turns']) or len({t['id'] for t in live['turns']}) != len(live['turns']):
+        return
+    for turn in live['turns']:
+        prior = by_id.get(turn['id'])
+        if (not prior or not condensed_completion(turn) or prior['status'] != 'completed'
+                or not prior.get('itemsComplete', True) or not prior.get('actionable')
+                or (turn.get('startedAt') and prior.get('startedAt') and turn['startedAt'] != prior['startedAt'])):
+            continue
+        current, recorded = turn['messages'], prior['messages']
+        if len(recorded) <= len(current):
+            continue
+        # Require the exact ordered user/answer sequence. A different final,
+        # removed input, extra answer or ambiguous native id invalidates the join.
+        if any(not isinstance(m.get('id'), str) or not m['id'] or m.get('_syntheticId')
+               for m in recorded) or len({m['id'] for m in recorded}) != len(recorded):
+            continue
+        # A bare final may arrive before the observer has seen any items.
+        # Only a verified delegation can stand in for a missing opening input.
+        # Its answered-card receipts have no independent write authority.
+        bare_delegation = (len(current) == 1 and recorded[0]['kind'] == 'functionCallOutput'
+                           and recorded[0]['role'] == 'user' and recorded[0].get('_firstUser'))
+        anchors = [m for m in recorded if (m['kind'] == 'userMessage'
+                   and not (bare_delegation and m.get('interaction') == 'response')) or
+                   (m['role'] == 'assistant' and m.get('phase') != 'commentary' and not m.get('_questionCard'))]
+        if len(anchors) != len(current) or not anchors or anchors[-1] is not recorded[-1]:
+            continue
+        if any(any(a.get(k) != b.get(k) for k in ('id', 'kind', 'phase', 'text', 'attachments', 'interaction'))
+               for a, b in zip(anchors, current)):
+            continue
+        if any(m['role'] == 'user' and m['kind'] not in ('userMessage', 'functionCallOutput')
+               for m in recorded):
+            continue
+        kept = {m['id']: m for m in current}
+        messages = []
+        for message in recorded:
+            if message['id'] in kept:
+                message = dict(kept[message['id']], _firstUser=message.get('_firstUser', False))
+            elif message.get('interaction') == 'response':
+                message = {k: v for k, v in message.items() if k not in ('requestId', 'attachments')}
+            messages.append(message)
+        turn['messages'] = messages
+
+
 def normalize_state(state, connected=True, *, image_cache=None, item_limit=None, process_bodies=True,
                     retain_transfer_attachments=False, question_answers=()):
     turns = ordered_turns(state)
     # Select bodies before normalization (tool results can contain megabytes).
     # The original state remains intact for revisions, approvals and commands.
-    counts = [len(items_array(turn.get('items'))) for turn in turns] if item_limit is not None else []
+    visible_items = [_conversation_items(items_array(turn.get('items')), turn.get('_nativeUserMessages'))
+                     for turn in turns]
+    counts = [len(items) for items in visible_items] if item_limit is not None else []
     skip = max(0, sum(counts) - item_limit) if item_limit is not None else 0
     window_more = skip > 0
     result = []
     for ordinal, turn in enumerate(turns):
         started_at = turn.get('turnStartedAtMs') or turn.get('startedAt')
         completed_at = turn.get('turnCompletedAtMs') or turn.get('completedAt')
-        items = items_array(turn.get("items", []))
+        items = visible_items[ordinal]
         if skip >= len(items) and skip:
             skip -= len(items)
             continue
@@ -524,6 +660,7 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                     key = (item.get('call_id', item.get('id')), 'storedToolEvent')
                     preceding_calls[key[0]] = item
                 prefix_ordinals[key] = prefix_ordinals.get(key, 0) + 1
+        delegated = _delegated_input(items[0]) if items and items_complete and not omitted and not process_bodies else None
         first_user_id = next((id(item) for item in items if item.get('type') in ('userMessage', 'steeringUserMessage')), None)
         native_original = None
         if turn.get('_nativeUserMessages'):
@@ -583,13 +720,20 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                 # card). They have no phone-visible content; omit them before
                 # timeline projection so they cannot render model/action/time rows.
                 continue
+            if kind == 'agentMessage' and isinstance(item.get('questions'), list) and item['questions']:
+                message['_questionCard'] = True
             first_user = (item.get('id') == turn['_firstUserItemId']
                           if '_firstUserItemId' in turn else id(item) == first_user_id)
+            if delegated is not None:
+                first_user = item is items[0]
+                if first_user:
+                    message = {'id': item['id'], 'kind': kind, 'role': 'user', 'text': delegated,
+                               'timestamp': item.get('timestamp') or started_at}
             if message['role'] == 'user' and message.get('timestamp') is None and first_user and started_at is not None:
                 message['timestamp'] = started_at
                 message['_timestampSource'] = 'native-turn-start'
             message['_firstUser'] = first_user
-            if first_user and native_original:
+            if first_user and native_original and delegated is None:
                 message['id'] = native_original
                 message['_nativeOriginal'] = True
                 message.pop('_syntheticId', None)
@@ -600,7 +744,7 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                 occurrences[key] = occurrences.get(key, 0) + 1
             messages.append(message)
         if not omitted and not any(x.get("role") == "user" for x in messages):
-            opening_input = turn.get("params", {}).get("input", [])
+            opening_input = _without_desktop_context(turn.get("params", {}).get("input", []))
             opening = text_content(opening_input)
             if opening:
                 messages.insert(0, normalize_item({"id": "opening-" + str(turn.get("turnId", ordinal)),

@@ -121,6 +121,9 @@ class RetainedIndexHistoryTests(unittest.TestCase):
             return json.loads(result.stdout)
         with patch('bridge.clients.codex.remote.ssh_read', side_effect=read):
             remote = RemoteStore('fixture')
+            self.assertEqual(remote.history_revision(THREAD), self.store.history_revision(THREAD))
+            self.assertLess((self.home/'injected-remote.py').stat().st_size,
+                            (ROOT/'bridge/features/sessions/store.py').stat().st_size // 2)
             snapshot = remote.transfer_snapshot(THREAD)
             turns = list(remote.transfer_index_turns(snapshot['nativeIndex']))
         self.assertEqual(snapshot['warnings'], self.store.transfer_snapshot(THREAD)['warnings'])

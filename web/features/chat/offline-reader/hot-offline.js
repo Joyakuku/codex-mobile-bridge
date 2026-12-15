@@ -189,6 +189,13 @@
   }
   window.addEventListener('offline',()=>change(false));
   window.addEventListener('online',()=>change(true));
+  window.addEventListener('bridge-private-ready',()=>{
+    // A proof started before the native proxy was ready belongs to that route.
+    // Only a fresh online response may leave offline mode or renew credentials.
+    if(!visit)return;
+    const previous=proof;proof=null;previous?.abort.abort();
+    change(true);
+  });
   window.addEventListener('codexbridge-native-offline-state',event=>{
     const available=event.detail?.networkAvailable;
     if(typeof available==='boolean')change(available);

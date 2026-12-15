@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from bridge.clients.codex.ipc import IPCError
-from bridge.clients.codex.app_server import AppServerUnavailable
+from bridge.clients.codex.app_server import AppServerUnavailable, AppServerUnsupported
 from bridge.features.sessions import model
 import test_bridge as support
 import test_codex_cli_session as cli_support
@@ -183,6 +183,23 @@ class CliContinueTests(unittest.TestCase):
         return {'resumeTurnId': 'stopped', 'turnStart': {'request': {
             'input': [], 'turnTrigger': 'resume_interrupted_task', 'clientUserMessageId': str(uuid.uuid4())}}}
 
+    def test_plan_followups_reach_native_turn_start_with_their_original_mode_and_text(self):
+        self.interrupted()
+        for trigger, mode, text in [('plan_implementation', 'default', 'Please implement the plan.'),
+                                    ('plan_feedback', 'plan', '先修订第二步')]:
+            request = {'input': [{'type': 'text', 'text': text}], 'turnTrigger': trigger,
+                       'collaborationMode': {'mode': mode, 'settings': {}}, 'clientUserMessageId': str(uuid.uuid4())}
+            def send():
+                self.sessions.call('thread-a', 'thread-follower-start-turn', {'turnStart': {'request': request}})
+            send()
+            native = [body for method, body in self.fake.sent if method == 'turn/start'][-1]
+            self.assertEqual(native, dict(request, threadId='thread-a'))
+            before = len(self.fake.sent)
+            request['collaborationMode'] = {'mode': 'plan' if mode == 'default' else 'default', 'settings': {}}
+            with self.assertRaises(AppServerUnsupported):
+                send()
+            self.assertNotIn('turn/start', [method for method, _ in self.fake.sent[before:]])
+
     def test_native_empty_trigger_is_preserved_and_active_runtime_blocks_it(self):
         params = self.interrupted()
         self.sessions.call('thread-a', 'thread-follower-start-turn', params)
@@ -279,7 +296,7 @@ class HostedContinueTests(unittest.TestCase):
 class ContinueHttpTests(unittest.TestCase):
     def test_continuation_requires_login_csrf_and_exact_operation_body(self):
         fixture = support.HttpTests()
-        fixture.setUpClass(); fixture.setUp(); self.addCleanup(fixture.tearDown)
+        self.addCleanup(fixture.doCleanups); fixture.setUp()
         calls = []
         fixture.server.bridge.resume_task = lambda *args: calls.append(args) or {'status': 'accepted'}
         path = '/api/sessions/' + support.THREAD + '/continue-task'

@@ -27,7 +27,7 @@ DEFAULTS = {'enabled': False, 'server': 'https://ntfy.sh', 'topic': '', 'token':
             'webhookEnabled': False, 'webhookUrl': '', 'webhookHeaders': {},
             'webhookProvider': 'auto', 'webhookSignEnabled': False, 'webhookSignSecret': '',
             'webhookBodyTemplate': '{\n  "event": "{{event}}",\n  "title": "{{title}}",\n  "body": "{{body}}",\n  "session_name": "{{session_name}}",\n  "url": "{{url}}"\n}',
-            'clickBase': '', 'includeTitle': True, 'includeAnswer': False, 'addressEnabled': True, 'addressName': '', 'securityEnabled': True, 'mobileEnabled': True, 'mobileAppLinks': False}
+            'clickBase': '', 'includeTitle': True, 'includeAnswer': False, 'addressEnabled': True, 'addressName': '', 'thirdPartyEnabled': True, 'securityEnabled': True, 'mobileEnabled': True, 'mobileAppLinks': False}
 
 WEBHOOK_FIELDS = frozenset(('event', 'event_id', 'title', 'body', 'session_name', 'url', 'client', 'host', 'count'))
 WEBHOOK_TEMPLATES = {
@@ -230,6 +230,68 @@ def settings(data_dir):
             **read_json(Path(data_dir)/'notifications.json', {})}
 
 
+# A process-local key makes the revision opaque even when part of the
+# configuration has low entropy. A restart requires reading the page again.
+_DELIVERY_KEY = os.urandom(32)
+_DELIVERY_FLAGS = ('thirdPartyEnabled', 'securityEnabled', 'addressEnabled', 'includeTitle', 'includeAnswer')
+_DELIVERY_SWITCHES = {'bark': ('barkEnabled', 'barkKey'), 'ntfy': ('enabled', 'topic'),
+                      'pushplus': ('pushplusEnabled', 'pushplusToken')}
+
+
+def delivery_overview(config, defaults):
+    """Project status only. Never include targets, keys, templates or headers."""
+    revision = hmac.new(_DELIVERY_KEY, json.dumps([config, defaults], sort_keys=True).encode(), hashlib.sha256).hexdigest()
+    rows = [{'id': name, 'configured': bool(config[field]), 'enabled': config[enabled]}
+            for name, (enabled, field) in _DELIVERY_SWITCHES.items()]
+    for row in [config, *config['webhookEndpoints']]:
+        identifier = 'legacy' if row is config else row['webhookId']
+        rows.append({'id': 'webhook:' + identifier, 'name': row['webhookName'],
+                     'configured': bool(row['webhookUrl']), 'enabled': row['webhookEnabled']})
+    return {'revision': revision, 'flags': {**defaults, **{key: config[key] for key in _DELIVERY_FLAGS}},
+            'channels': rows}
+
+
+def change_delivery(manager, patch):
+    """Compare and change a single switch under the same lock as desktop edits."""
+    if (not isinstance(patch, dict) or set(patch) != {'id', 'enabled', 'revision'} or
+            not isinstance(patch['enabled'], bool) or not isinstance(patch['id'], str) or
+            not isinstance(patch['revision'], str) or not re.fullmatch('[a-f0-9]{64}', patch['revision'])):
+        raise ValueError('通知开关格式不正确')
+    key, enabled = patch['id'], patch['enabled']
+    data_dir = manager.data_dir
+    with manager.lock, SETTINGS_LOCK:
+        path = Path(data_dir)/'notifications.json'
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with session_file_lock(path):
+            config = settings(data_dir)
+            defaults = manager.defaults()
+            before = delivery_overview(config, defaults)
+            if not hmac.compare_digest(before['revision'], patch['revision']):
+                return None
+            if key in ('requests', 'completion'):
+                defaults = manager.defaults({**defaults, key: enabled})
+                return delivery_overview(config, defaults)
+
+            # Full form normalization can strip trailing slashes and clear
+            # credentials on older installations. Validate without persisting
+            # any field other than the one explicitly selected.
+            if key in _DELIVERY_FLAGS:
+                target, field = config, key
+            else:
+                matches = [row for row in before['channels'] if row['id'] == key]
+                if len(matches) != 1 or not matches[0]['configured']:
+                    raise ValueError('请先配置通知渠道')
+                if key in _DELIVERY_SWITCHES:
+                    target, field = config, _DELIVERY_SWITCHES[key][0]
+                    _validated_settings(config, {field: enabled})
+                else:
+                    target, field = webhook_config(config, key.removeprefix('webhook:')), 'webhookEnabled'
+                    merge_webhook_config(target, {field: enabled})
+            target[field] = enabled
+            write_json(path, config)
+            return delivery_overview(config, defaults)
+
+
 def merge_webhook_config(prior, value):
     result = {key: value.get(key, prior.get(key, DEFAULTS[key])) for key in WEBHOOK_CONFIG_FIELDS}
     if any(not isinstance(result[key], bool) for key in ('webhookEnabled', 'webhookSignEnabled')):
@@ -290,11 +352,16 @@ def save_settings(data_dir, value):
 
 
 def _save_settings_unlocked(data_dir, value):
-    prior = settings(data_dir)
+    result = _validated_settings(settings(data_dir), value)
+    write_json(Path(data_dir)/'notifications.json', result)
+    return result
+
+
+def _validated_settings(prior, value):
     result = {**prior, **{k: value[k] for k in DEFAULTS if k in value}}
     result['server'] = at_field('ntfy-server', valid_url, str(result['server']), allow_path=True)
     result['barkServer'] = at_field('bark-server', valid_url, str(result['barkServer']), allow_path=True)
-    for key in ('enabled', 'barkEnabled', 'pushplusEnabled', 'webhookEnabled', 'webhookSignEnabled', 'includeTitle', 'includeAnswer', 'addressEnabled', 'securityEnabled', 'mobileEnabled', 'mobileAppLinks'):
+    for key in ('enabled', 'barkEnabled', 'pushplusEnabled', 'webhookEnabled', 'webhookSignEnabled', 'includeTitle', 'includeAnswer', 'addressEnabled', 'thirdPartyEnabled', 'securityEnabled', 'mobileEnabled', 'mobileAppLinks'):
         if not isinstance(result[key], bool):
             raise ValueError('通知开关格式不正确')
     if not isinstance(result['addressName'], str) or len(result['addressName']) > 80 or any(not c.isprintable() for c in result['addressName']):
@@ -330,7 +397,6 @@ def _save_settings_unlocked(data_dir, value):
     if result['pushplusEnabled'] and not result['pushplusToken']:
         raise FieldError('开启 PushPlus 前请填写 Token', 'pushplus-token')
     result.update(merge_webhook_config(prior, value))
-    write_json(Path(data_dir)/'notifications.json', result)
     return result
 
 
@@ -601,6 +667,8 @@ def destination(config, channel):
 
 
 def channels(config):
+    if config.get('thirdPartyEnabled', True) is False:
+        return {}
     result = {name: destination(config, name) for name, enabled in
             (('ntfy', config['enabled']), ('bark', config['barkEnabled']), ('pushplus', config.get('pushplusEnabled', False)),
              ('webhook', config.get('webhookEnabled', False))) if enabled}

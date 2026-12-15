@@ -59,6 +59,7 @@ class ComposerToolbar {
     this.frame.append(this.tools, this.body);
     this.moreButton = ComposerUI.button('工具面板', 'more');
     this.moreButton.classList.add('toolbar-more');
+    if(window.AssistantSurface?.online)this.moreButton.replaceChildren(window.AssistantSurface.icon('add'));
     this.moreButton.setAttribute('aria-expanded', 'false');
     this.moreButton.onclick = () => this.openMenu();
     this.controls.more = this.moreButton;
@@ -213,7 +214,7 @@ class ComposerToolbar {
     if (!current || !offline && !account) return;
     const initial = draft.read();
     void feature.get(route).then((record) => {
-      if (this.offlineRoute !== current) return;
+      if (this.offlineRoute !== current || feature.held?.(route)) return;
       if (current.revision === 0 && (!account || !record?.account || account === record.account)) {
         const fromOnline = offline && previous?.key === key && previous.account === account && !previous.offline;
         if (offline && (initial.text || initial.quotes?.length || initial.attachmentDrafts?.length || initial.skills?.length) && (fromOnline || !record?.draft)) {
@@ -242,6 +243,7 @@ class ComposerToolbar {
   saveOfflineDraft(draft = this.offlineRoute?.draft.read()) {
     const current = this.offlineRoute;
     if (!current || !current.offline && !current.account) return;
+    if (window.BridgeOfflineComposer.held?.(current.route)) return;
     current.revision++;
     if(current.enqueuedContent)draft={...draft,
       attachmentDrafts:draft.attachmentDrafts?.filter(row=>!current.enqueuedContent.attachments.has(row.id)),
@@ -900,8 +902,8 @@ class ComposerToolbar {
     }
   }
 
-  async edit() {
-    if (this.disposed || this.editingLoad || !this.menu?.open) {
+  async edit(parent = this.menu) {
+    if (this.disposed || this.editingLoad || !parent?.open) {
       return;
     }
     this.editingLoad = true;
@@ -911,10 +913,10 @@ class ComposerToolbar {
         BridgeFeatures.load('composer-editor'),
         BridgeFeatures.load('composer-editor-style'),
       ]);
-      if (this.disposed || !this.menu.open) {
+      if (this.disposed || !parent.open) {
         return;
       }
-      this.menu.close();
+      if (parent === this.menu) this.menu.close();
       this.editor ||= new ComposerToolbarEditor({
         preferences: this.preferences,
         describeTool: (id) => this.describeTool(id),

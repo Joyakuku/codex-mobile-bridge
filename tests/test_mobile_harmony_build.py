@@ -63,11 +63,19 @@ class HarmonyReleaseBuildTests(unittest.TestCase):
                 with zipfile.ZipFile(hap, 'w') as archive:
                     archive.writestr('module.json', json.dumps({'app': {**metadata, **changes}}))
                     archive.writestr('ets/modules.abc', code)
+                    archive.writestr('libs/arm64-v8a/libbridge_tsnet.so', b'\x7fELFfixture')
                     archive.writestr('libs/arm64-v8a/libbridge_cloud.so', b'\x7fELFfixture')
                     archive.writestr('resources/rawfile/generated/script.js', source)
+                    for local in ('reading/preview.html', 'reading/preview.js', 'terminal/screen.html', 'terminal/screen.js'):
+                        archive.writestr('resources/rawfile/'+local, b'local viewer')
                 if expected:
                     with self.assertRaisesRegex(RuntimeError, expected): builder.verify_hap(hap, metadata, generated)
-                else: builder.verify_hap(hap, metadata, generated)
+                else:
+                    builder.verify_hap(hap, metadata, generated)
+                    with zipfile.ZipFile(hap, 'a') as archive:
+                        archive.writestr('resources/rawfile/generated/offline-shell/index.html', 'obsolete')
+                    with self.assertRaisesRegex(RuntimeError, 'Unexpected HarmonyOS raw assets'):
+                        builder.verify_hap(hap, metadata, generated)
 
     def test_hap_rejects_missing_or_invalid_native_cloud_library(self):
         metadata = {'bundleName': 'fixture.app', 'versionName': 'test', 'versionCode': 1}

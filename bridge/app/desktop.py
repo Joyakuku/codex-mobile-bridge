@@ -96,51 +96,17 @@ class Desktop:
         return bridge.accounts_control(value) if action == 'accounts' else bridge.accounts.account(value)
 
     def cloud(self, value):
-        from bridge.features.network.cloud_profiles import CloudProfiles
-        if not isinstance(value, dict):
-            raise ValueError('Invalid cloud operation')
-        record = read_record(self.data_dir/'gateway-control.json')
-        if record:
-            if not self.status()['running'] or not record.get('cloudManagement'):
-                raise ValueError('Restart the gateway to enable cloud management')
-            return request_pairing(self.data_dir, {'action': 'cloud', 'value': value}, timeout=90)
-        # Cloud account management must never initialize an agent/runtime service.
-        return CloudProfiles(self.data_dir).control(value)
+        raise ValueError('仅支持 Tailscale Serve')
 
     def config(self):
-        if not self.config_path.exists():
-            password = secrets.token_urlsafe(18)
-            write_json(self.config_path, {'auth': {'mode': 'password', 'username': 'admin', **password_record(password)}, 'origins': []})
-            credentials = self.data_dir/'首次登录.txt'
-            credentials.write_text('Codex App 手机网关\n账号：admin\n密码：'+password+'\n', encoding='utf-8')
-            credentials.chmod(0o600)
-        return read_json(self.config_path, {})
+        return {'auth': {'mode': 'tailscale'}, 'origins': []}
 
     def preferences(self):
-        name = 'cloudflared.exe' if os.name == 'nt' else 'cloudflared'
-        executable = self.data_dir/'bin'/name
-        bundled = Path(getattr(sys, '_MEIPASS', project_root()/'dist'))/'cloudflared'/name
-        detected = str(bundled) if bundled.is_file() else str(executable) if executable.is_file() else shutil.which(name) or ''
-        if not detected and sys.platform == 'darwin':
-            detected = next((value for value in ('/opt/homebrew/bin/cloudflared', '/usr/local/bin/cloudflared') if Path(value).is_file()), '')
-        defaults = {'autoStart': False, 'port': 8787, 'lan': True, 'lanAddresses': None, 'lanInterfaces': None,
-                    'localAccess': True, 'tunnel': (self.data_dir/'外网地址.txt').exists(),
-                    'cloudflared': detected,
-                    'codexHome': os.environ.get('CODEX_HOME', str(Path.home()/'.codex')),
+        defaults = {'autoStart': False, 'port': 8787, 'codexHome': os.environ.get('CODEX_HOME', str(Path.home()/'.codex')),
                     'ipcPath': '', 'codexBin': ''}
         saved = read_json(self.data_dir/'desktop.json', {})
-        if not saved.get('cloudflared') or not Path(saved['cloudflared']).is_file():
-            saved['cloudflared'] = defaults['cloudflared']
-        if 'lanInterfaces' not in saved:
-            if saved.get('lanAddresses') is not None:
-                rows = interfaces.enumerate_interfaces()
-                saved['lanInterfaces'] = interfaces.migrate_addresses_to_interfaces(
-                    rows, network.selected_addresses(saved.get('lanAddresses')))
-            else:
-                saved['lanInterfaces'] = None
-        rows = access.connections({**defaults, **saved})
-        return {**defaults, **{k: v for k, v in saved.items() if k not in access.DEFAULTS},
-                'connections': rows, 'tunnel': any(c['enabled'] and c['accessMode'] == 'quick' for c in rows)}
+        return {**{k: saved.get(k, v) for k, v in defaults.items()}, 'connections': [], 'lan': False,
+                'lanAddresses': [], 'lanInterfaces': [], 'localAccess': False, 'tunnel': False, 'cloudflared': ''}
 
     def status(self, *, require_listener=False):
         preferences = self.preferences()
@@ -183,48 +149,14 @@ class Desktop:
         config = self.config()
         preferences = self.preferences()
         runtime = self.status()
-        selected = interfaces.selected_interfaces(preferences.get('lanInterfaces'))
-        network_status = {}
-        if runtime['running']:
-            value = read_status_json(self.data_dir/'network-status.json', {})
-            if (value.get('pid') == runtime.get('pid') and
-                    value.get('instanceId') == runtime.get('instanceId') and
-                    value.get('mode') == ('off' if not preferences['lan'] else
-                                          'all' if selected is None else 'selected')):
-                network_status = {key: item for key, item in value.items() if key != 'updatedAt'}
-        # The owned runtime publishes successfully bound addresses. A detected
-        # address can still be settling or have failed to bind; never advertise it.
-        rows = network_status.get('interfaces') if network_status else interfaces.enumerate_interfaces()
-        if runtime['running']:
-            static_addresses = network.selected_addresses(network_status.get('addresses', [])) or []
-        else:
-            static_addresses = (interfaces.eligible_lan_addresses(rows) if selected is None else
-                                interfaces.addresses_for_interfaces(rows, selected))
-        hosts = ['127.0.0.1', 'localhost'] + static_addresses if preferences['lan'] else ['127.0.0.1', 'localhost']
-        if not preferences['localAccess']:
-            hosts = [host for host in hosts if host not in ('127.0.0.1', 'localhost')]
-        quick = read_status_json(self.data_dir/'cloudflare-status.json', {})
-        if not runtime['running'] or quick.get('pid') != runtime.get('pid'):
-            quick = {}
-        quick_url = ''
-        public = self.data_dir/'外网地址.txt'
-        # Never offer a Quick Tunnel URL unless cloudflared says it is still ready.
-        # A lost tunnel keeps its old text for a moment but its DNS record is gone.
-        if runtime['running'] and preferences['tunnel'] and public.exists() and quick.get('state') == 'ready':
-            value = public.read_text(encoding='utf-8').splitlines()[0]
-            if value.startswith('https://'):
-                quick_url = value
-        urls = [url if url == quick_url else url+'/' for url in access.phone_urls(preferences, hosts, quick_url)]
-        external = {}
-        for entry in preferences['connections']:
-            status = read_status_json(self.data_dir/('ssh-status-'+entry['id']+'.json'), {})
-            if runtime['running'] and status.get('pid') == runtime.get('pid'):
-                external[entry['id']] = status
-        executable = preferences['cloudflared']
-        cloudflared = {'path': executable, 'available': bool(executable and Path(executable).is_file() and os.access(executable, os.X_OK))}
-        from bridge.features.notifications.addresses import entry_urls
-        notification_urls = entry_urls(preferences, hosts, quick_url, external,
-                                       lan_addresses=static_addresses) if runtime['running'] else []
+        from bridge.api.tailnet import local_origin
+        try:
+            urls = [local_origin() + '/'] if runtime['running'] else []
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            urls = []
+        notification_urls = urls
+        rows, network_status, external, quick = [], {}, {}, {}
+        cloudflared = {'path': '', 'available': False}
         notifications = settings(self.data_dir)
         from bridge.features.accounts.secrets import pending_migrations
         return {'preferences': preferences, 'auth': {'username': config['auth'].get('username', 'admin'), 'mode': config['auth']['mode'], 'sessionHours': config['auth'].get('sessionHours', 12)},
@@ -233,7 +165,7 @@ class Desktop:
                 'securityNotificationStatus': read_status_json(self.data_dir/'security-notifications.json', {}),
                 'addressNotificationStatus': read_status_json(self.data_dir/'address-notifications.json', {}),
                 'notificationStatus': read_status_json(self.data_dir/'notification-status.json', {}),
-                'dataDir': str(self.data_dir), 'credentialsAvailable': (self.data_dir/'首次登录.txt').exists(),
+                'dataDir': str(self.data_dir), 'credentialsAvailable': False,
                 'credentialMigrations': pending_migrations(self.data_dir, preferences['connections']),
                 'networkInterfaces': rows, 'networkStatus': network_status,
                 'networkAdaptation': {**adaptation_settings(self.data_dir),
@@ -278,82 +210,19 @@ class Desktop:
                     read(action)
 
     def cloud_status(self, runtime=None):
-        from bridge.features.network.cloud_profiles import CloudProfiles
-        if runtime is None:
-            runtime = self.status()
-        value = CloudProfiles(self.data_dir).status()
-        profiles = value.get('profiles', [])
-        pid = runtime.get('pid')
-        running = runtime['running'] and type(pid) is int and pid > 0
-        unavailable = {'allowed': False, 'revision': 0, 'error': 'web_access_unavailable'}
-        for profile in profiles:
-            if profile.get('enabled') is False:
-                profile['runtime'] = {'state': 'disabled'}
-            elif not running or profile['runtime'].get('pid') != pid:
-                profile['runtime'] = {'state': 'stopped'}
-            if runtime['running']:
-                profile['web_access'] = dict(unavailable)
-        if running and profiles:
-            try:
-                current = request_pairing(self.data_dir, {'action': 'cloud', 'value': {'action': 'status'}}, timeout=2)
-            except (OSError, ValueError, TimeoutError):
-                current = {}
-            observed_profiles = current.get('profiles') if isinstance(current, dict) else None
-            if isinstance(observed_profiles, list):
-                live = {profile['profile_id']: profile for profile in observed_profiles
-                        if isinstance(profile, dict) and isinstance(profile.get('profile_id'), str)}
-                for profile in profiles:
-                    observed = live.get(profile['profile_id'], {})
-                    observed_runtime = observed.get('runtime')
-                    web = observed.get('web_access')
-                    if (profile.get('enabled') is True and observed.get('enabled') is True
-                            and profile['runtime'].get('pid') == pid
-                            and isinstance(observed_runtime, dict) and observed_runtime.get('pid') == pid
-                            and all(profile.get(key) and observed.get(key) == profile[key]
-                                    for key in ('origin', 'account_id', 'gateway_id'))
-                            and profile.get('connection_generation') is not None
-                            and observed.get('connection_generation') == profile['connection_generation']
-                            and isinstance(web, dict) and type(web.get('allowed')) is bool
-                            and type(web.get('revision')) is int and 0 <= web['revision'] <= 2**53 - 1):
-                        profile['web_access'] = web
-        if len(profiles) == 1:
-            value.update(profiles[0])
-        return value
+        return {'profiles': []}
 
     def network_adaptation(self, value):
-        if not isinstance(value, dict) or not (value == {'action': 'status'} or
-                (set(value) == {'action', 'enabled'} and value['action'] == 'set'
-                 and type(value['enabled']) is bool)):
-            raise ValueError('网络变化自动恢复请求无效')
-        record = read_record(self.data_dir/'gateway-control.json')
-        runtime = self.status()
-        if record:
-            if not runtime['running']:
-                raise ValueError('网关状态暂不可用，请稍后刷新')
-            if not record.get('networkAdaptationManagement'):
-                raise ValueError('请重新启动新版网关以调整网络变化自动恢复')
-            return request_pairing(self.data_dir, {'action': 'network-adaptation', 'value': value}, timeout=10)
-        if runtime['running'] or runtime.get('portOccupied') or time.monotonic() < self.starting_until:
-            raise ValueError('网关正在启动或端口被占用，请稍后刷新')
-        saved = adaptation_settings(self.data_dir,
-                                    {'enabled': value['enabled']} if value['action'] == 'set' else None)
-        return {**saved, 'running': False}
+        raise ValueError('仅支持 Tailscale Serve')
 
     def save(self, value):
         with session_file_lock(self.data_dir/'network-settings'), session_file_lock(self.config_path):
             return self._save(value)
 
     def _save(self, value):
-        from bridge.app import network_settings
         old_preferences = self.preferences()
-        preferences = {**old_preferences, **{k: v for k, v in value['preferences'].items() if k in old_preferences}}
-        incoming_preferences = value.get('preferences', {})
-        incoming_interfaces = incoming_preferences.get('lanInterfaces')
-        if 'lanAddresses' in incoming_preferences and incoming_interfaces is None:
-            preferences['lanInterfaces'] = interfaces.migrate_addresses_to_interfaces(
-                interfaces.enumerate_interfaces(), incoming_preferences.get('lanAddresses',
-                                                                          preferences.get('lanAddresses')))
-        network_settings.normalize_connections(preferences)
+        preferences = {**old_preferences, **{k: v for k, v in value['preferences'].items()
+                                            if k in ('port', 'autoStart', 'codexHome', 'ipcPath', 'codexBin')}}
         port = preferences['port']
         if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
             raise FieldError('端口必须为 1–65535', 'port')
@@ -370,106 +239,26 @@ class Desktop:
             raise FieldError('Codex 数据目录不存在', 'codex-home')
         if self.status()['running'] and any(preferences[k] != old_preferences[k] for k in preferences if k != 'autoStart'):
             raise ValueError('请先停止网关再更改网络或运行路径，以免正在使用的地址失效')
-        config = self.config()
-        old_auth = dict(config['auth'])
-        auth = value['auth']
-        if auth.get('mode') not in ('password', 'none') or not isinstance(auth.get('username'), str) or not auth['username'].strip() or len(auth['username']) > 200:
-            raise FieldError('请填写有效的登录账号和登录方式', 'username')
-        network_settings.validate_funnel_auth(auth, preferences['connections'])
-        password = auth.get('password', '')
-        revoke_bound_devices = auth.get('revokeBoundDevices', True)
-        if type(revoke_bound_devices) is not bool:
-            raise FieldError('设备撤销选项格式不正确', 'revoke-bound-devices')
-        hours = at_field('session-hours', session_hours, auth.get('sessionHours', config['auth'].get('sessionHours', 12)))
-        if not isinstance(password, str) or (password and not 12 <= len(password) <= 1000):
-            raise FieldError('新密码至少需要 12 个字符', 'password')
-        preserve_bound_devices = (bool(password) and not revoke_bound_devices and old_auth.get('mode') == 'password'
-                                  and auth['mode'] == 'password' and old_auth.get('username') == auth['username'].strip())
-        if preserve_bound_devices and (self.status()['running'] or self.status()['portOccupied']):
-            raise ValueError('请先停止网关再更改密码并保留手机绑定')
-        origins = value.get('origins', config.get('origins', []))
-        if not isinstance(origins, list):
-            raise FieldError('额外 HTTPS 源格式不正确', 'origins')
-        origins = [at_field('origins', access.origin, origin) for origin in origins]
-        old_fixed = set()
-        for old_origin in access.public_urls(old_preferences):
-            try:
-                old_fixed.add(access.origin(old_origin))
-            except ValueError:
-                continue
-        extra = [origin for origin in origins if origin not in old_fixed]
-        origins = list(dict.fromkeys(extra + access.public_urls(preferences)))
-        if self.status()['running'] and origins != config.get('origins', []):
-            raise ValueError('请先停止网关再更改 HTTPS 地址，保存后重新启动')
-        if any(preferences[k] != old_preferences[k] for k in ('codexHome', 'codexBin', 'ipcPath')):
-            self.close_local(check_busy=True)
-        # Validate all values before writing any setting.
-        notification_value = value.get('notifications', {})
-        # save_settings performs the remaining validation; settings files have separate owners.
-        save_settings(self.data_dir, notification_value)
-        config['auth'].update(mode=auth['mode'], username=auth['username'].strip(), sessionHours=hours)
-        if password:
-            config['auth'].update(password_record(password))
-        network_settings.update_config(config, preferences, origins)
-        if preserve_bound_devices:
-            Auth.preserve_trusted_on_password_change(old_auth, config['auth'], self.data_dir,
-                                                     lambda: write_json(self.config_path, config))
-        else:
-            write_json(self.config_path, config)
         write_json(self.data_dir/'desktop.json', preferences)
-        if password:
-            (self.data_dir/'首次登录.txt').unlink(missing_ok=True)
         return self.snapshot()
 
     def argv(self):
         p = self.preferences()
         args = ['--config', str(self.config_path), '--port', str(p['port']), '--codex-home', str(Path(p['codexHome']).expanduser())]
-        for flag, key in [('--lan', 'lan'), ('--tunnel', 'tunnel')]:
-            if p[key]:
-                args.append(flag)
-        for flag, key in [('--cloudflared', 'cloudflared'), ('--ipc-path', 'ipcPath'), ('--codex-bin', 'codexBin')]:
+        for flag, key in [('--ipc-path', 'ipcPath'), ('--codex-bin', 'codexBin')]:
             if p[key]:
                 args.extend([flag, p[key]])
         return args
 
     def network_settings(self, value):
-        from bridge.app.network_settings import apply
-        return apply(self, value)
+        raise ValueError('仅支持 Tailscale Serve')
 
     def check_startup(self, preferences, temporary, defer_legacy=False):
         if not Path(preferences['codexHome']).expanduser().is_dir():
             raise ValueError('请先选择存在的 Codex 数据目录')
-        if any(c['enabled'] and c['accessMode'] in ('quick', 'cloudflare') for c in preferences['connections']):
-            executable = preferences['cloudflared']
-            if not executable or not Path(executable).is_file() or not os.access(executable, os.X_OK):
-                raise ValueError('未找到可运行的 cloudflared，请在「其他网络设置」中检查 Cloudflare 组件。')
-        access.validate_connections(preferences)
-        from bridge.features.network.server_connection import managed
-        if any(c['enabled'] and c['accessMode'] == 'server' and not managed(c, self.data_dir) for c in preferences['connections']) and not shutil.which('ssh'):
-            raise ValueError('未找到 OpenSSH 客户端；请先安装或启用系统 SSH 客户端')
-        from bridge.features.network.server_connection import credentials
-        from bridge.features.accounts.secrets import LegacyCredentialsRequired
-        for entry in preferences['connections']:
-            if not entry['enabled']:
-                continue
-            if entry['accessMode'] == 'tailscale':
-                from bridge.features.network.tailscale import require_identity
-                require_identity(entry)
-            if entry['accessMode'] == 'cloudflare' or (entry['accessMode'] == 'server' and entry.get('sshAuth', 'config') != 'config'):
-                try:
-                    secret = credentials(entry, self.data_dir, temporary.get(entry['id']))
-                except LegacyCredentialsRequired:
-                    if not defer_legacy:
-                        raise
-                    continue
-                if entry['accessMode'] == 'cloudflare' and not secret.get('tunnelToken'):
-                    raise FieldError('请先填写并保存 Cloudflare Tunnel Token。', 'tunnelToken', entry['id'])
-                if entry['accessMode'] == 'server' and entry.get('sshAuth') == 'password' and not secret.get('password'):
-                    raise FieldError('请先填写并保存 SSH 密码。', 'password', entry['id'])
-                temporary[entry['id']] = secret
 
     def start(self, value=None, *, wait_ready=False):
-        temporary = (value or {}).get('connectionSecrets', {})
+        temporary = {}
         defer_legacy = sys.platform == 'darwin' and (value or {}).get('deferLegacyCredentials') is True
         self.config()
         state = self.status()
@@ -478,7 +267,6 @@ class Desktop:
                 raise ValueError('网关实例已变化，请重试')
             return {'started': False, 'message': '已连接正在运行的网关'}
         self.close_local(check_busy=True)
-        migrate_legacy_interfaces(self.config_path)
         preferences = self.preferences()
         self.check_startup(preferences, temporary, defer_legacy)
         rows = interfaces.enumerate_interfaces() if preferences['lan'] else []
@@ -738,18 +526,7 @@ class Desktop:
         return inspect(entry)
 
     def pairing(self, value):
-        if value.get('action') == 'create':
-            from bridge.features.auth.pairing import phone_origin
-            snapshot = self.snapshot()
-            url = value.get('url')
-            if not snapshot['runtime']['running'] or url not in snapshot['urls']:
-                raise ValueError('请先启动网关，再生成二维码')
-            origin = phone_origin(url)
-            # Probe the actual entry, without credentials or redirects, before granting access.
-            remote = access.read_auth(origin)
-            if remote.get('instanceId') != snapshot['runtime']['instanceId']:
-                raise ValueError('此地址未指向当前网关，请检查连接配置')
-        return request_pairing(self.data_dir, value)
+        raise ValueError('设备由 Tailscale 授权')
 
     def transfer_settings(self, value=None):
         from bridge.features.workspace.preferences import transfer_settings

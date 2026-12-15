@@ -880,7 +880,10 @@ class GitWorkspace:
                 if os.name == 'nt': lock.seek(0); msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
                 else: fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
-    def mutate(self, action, version, path='', branch='', message='', limit=None):
+    def mutate(self, action, version, path='', branch='', message='', limit=None, branch_revision=None):
+        if branch_revision is not None and (action not in ('switch-branch', 'merge') or not isinstance(branch_revision, str)
+                or not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', branch_revision)):
+            raise ValueError('目标分支版本无效')
         if limit is not None and (type(limit) is not int or not 1 <= limit <= GIT_PAGE_SIZE):
             raise ValueError('Git 列表分页参数无效')
         allowed = ('stage', 'unstage', 'stage-all', 'unstage-all', 'commit', 'create-branch', 'switch-branch', 'merge', 'abort-merge')
@@ -930,13 +933,16 @@ class GitWorkspace:
                     raise ValueError('分支名称无效')
                 code, normalized, _ = self.run(['check-ref-format', '--branch', branch])
                 if code or normalized.decode('utf-8', 'replace').strip() != branch: raise ValueError('分支名称无效')
-                names = {entry['name'] for entry in self.branches()['branches']}
+                names = {entry['name']: entry['id'] for entry in self.branches()['branches']}
                 if action == 'create-branch':
                     if branch in names: raise ValueError('同名分支已存在')
                     command = ['switch', '-c', branch]
                 else:
                     if branch not in names or branch == state['branch']: raise ValueError('请选择另一个已存在的本地分支')
-                    command = ['switch', '--no-guess', branch] if action == 'switch-branch' else ['merge', '--no-edit', '--no-stat', '--no-autostash', 'refs/heads/' + branch]
+                    if branch_revision is not None and branch_revision != names[branch]:
+                        raise ValueError('目标分支已变化，请刷新后重新确认')
+                    command = ['switch', '--no-guess', branch] if action == 'switch-branch' else [
+                        'merge', '--no-edit', '--no-stat', '--no-autostash', branch_revision or 'refs/heads/' + branch]
             code, _, truncated = self.run(command, write=True, message=message if action == 'commit' else None)
             result = self.status(limit=limit, collapse_untracked=limit is not None)
             if code or truncated:

@@ -1,5 +1,4 @@
 """Bridge preferences and native archive safety, using synthetic sessions only."""
-import http.client
 import json
 import sqlite3
 import tempfile
@@ -11,8 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from bridge.api.httpd import GatewayServer
-from bridge.features.auth.auth import password_record
+import private_workspace_http as private_http
 from relay.protocol import validate as validate_relay
 from bridge.app.service import Bridge
 from bridge.clients.codex.app_server import AppServerUnavailable
@@ -266,11 +264,7 @@ class SessionManagement(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '待核对'): entry.archive(self.sid, True, str(uuid.uuid4()))
 
 
-class SessionManagementHttp(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.password = password_record('fixture password')
-
+class SessionManagementHttp(private_http.WorkspaceEndpoint):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(dir=ROOT / '.tmp')
         self.addCleanup(temporary.cleanup)
@@ -282,29 +276,8 @@ class SessionManagementHttp(unittest.TestCase):
                 (self.sid if i == 0 else str(uuid.uuid4()), 'chat ' + str(i), str(self.home), i, 0, 'Codex Desktop', 'vscode') for i in range(150)])
         self.bridge = Bridge(self.home, self.home / 'bridge', codex_bin=self.home / 'missing-runtime')
         self.addCleanup(self.bridge.close)
-        config = {'auth': {'mode': 'password', 'username': 'admin', **self.password}, 'origins': []}
-        self.server = GatewayServer(('127.0.0.1', 0), self.bridge, config, ROOT / 'web')
-        self.addCleanup(self.server.server_close)
-        self.origin = 'http://127.0.0.1:' + str(self.server.server_address[1])
-        self.server.origins.add(self.origin)
-        self.server.hosts.add(self.origin.removeprefix('http://'))
-        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.worker.start()
-        self.addCleanup(self.server.shutdown)
-
-    def request(self, method, path, body=None, headers=None):
-        connection = http.client.HTTPConnection('127.0.0.1', self.server.server_address[1], timeout=5)
-        connection.request(method, path, body=json.dumps(body) if body is not None else None,
-                           headers={'Origin': self.origin, 'Content-Type': 'application/json', **(headers or {})})
-        response = connection.getresponse()
-        result = response.status, dict(response.getheaders()), json.loads(response.read())
-        connection.close()
-        return result
-
-    def login(self):
-        status, headers, body = self.request('POST', '/api/login', {'username': 'admin', 'password': 'fixture password'})
-        self.assertEqual(status, 200)
-        return {'Cookie': headers['Set-Cookie'].split(';')[0], 'X-CSRF-Token': body['csrf']}
+        super().setUp()
+        self.server.bridge = self.bridge
 
     def test_pin_and_archive_routes_keep_login_csrf_and_relay_boundaries(self):
         headers = self.login()

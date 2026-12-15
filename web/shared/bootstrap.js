@@ -144,10 +144,10 @@
   var retry = document.getElementById('bootstrap-retry');
   var details = document.getElementById('bootstrap-details');
   var diagnosticText = document.getElementById('bootstrap-diagnostics');
-  var originalUrl = location.href;
-  var originalPairing = location.hash.indexOf('#pair=') === 0;
+  // A retired pairing link must never be restored or sent on retry.
+  if (location.hash.indexOf('#pair=') === 0) history.replaceState(null, '', location.pathname + location.search);
   var complete = false, stopped = false, readyRequested = false, resourcesDone = false;
-  var timer = null, deadline = null, phase = 'loading', failureKind = null, cancelRead = null;
+  var timer = null, deadline = null, phase = 'loading', cancelRead = null;
   var retryTimers = [], preloads = [];
   var eagerPending = false, startScripts = null;
   var started = Date.now(), lastFailure = null, lastUnattributed = null, pendingResources = [];
@@ -231,15 +231,12 @@
     if (complete) return false;
     if (stopped) return true;
     stopped = true;
-    failureKind = kind;
     cancelPending();
     root.hidden = false;
     root.setAttribute('data-state', 'failed');
     root.setAttribute('aria-busy', 'false');
     title.textContent = text('工作台尚未加载完成', 'The workspace has not finished loading');
-    message.textContent = phase === 'pairing'
-      ? text('配对请求结果尚未确认。可重新加载查看连接状态；若仍未登录，请重新扫描新的配对码。', 'The pairing result is not confirmed. Reload to check the connection; if you are still signed out, scan a new pairing code.')
-      : kind === 'script'
+    message.textContent = kind === 'script'
       ? text('部分页面组件未能启动。请重新加载；若仍失败，请检查网络或更新浏览器。', 'Some page components could not start. Reload the page; if it still fails, check your connection or update your browser.')
       : phase === 'auth'
         ? text('等待网关响应时间较长。请检查网络和电脑网关，再重新加载。', 'The gateway is taking longer to respond. Check your connection and computer gateway, then reload.')
@@ -465,23 +462,14 @@
     // match execution requests so browsers can reuse the versioned downloads.
     if (!cloudPrefetch) pumpPreloads();
   }
-  function pairingSubmitted() {
-    phase = 'pairing';
-    // Once the write may have reached the server, a reload must not replay it.
-    originalUrl = null;
-    originalPairing = false;
-  }
   function ready() {
     readyRequested = true;
-    // A late pairing response can resolve its unknown-result notice.
-    if (stopped && phase === 'pairing' && failureKind === 'timeout') stopped = false;
     finishReady();
   }
   function finishReady() {
     if (!readyRequested || !resourcesDone || stopped) return;
     if (complete) return;
     complete = true;
-    originalUrl = null;
     cancelPending();
     root.hidden = true;
     window.removeEventListener('error', onError, true);
@@ -494,16 +482,13 @@
   retry.textContent = text('重新加载', 'Reload');
   retry.disabled = false;
   retry.onclick = function () {
-    // app.js removes a pairing fragment before network access. Restore it only
-    // for an explicit retry during startup, without changing a newer chat URL.
-    if (!complete && originalPairing && !location.hash) history.replaceState(null, '', originalUrl);
     location.reload();
   };
   window.addEventListener('error', onError, true);
   window.addEventListener('unhandledrejection', onRejection);
   window.addEventListener('pagehide', function (event) { if (!event.persisted) { stopped = true; cancelPending(); } });
   beginPhase();
-  window.BridgeBootstrap = {waitingForAuth: waitingForAuth, pairingSubmitted: pairingSubmitted,
+  window.BridgeBootstrap = {waitingForAuth: waitingForAuth,
     failed: function () { return fail('connection'); }, ready: ready, readAuth: readAuth};
   if (document.readyState !== 'complete') document.addEventListener('DOMContentLoaded', loadResources, {once: true});
   else loadResources();

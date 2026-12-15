@@ -1,5 +1,5 @@
 """Offline SSH must not serialize unrelated local operations."""
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from types import SimpleNamespace
 import threading
 import subprocess
@@ -17,6 +17,47 @@ from bridge.features.network.stdio import run_with_input
 
 
 class SshIsolationTests(unittest.TestCase):
+    def test_only_overlapping_revision_reads_of_same_remote_and_thread_share_work(self):
+        store = RemoteStore('host')
+        for failure in (False, True):
+            started, waiting, release = threading.Event(), threading.Event(), threading.Event()
+
+            class Joined(Future):
+                def result(self, timeout=None):
+                    waiting.set()
+                    return super().result(timeout=3)
+
+            def read(method, args):
+                self.assertEqual(method, 'history_revision')
+                if args['thread_id'] == 'other':
+                    return [2]
+                started.set()
+                self.assertTrue(release.wait(3))
+                if failure:
+                    raise RemoteUnavailable('offline')
+                return [1]
+
+            with patch('bridge.clients.codex.remote.Future', Joined), patch.object(store, 'call', side_effect=read) as call, ThreadPoolExecutor(2) as pool:
+                first = pool.submit(store.history_revision, 'one')
+                try:
+                    self.assertTrue(started.wait(2))
+                    second = pool.submit(store.history_revision, 'one')
+                    self.assertTrue(waiting.wait(2))
+                    self.assertEqual(store.history_revision('other'), [2])
+                finally:
+                    release.set()
+                if failure:
+                    for task in (first, second):
+                        with self.assertRaises(RemoteUnavailable):
+                            task.result(2)
+                else:
+                    self.assertEqual(first.result(2), second.result(2))
+                    self.assertIsNot(first.result(), second.result())
+                self.assertEqual(call.call_count, 2)
+                self.assertFalse(store.revision_reads)
+            with patch.object(store, 'call', return_value=[3]):
+                self.assertEqual(store.history_revision('one'), [3])
+
     def test_large_input_times_out_when_child_never_reads_stdin(self):
         start = time.monotonic()
         with self.assertRaises(subprocess.TimeoutExpired):

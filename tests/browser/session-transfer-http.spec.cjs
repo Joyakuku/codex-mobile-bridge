@@ -1,5 +1,7 @@
 'use strict';
 const {test,expect}=require('@playwright/test');
+// The isolated loopback Serve fixture creates a fresh self-signed certificate.
+test.use({ignoreHTTPSErrors:true});
 const {spawn}=require('node:child_process');
 const {createInterface}=require('node:readline');
 const path=require('node:path');
@@ -83,7 +85,7 @@ test('a slow IndexedDB lookup falls back twice before storage resumes and preser
   try{
     const origin=await new Promise((resolve,reject)=>{lines.once('line',resolve);server.once('error',reject);});
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
-    await page.goto(origin);await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');await page.locator('#login-button').click();
+    await page.goto(origin);await expect(page.locator('#app')).toBeVisible();
     const entry=page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'});
     await entry.click();await expect(page.locator('#messages')).toContainText('Answer 89');
     const id=await entry.getAttribute('data-id');
@@ -146,6 +148,7 @@ test('an Android foreground chat recovers a changed process cursor without reloa
       Object.defineProperty(navigator,'userAgent',{value:navigator.userAgent+' BridgeMobile/0.1-Android'});
       window.CodexBridgeNativeOffline={request:async()=>({recordPages:1,foreground:true,allowTransfer:true,clearRevision:0,turns:[]})};
     });
+    const subscriptions=sessionSubscriptions(page);
     let processReads=0,recentReads=0;
     await page.route(url=>url.pathname.endsWith('/sync'),async route=>{
       const mode=new URL(route.request().url()).searchParams.get('mode');
@@ -154,7 +157,7 @@ test('an Android foreground chat recovers a changed process cursor without reloa
       return route.continue();
     });
     await page.goto(origin);
-    await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');await page.locator('#login-button').click();
+    await expect(page.locator('#app')).toBeVisible();
     const baseline=recentReads;
     await page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'}).click();
     await expect(page.locator('#messages')).toContainText('Answer 89');
@@ -170,6 +173,10 @@ test('an Android foreground chat recovers a changed process cursor without reloa
     expect(await page.evaluate(()=>window.recoveryDocumentMarker)).toBe('same-document');
     // Android can publish repeated foreground=true storage/network facts. They
     // must not continually restart recent reads or abort the current watch.
+    // The first real update frame independently invalidates the recent page.
+    // Wait for that subscription and its read before measuring no-op wakes.
+    await expect.poll(()=>subscriptions.selected().length).toBe(1);
+    await page.waitForFunction(()=>chatTimeline.sync.loop&&!chatTimeline.sync.reading&&!chatTimeline.sync.dirty);
     const before=recentReads;
     await page.evaluate(()=>{for(let i=0;i<5;i++)window.dispatchEvent(new CustomEvent('bridge-chat-foreground',{detail:{foreground:true}}));});
     await page.waitForTimeout(600);expect(recentReads).toBe(before);
@@ -191,7 +198,7 @@ test('process metadata remains visible and native read-only status stays below c
         return {recordPages:1,foreground:true,clearRevision:'0',turns:[]};
       }};
     });
-    await page.goto(origin);await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');await page.locator('#login-button').click();
+    await page.goto(origin);await expect(page.locator('#app')).toBeVisible();
     await page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'}).click();await expect(page.locator('#messages')).toContainText('Answer 89');
     await page.evaluate(()=>{
       const rows=[{role:'assistant',phase:'commentary'},{role:'user',interaction:'steer',originalQuestion:false},{role:'reasoning',kind:'reasoning'},{role:'activity',kind:'commandExecution'}];
@@ -238,8 +245,7 @@ test('opening a native chat with an earlier cache cleanup loads without returnin
     });
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     await page.goto(origin);
-    await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');
-    await page.locator('#login-button').click();
+    await expect(page.locator('#app')).toBeVisible();
     const entry=page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'});
     await expect(entry).toBeVisible();
     await page.evaluate(()=>{
@@ -296,9 +302,7 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
         if(url.pathname.endsWith('/sync'))pages.push({mode:url.searchParams.get('mode'),response});
       });
       await page.goto(origin);
-      await page.locator('#username').fill('fixture');
-      await page.locator('#password').fill('session-transfer-test-only');
-      await page.locator('#login-button').click();
+      await expect(page.locator('#app')).toBeVisible();
       const codex=provider==='codex';
       const listSelector=codex?'#sessions':'.ds-list .sessions';
       const chatSelector=codex?'#messages':'.ds-conversation .ds-messages';
@@ -491,8 +495,7 @@ test('device usage is requested on open and signed-out users can clear selected 
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     let summaries=0;page.on('request',request=>{if(new URL(request.url()).pathname==='/api/session-transfers')summaries++;});
     await page.goto(origin);
-    await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');
-    await page.locator('#login-button').click();
+    await expect(page.locator('#app')).toBeVisible();
     await page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'}).first().click();
     await expect(page.locator('#messages')).toContainText('Answer 89');
     expect(summaries).toBe(0);
@@ -547,8 +550,7 @@ test('the foreground session subscribes to external rollout turns without pollin
     const event=(type,turn_id)=>({type:'event_msg',payload:{type,turn_id}});
     const message=(role,text)=>({type:'response_item',payload:{type:'message',role,content:[{type:'text',text}]}});
     await page.goto(origin);
-    await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');
-    await page.locator('#login-button').click();
+    await expect(page.locator('#app')).toBeVisible();
     const session=id=>page.locator('#sessions .session[data-id="'+id+'"]');
     await session(main).click();await listening(main);
     await expect(page.locator('#messages')).toContainText('Answer 89');
@@ -679,8 +681,7 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
         payloads.push(response.json().then(body=>({mode:url.searchParams.get('mode'),url:url.searchParams,body})));
     });
     await page.goto(origin);
-    await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');
-    await page.locator('#login-button').click();
+    await expect(page.locator('#app')).toBeVisible();
     const entry=title=>page.locator('#sessions .session').filter({hasText:title});
     const open=async title=>{
       const button=entry(title);

@@ -6,7 +6,9 @@ const ChatPreferences=(()=>{
   const number=(value,min,max,fallback)=>Number.isInteger(value)&&value>=min&&value<=max?value:fallback;
   const choice=(value,values,fallback)=>values.includes(value)?value:fallback;
   const order=(value,allowed)=>[...new Set([...(Array.isArray(value)?value:[]),...allowed])].filter(id=>allowed.includes(id));
-  function defaults(layout){return {fontSize:null,metaSize:null,codeSize:null,density:null,bubblePadding:null,actionStyle:'icons',iconSize:18,userAlign:'end',assistantAlign:'start',actionOrder:[...actions],hiddenActions:[],workspaceMode:layout==='narrow'?'auto':'pinned',toolOrder:[...tools],processHeight:layout==='narrow'?35:0,processDefault:'auto',expandProcessGroups:false,inputOpen:true,outputOpen:true,codeWrap:true};}
+  // Keep other platforms and explicit height choices unchanged.
+  const tablet=typeof BridgeHost!=='undefined'&&BridgeHost.kind?.()==='harmony';
+  function defaults(layout){return {fontSize:null,metaSize:null,codeSize:null,density:null,bubblePadding:null,actionStyle:'icons',iconSize:18,userAlign:'end',assistantAlign:'start',actionOrder:[...actions],hiddenActions:[],workspaceMode:layout==='narrow'?'auto':'pinned',toolOrder:[...tools],processHeight:layout==='narrow'?(tablet?24:35):0,processDefault:'auto',expandProcessGroups:false,inputOpen:true,outputOpen:true,codeWrap:true};}
   function normalize(value,layout){
     value=value&&typeof value==='object'?value:{};const d=defaults(layout);
     return {fontSize:number(value.fontSize,10,32,null),metaSize:number(value.metaSize,10,32,null),codeSize:number(value.codeSize,8,28,null),

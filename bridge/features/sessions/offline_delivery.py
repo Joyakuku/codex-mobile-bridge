@@ -52,6 +52,16 @@ def require_intent(existing, supplied):
         raise ValueError('同一消息标识不能用于不同内容')
 
 
+def delivery_turn_id(turn):
+    """Desktop IPC uses turnId. Older snapshots and app-server turns may only have id."""
+    value = turn.get('turnId', turn.get('id'))
+    return value if isinstance(value, str) and value.strip() and value != 'history' else None
+
+
+def finished_delivery_turn(turn):
+    return bool(delivery_turn_id(turn)) and turn.get('status') in ('completed', 'failed', 'interrupted', 'cancelled')
+
+
 def waiting_for_turn(entry, turns, account):
     if entry.get('deliveryAccount') not in (None, account):
         return False
@@ -59,11 +69,8 @@ def waiting_for_turn(entry, turns, account):
         return True
     if entry.get('status') != 'accepted' or 'deliveryBeforeTurn' not in entry:
         return False
-    if not turns:
-        return True
-    latest = turns[-1]
-    return latest.get('id') == entry['deliveryBeforeTurn'] or latest.get('status') not in (
-        'completed', 'failed', 'interrupted', 'cancelled')
+    return (not turns or not finished_delivery_turn(turns[-1])
+            or delivery_turn_id(turns[-1]) == entry['deliveryBeforeTurn'])
 
 
 def proof(current, expected, *, ready=False, status='notFound'):

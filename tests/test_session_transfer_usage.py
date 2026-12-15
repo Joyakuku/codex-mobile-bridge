@@ -31,6 +31,7 @@ class TransferAccounts(unittest.TestCase):
                            'bytes INTEGER NOT NULL,PRIMARY KEY(login,provider,host,session))')
                 db.execute("INSERT INTO usage VALUES ('phone','codex','ssh-id','thread','Old name',123)")
             with closing(TransferUsage(tmp)) as usage:
+                self.assertEqual(usage.totals('phone'), {'sessionCount': 1, 'totalBytes': 123, 'totalReusedBytes': 0})
                 self.assertEqual(usage.summary('phone')['totalBytes'], 123)
                 self.assertEqual(usage.summary('phone')['totalReusedBytes'], 0)
                 usage.record('phone', 'codex', 'ssh-id', 'thread', 'New name', 16, method='cli', host_label='example-ssh', reused_bytes=11)
@@ -134,6 +135,27 @@ class TransferHTTP(unittest.TestCase):
     request = test_bridge.HttpTests.request
     login = test_bridge.HttpTests.login
 
+    def test_summary_is_scoped_to_current_login_and_does_not_materialize_titles(self):
+        endpoint = '/api/session-transfers/summary'
+        headers, other = self.login(), self.login()
+        self.assertEqual(self.request('GET', endpoint)[0], 401)
+        empty = {'sessionCount': 0, 'totalBytes': 0, 'totalReusedBytes': 0}
+        self.assertEqual(self.request('GET', endpoint, headers=headers)[2], empty)
+        auth = self.server.auth
+        with patch.object(auth.usage, 'summary', side_effect=AssertionError('detail read')):
+            with patch.object(auth.usage, 'totals', wraps=auth.usage.totals) as totals:
+                self.request('GET', endpoint, headers=headers)
+                login = totals.call_args.args[0]
+            for host in ['local', 'remote']:
+                for _ in range(2):
+                    auth.usage.record(login, 'codex', host, 'same-id', 'private title', 37, reused_bytes=11)
+            for _ in range(2):
+                status, _, data = self.request('GET', endpoint + '?login=ignored', headers=headers)
+                self.assertEqual(status, 200)
+                self.assertEqual(data, {'sessionCount': 2, 'totalBytes': 148, 'totalReusedBytes': 44})
+            self.assertEqual(self.request('GET', endpoint, headers=other)[2], empty)
+        self.assertEqual(len(self.request('GET', '/api/session-transfers', headers=headers)[2]['sessions']), 2)
+
     def test_conditional_sync_counts_only_omitted_utf8_text(self):
         headers = self.login()
         timeline = Timeline()
@@ -162,7 +184,7 @@ class TransferHTTP(unittest.TestCase):
         ]
         wire_bytes = 0
         with patch.object(self.server.bridge, 'timeline_read', create=True, side_effect=lambda sid, mode, sync_mode, **opts:
-                          sync.read(timeline, sync_mode, **opts)), closing(http.client.HTTPConnection('127.0.0.1', self.port)) as conn:
+                          sync.read(timeline, sync_mode, **opts)), closing(self.private_connection()) as conn:
             for query, omitted in requests:
                 conn.request('GET', base + query, headers={**headers, 'Accept-Encoding': 'gzip'})
                 response = conn.getresponse()
@@ -186,7 +208,7 @@ class TransferHTTP(unittest.TestCase):
         path = f'/api/sessions/{sid}/desktop-images/{image_id}'
         headers = self.login()
         with patch.object(self.server.bridge, 'desktop_image_preview', return_value=(artifact, 'tool'), create=True):
-            connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+            connection = self.private_connection(3)
             try:
                 connection.request('GET', path, headers=headers)
                 response = connection.getresponse()
@@ -207,7 +229,7 @@ class TransferHTTP(unittest.TestCase):
                                                            'hostLabel': '此电脑'}}
         from unittest.mock import patch
         with patch.object(self.server.bridge, 'timeline_read', return_value=payload, create=True):
-            connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+            connection = self.private_connection(3)
             try:
                 connection.request('GET', '/api/sessions/'+sid+'/sync?mode=recent', headers={**headers,'Accept-Encoding':'gzip'})
                 response = connection.getresponse()

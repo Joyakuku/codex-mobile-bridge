@@ -13,6 +13,25 @@ def view(count=320, sequence=1):
 
 
 class TimelineTests(unittest.TestCase):
+    def test_live_activity_survives_collapsed_process_without_replaying_history(self):
+        timeline = Timeline()
+        turn = {'id': 'real', 'status': 'inProgress', 'messages': []}
+        for sequence, (role, kind, status, expected) in enumerate([
+                ('user', 'userMessage', None, 'thinking'),
+                ('assistant', 'agentMessage', None, 'output'),
+                ('activity', 'commandExecution', 'inProgress', 'tool'),
+                ('reasoning', 'reasoning', None, 'thinking'),
+                ('assistant', 'agentMessage', None, 'output')], 1):
+            turn['messages'].append(dict(id=str(sequence), role=role, kind=kind, status=status, text='body'))
+            timeline.update(dict(sequence=sequence, turns=[turn], connected=True, status='active'), conversation=True)
+            self.assertEqual(timeline.meta['liveActivity'], {'turnId': 'real', 'phase': expected})
+        for sequence, (connected, status) in enumerate([(False, 'inProgress'), (True, 'completed'),
+                                                       (True, 'failed'), (True, 'interrupted')], 6):
+            turn['status'] = status
+            timeline.update(dict(sequence=sequence, turns=[turn], connected=connected, status='active'))
+            self.assertNotIn('liveActivity', timeline.meta)
+
+
     def test_revert_anchor_survives_page_and_changes_with_the_native_message(self):
         timeline = Timeline()
         message = {'id': 'input', 'role': 'user', 'text': 'request',

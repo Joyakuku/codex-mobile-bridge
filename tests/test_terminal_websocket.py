@@ -31,10 +31,10 @@ class TerminalSocketTests(unittest.TestCase):
         self.server.bridge.terminal = terminal
 
     def connect(self, auth, origin=None, protocols=None, identifier=None):
-        connection = socket.create_connection(('127.0.0.1', self.port), timeout=3)
+        connection = self.private_socket()
         connection.settimeout(3)
         key = base64.b64encode(os.urandom(16)).decode('ascii')
-        fields = {'Host': '127.0.0.1:' + str(self.port), 'Origin': self.origin if origin is None else origin,
+        fields = {**self.proxy_headers, 'Origin': self.origin if origin is None else origin,
                   'Cookie': auth.get('Cookie', ''), 'Upgrade': 'websocket', 'Connection': 'Upgrade',
                   'Sec-WebSocket-Key': key, 'Sec-WebSocket-Version': '13',
                   'Sec-WebSocket-Protocol': protocols if protocols is not None else 'terminal.v1, ' + auth.get('X-CSRF-Token', '')}

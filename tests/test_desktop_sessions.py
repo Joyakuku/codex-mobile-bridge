@@ -776,7 +776,7 @@ class HttpAdapters(unittest.TestCase):
         import http.client
         from urllib.parse import quote
         target = '/api/desktop-sessions/deepseek/workspace/upload?sessionId=native&scope=host&path=' + quote(str(root/'native-host-upload.txt'))
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        conn = self.private_connection(5)
         conn.request('POST', target, body=b'host bytes', headers={'Origin': self.origin, **headers})
         response = conn.getresponse()
         self.assertEqual(response.status, 200, response.read())

@@ -192,7 +192,7 @@ def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=F
     index_fields = ('key', 'version', 'role', 'kind', 'turnId', 'turnStatus', 'turnStartedAt', 'turnCompletedAt',
                     'turnCompletionKnown', 'timestamp', 'originalQuestion', 'phase', 'interaction', 'editable', 'forkable',
                     'editMessageId', 'forkMessageId', 'revertMessageId', 'revertStepIndex', 'order',
-                    'detailCursor', 'processCursor', 'model', 'effort', 'activityType', 'commandActions')
+                    'detailCursor', 'processCursor', 'processCount', 'reasoningCount', 'processAlert', 'model', 'effort', 'activityType', 'commandActions')
     index = [{**{key: row[key] for key in index_fields if key in row},
               **({'model': row.get('model'), 'effort': row.get('effort')} if assistant_output(row) else {})}
              for row in rows]

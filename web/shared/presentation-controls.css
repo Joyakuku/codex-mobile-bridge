@@ -99,7 +99,7 @@ img[data-image-preview]:focus-visible,img.image-preview-source:focus-visible,#im
 :root[data-show-computer=false] .connected-computer{display:none}
 
 /* Keep list actions anchored even when the computer label is hidden. */
-body:has(#app:not([hidden]))>.phone-header{display:none}
+body:has(> #app:not([hidden]))>.phone-header{display:none}
 .list-actions{display:flex;align-items:center;gap:4px;margin-left:auto;flex:none}
 .list-actions .appearance-button{width:40px;height:44px;flex:none}
 

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import test_bridge
+from private_workspace_http import WorkspaceEndpoint
 from bridge.clients.manager import DesktopSessions
 from bridge.features.sessions import sync
 from bridge.features.sessions.timeline import Timeline
@@ -32,6 +33,33 @@ def projection(turns, sequence=1, **meta):
 
 
 class TimelineSyncTests(unittest.TestCase):
+    def test_process_summary_includes_unseen_failures_without_revealing_commands(self):
+        messages = [dict(id=str(i), kind='commandExecution', status='completed', role='activity',
+                         text='SYNTHETIC_LOG') for i in range(24)]
+        messages[-1]['status'] = 'failed'
+        turns = [dict(id='t', status='completed', messages=messages)]
+        page = sync.read(projection(turns), 'recent')
+        self.assertEqual(page['rows'][0]['processCount'], 24)
+        self.assertEqual(page['index'][0]['processAlert'], 'failed')
+        self.assertNotIn('SYNTHETIC_LOG', json.dumps(page))
+        for status, expected in [('pendingApproval', 'approval'), ('completed', None)]:
+            messages[-1]['status'] = status
+            old = page['index'][0]
+            page = sync.read(projection(turns), 'recent', known={old['key']: old['version']})
+            self.assertEqual(page['rows'][0].get('processAlert'), expected)
+            self.assertNotEqual(page['index'][0]['version'], old['version'])
+
+    def test_collapsed_reasoning_count_covers_the_whole_group_without_text(self):
+        steps = [dict(id=str(i), role='activity', kind='commandExecution', text='HIDDEN_STEP')
+                 for i in range(44)]
+        steps += [dict(id='r', role='reasoning', kind='reasoning', text='HIDDEN_REASON'),
+                  dict(id='c', role='assistant', kind='agentMessage', phase='commentary', text='HIDDEN_NOTE')]
+        page = sync.read(projection([dict(id='t', status='completed', messages=steps)]), 'recent')
+        for part in ('index', 'rows'):
+            self.assertEqual(page[part][0]['processCount'], 46)
+            self.assertEqual(page[part][0]['reasoningCount'], 1)
+        self.assertNotIn('HIDDEN_', json.dumps(page))
+
     def test_prefetch_selects_two_turns_instead_of_two_messages(self):
         turns = example_turns()
         turns[-1]['messages'].extend([
@@ -645,13 +673,7 @@ class CodexProviderSyncTests(unittest.TestCase):
             self.assertEqual(attach.call_count, 2)
 
 
-class HttpSyncAuthorizationTests(unittest.TestCase):
-    setUpClass = classmethod(test_bridge.HttpTests.setUpClass.__func__)
-    setUp = test_bridge.HttpTests.setUp
-    tearDown = test_bridge.HttpTests.tearDown
-    request = test_bridge.HttpTests.request
-    login = test_bridge.HttpTests.login
-
+class HttpSyncAuthorizationTests(WorkspaceEndpoint):
     def test_sync_requires_login_before_disclosing_a_version(self):
         path = f'/api/sessions/{test_bridge.THREAD}/sync?mode=watch&ifVersion={"0" * 24}'
         target = self.server.bridge.timeline_read = Mock(return_value={'version': 'secret'})
@@ -704,11 +726,12 @@ class HttpSyncAuthorizationTests(unittest.TestCase):
 
     def test_desktop_enabled_guard_precedes_version_only_reads(self):
         path = '/api/desktop-sessions/claude/sync?sessionId=chat&mode=watch'
+        headers = self.login()
         manager = self.server.desktop_sessions = Mock()
         manager.require_enabled.side_effect = ValueError('disabled')
         self.assertEqual(self.request('GET', path)[0], 401)
         manager.require_enabled.assert_not_called()
-        response = self.request('GET', path, headers=self.login())
+        response = self.request('GET', path, headers=headers)
         self.assertEqual(response[0], 400)
         manager.require_enabled.assert_called_once_with('claude')
         manager.history_sync.assert_not_called()

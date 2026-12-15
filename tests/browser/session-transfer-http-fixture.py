@@ -3,6 +3,7 @@ import argparse
 import base64
 import json
 import os
+import signal
 import sqlite3
 import sys
 import tempfile
@@ -11,9 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, os.environ.get('CMB_FIXTURE_GATEWAY_SOURCE', str(ROOT)))
-from bridge.api.httpd import GatewayServer
+from private_fixture import private_browser
 from bridge.app.service import Bridge
-from bridge.features.auth.auth import password_record
 
 SESSION = '12345678-1234-4234-9234-123456789012'
 SECOND_SESSION = '22345678-1234-4234-9234-123456789012'
@@ -162,10 +162,8 @@ def serve(provider, legacy, steps, live_watch):
         bridge = Bridge(home, data, codex_bin=home / 'missing-test-runtime',
                         ipc_path=str(home / 'missing-test-socket'), observation_enabled=lambda: False)
         try:
-            config = {'origins': [], 'auth': {'mode': 'password', 'username': 'fixture',
-                       **password_record('session-transfer-test-only')}}
             web = Path(os.environ.get('CMB_FIXTURE_WEB_ROOT', str(ROOT / 'web')))
-            with GatewayServer(('127.0.0.1', 0), bridge, config, web, data) as gateway:
+            with private_browser(root, web, bridge=bridge, data=data) as (gateway, proxy):
                 if legacy:
                     if isinstance(getattr(type(gateway.auth), 'session_sync', None), property):
                         type(gateway.auth).session_sync = None
@@ -196,16 +194,13 @@ def serve(provider, legacy, steps, live_watch):
                             # fixture request must never inspect real host files.
                             raise KeyError('fixture has no saved transcript')
                         adapter.record_path = unavailable_saved_record
-                origin = 'http://127.0.0.1:' + str(gateway.server_address[1])
-                gateway.origins.add(origin)
-                gateway.hosts.add(origin.removeprefix('http://'))
                 stop = threading.Event()
                 monitor = follow_fixture_rollouts(bridge, home, stop) if live_watch else None
-                print(origin, flush=True)
+                print(proxy.origin, flush=True)
                 if watch_sources:
                     print(json.dumps(watch_sources), flush=True)
                 try:
-                    gateway.serve_forever()
+                    proxy.serve_forever()
                 except KeyboardInterrupt:
                     pass
                 finally:
@@ -219,6 +214,7 @@ def serve(provider, legacy, steps, live_watch):
 
 
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--provider', choices=('codex', 'claude', 'deepseek', 'zcode', 'antigravity'), default='codex')
     parser.add_argument('--legacy', action='store_true')

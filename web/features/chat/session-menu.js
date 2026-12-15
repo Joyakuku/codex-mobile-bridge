@@ -318,7 +318,7 @@ class SessionMenu {
   position(){
     if(!this.box?.open)return;
     const box=this.box;box.style.left='';box.style.top='';
-    if(window.matchMedia('(max-width: 640px)').matches)return;
+    if(window.AssistantSurface?.online||window.matchMedia('(max-width: 640px)').matches)return;
     const viewport=window.visualViewport,width=viewport?.width||window.innerWidth,height=viewport?.height||window.innerHeight;
     const rect=this.anchor?.element?.getBoundingClientRect(),x=this.anchor?.x??rect?.left??(width-box.offsetWidth)/2,y=this.anchor?.y??rect?.bottom??32;
     box.style.left=Math.max(8,Math.min(x,width-box.offsetWidth-8))+'px';box.style.top=Math.max(8,Math.min(y+4,height-box.offsetHeight-8))+'px';
@@ -336,6 +336,12 @@ class SessionMenu {
     try{this.valid();const result=await run(button);if(this.box===box){if(close)this.close();else{this.render();if(result?.message){const message=this.node('p','sm-explanation',this.t(result.message));message.setAttribute('role','status');box.append(message);this.position();}}}}
     catch(error){if(box.isConnected){const message=box.querySelector('.sm-error')||this.node('p','sm-error');message.setAttribute('role','alert');message.textContent=this.t(error.message);box.append(message);this.position();}else this.notify(this.t(error.message));}
     finally{pending?.remove();if(this.box===box){this.busy=false;if(button?.isConnected)button.disabled=false;}}
+  }
+  renderDetails(c,box){
+      const details=this.node('dl','sm-details');
+      for(const [label,value,copy] of c.details||[]){if(value===undefined||value===null||value==='')continue;const line=this.node('div'),dd=this.node('dd','',String(value));line.append(this.node('dt','',this.t(label)),dd);
+        if(copy){const button=this.node('button','sm-icon message-copy');button.type='button';button.setAttribute('aria-label',this.t('复制')+' '+this.t(label));button.append(this.icon('copy'));button.onclick=()=>this.copy(String(value),button);line.append(button);}details.append(line);}
+      box.append(details);if(c.source)this.row('来源会话：'+c.source.title,'link',()=>{this.close();c.source.open();});
   }
   render(view='main'){
     if(view!=='cli-network')this.clearCliNetwork();
@@ -357,10 +363,7 @@ class SessionMenu {
       form.onsubmit=event=>{event.preventDefault();const title=input.value.trim();if(title)this.execute(async()=>{await c.rename(title);c.title=title;},save,{close:false});};
       input.focus();input.select();
     }else if(view==='details'){
-      const details=this.node('dl','sm-details');
-      for(const [label,value,copy] of c.details||[]){if(value===undefined||value===null||value==='')continue;const line=this.node('div'),dd=this.node('dd','',String(value));line.append(this.node('dt','',this.t(label)),dd);
-        if(copy){const button=this.node('button','sm-icon message-copy');button.type='button';button.setAttribute('aria-label',this.t('复制')+' '+this.t(label));button.append(this.icon('copy'));button.onclick=()=>this.copy(String(value),button);line.append(button);}details.append(line);}
-      box.append(details);if(c.source)this.row('来源会话：'+c.source.title,'link',()=>{this.close();c.source.open();});
+      this.renderDetails(c,box);
     }else if(view==='project'||view==='section'){
       box.append(this.node('h3','sm-heading',this.t(view==='project'?'项目':'分区')));
       this.loadOrganization(view,c,box);
@@ -374,19 +377,26 @@ class SessionMenu {
       actions.append(confirm,cancel);box.append(actions);
       queueMicrotask(()=>cancel.focus());
     }else{
-      this.row(c.pinned?'取消置顶':'置顶会话','pin',button=>this.execute(async()=>{await c.pin(!c.pinned);c.pinned=!c.pinned;},button,{close:false}));
+      const assistant=window.AssistantSurface?.online;
+      const section=(zh,en)=>box.append(this.node('h3','sm-heading',BridgeI18n.language()==='en'?en:zh));
+      if(assistant){
+        this.renderDetails({...c,details:(c.details||[]).filter(([key])=>!['客户端','运行位置'].includes(key))},box);
+        if(c.pin||c.nativeOrganization||c.fork)section('会话管理','Conversation');
+      }
+      if(c.pin)this.row(c.pinned?'取消置顶':'置顶会话','pin',button=>this.execute(async()=>{await c.pin(!c.pinned);c.pinned=!c.pinned;},button,{close:false}));
       if(c.nativeOrganization){this.row('项目','folder',()=>this.render('project'),{end:true});this.row('分区','section',()=>this.render('section'),{end:true});}
-      this.separator();
+      if(assistant&&c.fork)this.row('创建聊天分支','fork',button=>this.execute(()=>{this.close();return c.fork();},button));
+      if(assistant){if(c.link||c.sessionId||c.manage||c.notifications||c.cliNetwork||c.releaseCli)section('更多操作','More actions');}else this.separator();
       // Native shells authorize copying in the capture phase of the first click.
       if(c.link)this.row(c.linkLabel||'复制深度链接','link',button=>this.copy(c.link,button)).classList.add('message-copy');
       else if(c.sessionId)this.row('复制 Session ID','copy',button=>this.copy(c.sessionId,button)).classList.add('message-copy');
-      if(c.fork)this.row('创建聊天分支','fork',button=>this.execute(()=>{this.close();return c.fork();},button));
-      this.separator();if(c.manage)this.row('发送管理','list',()=>{this.close();c.manage();});
+      if(!assistant&&c.fork)this.row('创建聊天分支','fork',button=>this.execute(()=>{this.close();return c.fork();},button));
+      if(!assistant)this.separator();if(c.manage)this.row('发送管理','list',()=>{this.close();c.manage();});
       if(c.notifications)this.row('聊天通知设置','info',button=>this.execute(()=>{this.close();return c.notifications();},button));
       if(c.cliNetwork)this.row('检查 CLI 网络','link',()=>this.openCliNetwork());
       if(c.releaseCli)this.row('释放 CLI 连接','link',()=>{this.close();c.releaseCli();});
-      if(window.BridgeChatCustomization)this.row('自定义界面','workspace',()=>{this.close();window.BridgeChatCustomization.open();});
-      this.row('会话详情','info',()=>this.render('details'),{end:true});
+      if(!assistant&&window.BridgeChatCustomization)this.row('自定义界面','workspace',()=>{this.close();window.BridgeChatCustomization.open();});
+      if(!assistant)this.row('会话详情','info',()=>this.render('details'),{end:true});
       if(c.archive){this.separator();this.row(c.archived?'恢复会话':'停止任务并归档…','archive',button=>c.archived?this.execute(c.archive,button):this.render('archive'),{danger:!c.archived});}
       if(c.deletion)this.row('永久删除…','close',()=>this.render('delete'),{danger:true});
     }

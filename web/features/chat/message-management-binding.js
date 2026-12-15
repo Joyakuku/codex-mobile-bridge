@@ -117,13 +117,19 @@ class MessageManagementBinding {
   }
   loadEditor(scope){const target=this.current(scope);return target.drafts.read(target.drafts.key(scope,'queue-editor'));}
   async saveEditor(scope,value,previous){
-    const target=this.current(scope),key=target.drafts.key(scope,'queue-editor');
-    const expected=JSON.stringify(previous===undefined?this.loadEditor(scope):previous);
-    const result=await target.drafts.coordinate(()=>{
-      this.current(scope);
-      if(JSON.stringify(target.drafts.read(key))!==expected)return {conflict:true};
-      if(value===null){target.drafts.remove(key);return {ok:target.drafts.read(key)===null};}
-      return {ok:target.drafts.write(key,value)};
+    const target=this.current(scope);
+    return MessageManagementBinding.storeEditor(target.drafts,scope,value,
+      previous===undefined?this.loadEditor(scope):previous,()=>this.current(scope));
+  }
+  static async storeEditor(drafts,scope,value,previous,current){
+    const key=drafts.key(scope,'queue-editor');
+    if(!key)throw Error('请重新核对聊天');
+    const expected=JSON.stringify(previous);
+    const result=await drafts.coordinate(()=>{
+      if(!current())return {conflict:true};
+      if(JSON.stringify(drafts.read(key))!==expected)return {conflict:true};
+      if(value===null){drafts.remove(key);return {ok:drafts.read(key)===null};}
+      return {ok:drafts.write(key,value)};
     });
     if(result?.conflict)throw Error('编辑记录已在另一页面更新，请重新打开消息管理');
     if(!result?.ok)throw Error('无法保存编辑内容，请检查设备存储后重试');

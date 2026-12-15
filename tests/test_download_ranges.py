@@ -47,7 +47,7 @@ class DownloadSnapshotTests(unittest.TestCase):
                 with Workspace(self.root).download('example.bin', 'bytes=0-9'): pass
 
     def test_ssh_stream_executes_secure_workspace_source_and_transfers_only_range(self):
-        store = RemoteStore('fixture-host'); store.get = lambda _: {'cwd': str(self.root)}
+        store = RemoteStore('range-download-fixture'); store.get = lambda _: {'cwd': str(self.root)}
         bridge = SimpleNamespace(host='remote:fixture', local=False, store=store)
         original_run = subprocess.run
         def run(command, **kwargs):
@@ -90,7 +90,7 @@ class DownloadHttpTests(unittest.TestCase):
         self.temp.cleanup()
 
     def get(self, headers, url=None):
-        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+        connection = self.private_connection(10)
         connection.request('GET', url or self.url, headers=headers)
         response = connection.getresponse()
         result = response.status, dict(response.getheaders()), response.read()

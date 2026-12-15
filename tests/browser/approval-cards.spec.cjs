@@ -24,3 +24,22 @@ test('permission scope and allowed decisions survive the visual redesign',async(
   await page.screenshot({animations:'disabled',path:info.outputPath('permission-card.png')});
   await card.getByRole('button',{name:'拒绝',exact:true}).click();expect(await page.evaluate(()=>sent)).toEqual([{requestId:'permission',response:{decision:'decline'}}]);
 });
+
+test('多选与补充回答一起提交，同一表单重复触发只投递一次',async({page},info)=>{
+  await page.evaluate(()=>renderApprovals([{id:'many',method:'item/tool/requestUserInput',supported:true,
+    params:{questions:[{id:'tools',question:'希望同时查看哪些工具？',multiSelect:true,
+      options:[{label:'文件'},{label:'终端'},{label:'历史'}]}]}}]));
+  const card=page.locator('[data-request=many]');
+  const options=card.locator('.approval-option');
+  await expect(options).toHaveCount(3);
+  // WebKit can round fractional coordinates during the entrance translation.
+  await card.evaluate(async el=>{await Promise.all(el.getAnimations().map(a=>a.finished));});
+  expect(await options.evaluateAll(rows=>Math.min(...rows.map(row=>row.getBoundingClientRect().height)))).toBeGreaterThanOrEqual(44);
+  await card.getByLabel('文件').check();
+  await card.getByLabel('历史').check();
+  await card.getByRole('button',{name:'补充回答'}).click();
+  await card.getByRole('textbox').fill('增加“分支”\n与差异');
+  await card.screenshot({animations:'disabled',path:info.outputPath('multi-answer.png')});
+  await card.locator('form').evaluate(form=>{form.requestSubmit();form.requestSubmit();});
+  expect(await page.evaluate(()=>sent)).toEqual([{requestId:'many',response:{answers:{tools:['文件','历史','增加“分支”\n与差异']}}}]);
+});

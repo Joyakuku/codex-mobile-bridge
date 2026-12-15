@@ -2,6 +2,10 @@
 
 // Drafts stay on this device. Every read requires a verified gateway and account scope.
 class ComposerDrafts {
+  canonical(value){
+    return JSON.stringify(value,(_,item)=>item&&typeof item==='object'&&!Array.isArray(item)
+      ?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);
+  }
   constructor(storage=globalThis.BridgeLocalStateStorage||localStorage,coordinator=globalThis.indexedDB){this.storage=storage;this.coordinator=coordinator;this.temporaryPending=new Map();}
   key(scope,kind='draft'){
     if(!scope||!['gateway','provider','account','host','session'].every(name=>typeof scope[name]==='string'&&scope[name]))return null;
@@ -93,13 +97,14 @@ class ComposerDrafts {
     });
   }
   pendingSend(scope){const saved=this.read(this.key(scope,'pending-v2')),old=this.pending(scope);return saved?.id?saved:old&&saved?.legacyVersion!==JSON.stringify(old)?old:null;}
-  async beginSend(scope,body,id,attempt,imported=false){
+  async beginSend(scope,body,id,attempt,imported=false,strict=false){
     if(!this.coordinator)return this.pendingSend(scope)?{blocked:true}:false;
     const draftRevision=this.load(scope)?.revision;
     const result=await this.coordinate(coordinated=>{
       const key=this.key(scope,'pending-v2');if(!key)return null;
       const saved=this.read(key),old=this.pending(scope),legacyVersion=old?JSON.stringify(old):null;
       const unseenLegacy=old&&saved?.legacyVersion!==legacyVersion;
+      if(strict&&(!coordinated||imported||unseenLegacy||saved?.id||this.load(scope)?.revision!==draftRevision))return {blocked:true};
       const fingerprint=JSON.stringify(body);
       // A still-open v1 page may write another unknown after v2 was settled.
       // Never hide that new version behind a tombstone or an active v2 request.
@@ -158,8 +163,7 @@ class ComposerDrafts {
     if(receipt.account!==undefined&&receipt.account!==scope.account)return false;
     if(receipt.scope&&this.key(receipt.scope)!==this.key(scope))return false;
     if(receipt.fingerprint!==undefined&&receipt.fingerprint!==record.fingerprint)return false;
-    const canonical=value=>JSON.stringify(value,(_,item)=>item&&typeof item==='object'&&!Array.isArray(item)?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);
-    return receipt.body===undefined||canonical(receipt.body)===canonical(record.body);
+    return receipt.body===undefined||this.canonical(receipt.body)===this.canonical(record.body);
   }
   async reconcilePending(scope,envelope,options={}){
     if(!this.key(scope)||this.key(scope)!==this.key(envelope?.scope))return {resolved:[],remaining:this.pendingRecords(scope,options)};
@@ -175,6 +179,7 @@ class ComposerDrafts {
     const matches=(record,current)=>record.scopeKey===current.scopeKey&&record.source===current.source&&record.id===current.id&&record.version===current.version;
     let clearedDraft=null;
     const shared=await this.coordinate(()=>{
+      if(options.current&&!options.current())return [];
       const current=this.pendingRecords(scope,options),eligible=selected.filter(record=>['v1','v2'].includes(record.source)&&current.some(value=>matches(record,value)));
       if(!eligible.length)return [];
       const key=this.key(scope,'pending-v2'),saved=this.read(key);
@@ -193,6 +198,7 @@ class ComposerDrafts {
     // Session storage and the memory fallback belong to this document. Never
     // delete a replacement written since the UI captured its recovery snapshot.
     for(const record of selected){
+      if(options.current&&!options.current())break;
       if(!['session','memory'].includes(record.source)||!this.pendingRecords(scope,options).some(value=>matches(record,value)))continue;
       const key=options.temporaryKey||'pending:'+scope.host+'|'+scope.session;
       if(record.source==='memory')this.temporaryPending.delete(key);

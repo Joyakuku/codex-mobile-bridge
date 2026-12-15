@@ -24,9 +24,9 @@ class UpdateSubscriptionTests(unittest.TestCase):
     login = support.HttpTests.login
 
     def websocket(self, auth, *, origin=None, csrf=None):
-        conn = socket.create_connection(('127.0.0.1', self.port), timeout=3)
+        conn = self.private_socket()
         self.addCleanup(conn.close)
-        fields = {'Host': f'127.0.0.1:{self.port}', 'Origin': origin or self.origin,
+        fields = {**self.proxy_headers, 'Origin': origin or self.origin,
                   'Cookie': auth.get('Cookie', ''), 'Upgrade': 'websocket', 'Connection': 'Upgrade',
                   'Sec-WebSocket-Key': base64.b64encode(os.urandom(16)).decode(), 'Sec-WebSocket-Version': '13',
                   'Sec-WebSocket-Protocol': 'bridge.updates.v1, ' + (csrf or auth.get('X-CSRF-Token', ''))}
@@ -93,7 +93,7 @@ class UpdateSubscriptionTests(unittest.TestCase):
             self.assertIn(b'101 Switching Protocols', header)
             wire.TerminalSocketTests.send(native, {'specs': [{'kind': 'notifications'}]})
             self.assertEqual(wire.TerminalSocketTests.receive(native), (1, {'changed': [0], 'unavailable': []}))
-            flutter = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+            flutter = self.private_connection(3)
             self.addCleanup(flutter.close)
             flutter.request('GET', '/api/cloud/events?' + urlencode({'spec': json.dumps({'kind': 'notifications'})}), headers=auth)
             response = flutter.getresponse()
@@ -141,7 +141,9 @@ class UpdateSubscriptionTests(unittest.TestCase):
 
     def test_authenticated_topic_capabilities_match_the_subscription_validator(self):
         from bridge.api.updates import KINDS
-        self.assertNotIn('updateTopics', self.request('GET', '/api/auth')[2])
+        status, _, body = self.request('GET', '/api/auth', headers={'X-Forwarded-For': '192.0.2.1'})
+        self.assertEqual(status, 403)
+        self.assertNotIn('updateTopics', body)
         auth = self.login()
         status, _, value = self.request('GET', '/api/auth', headers=auth)
         self.assertEqual(status, 200)
@@ -155,7 +157,7 @@ class UpdateSubscriptionTests(unittest.TestCase):
         events = MobileEvents(directory.name)
         self.server.notifications = SimpleNamespace(mobile=events, data_dir=events.path.parent)
         auth = self.login()
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+        conn = self.private_connection(3)
         self.addCleanup(conn.close)
         conn.request('GET', '/api/updates', headers=auth)
         response = conn.getresponse()

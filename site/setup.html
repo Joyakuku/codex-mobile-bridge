@@ -453,7 +453,6 @@
 </table>
 </div>
 <p class="callout" data-en="The phone URL is optional. For a domain, point DNS to the server public IP and configure HTTPS. Leave it blank to use the public IP from the SSH server address (or alias HostName); saving fills in https://public-IP. The server still needs a reverse proxy and a trusted certificate whose Subject Alternative Name includes that IP. SSH alone is not enough. ">“手机访问地址”可留空。使用域名时，需要自行解析到服务器公网 IP 并配置 HTTPS；留空时，从 SSH 服务器地址（或别名的 HostName）中的公网 IP 自动填入 https://公网IP。服务器仍需配置反向代理，以及 Subject Alternative Name 包含该 IP 的受信任证书；仅有 SSH 不能直接访问。</p>
-<p class="example-note"><a href="https://github.com/try2love/codex-mobile-bridge/blob/refactor/platform-feature-layout/docs/server-ssh.md" data-en="Read the public IP HTTPS requirements ↗">查看公网 IP HTTPS 的准备条件 ↗</a></p>
 <article class="guide-step" id="server-inspect">
 <div class="step-head">
 <span class="step-number">01</span>
@@ -936,7 +935,7 @@ sudo systemctl reload nginx</code>
 <p data-en="Preserve the original public Host (including a custom port), Origin, Cookie and X-CSRF-Token. In Nginx, $http_host preserves :8443; $host may drop it. Disable caching and response buffering; allow streaming, long requests and the upload/download sizes you need. Bridge uses HTTP long polling or SSE; WebSocket upgrade support alone is not enough.">保留原始公开 Host（含自定义端口）、Origin、Cookie 和 X-CSRF-Token。Nginx 用 $http_host 保留 :8443；$host 可能丢失端口。关闭缓存和响应缓冲，允许流式响应、长请求及所需上传／下载大小。Bridge 使用 HTTP 长轮询或 SSE；仅支持 WebSocket 升级仍不够。</p>
 <p data-en="Select Check fixed entry in the App. It makes a credential-free HTTPS probe, validates the certificate and current gateway instance, and never follows redirects. Then test sign-in, chat and files over phone mobile data; QR sign-in is issued only when the address reaches the current gateway.">在 App 点击“检测固定入口”：它用无凭据 HTTPS 请求核验证书与当前网关实例，不跟随重定向。再用手机蜂窝网络测试登录、聊天和文件；只有地址指向当前网关时才签发扫码登录。</p>
 <p data-en="A proxy on another NAS or server should use advanced NAS setup with a reachable computer LAN address, not this computer's loopback.">若代理位于另一台 NAS 或服务器，请使用进阶 NAS 配置及它可达的电脑局域网地址，不能填写那台设备自己的回环地址。</p>
-<a data-en="Read the complete existing-tunnel guide ↗" href="https://github.com/try2love/codex-mobile-bridge/blob/main/docs/external-tunnel.md">阅读完整的已有穿透说明 ↗</a>
+<a href="https://github.com/try2love/codex-mobile-bridge/blob/main/docs/tailscale.md" data-en="Private network setup">私网接入说明</a>
 </div></article>
 </section>
 <section class="setup-panel" id="nas" data-setup-panel="nas" aria-labelledby="nas-title">

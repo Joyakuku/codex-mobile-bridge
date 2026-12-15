@@ -1,5 +1,4 @@
 """CLI access at the bridge and authenticated HTTP boundaries, using only fixtures."""
-import http.client
 import json
 import sqlite3
 import tempfile
@@ -18,7 +17,7 @@ from bridge.clients.codex.cli_session import CliSessions
 from bridge.clients.codex.ipc import IPCError
 from bridge.features.sessions.goal import GoalUnavailable
 from bridge.features.sessions.store import SessionStore
-from bridge.features.auth.auth import password_record
+from test_private_gateway import ORIGIN, PROXY_HEADERS, serve_connection
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1139,19 +1138,15 @@ class RemoteCliGoalTests(CliBridgeFixture):
         self.cli.set_goal.assert_called_once_with(self.thread_id, 'Remote objective')
 
 class CliDiagnosticsHttpTests(CliBridgeFixture):
-    @classmethod
-    def setUpClass(cls):
-        cls.password = password_record('integration password')
-
     def setUp(self):
         super().setUp()
-        config = {'auth': {'mode': 'password', 'username': 'admin', **self.password}, 'origins': []}
-        self.server = GatewayServer(('127.0.0.1', 0), self.bridge, config, ROOT / 'web')
-        self.port = self.server.server_address[1]
-        self.origin = 'http://127.0.0.1:' + str(self.port)
-        self.server.origins.add(self.origin)
-        self.server.hosts.add('127.0.0.1:' + str(self.port))
-        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        proxy = patch('bridge.api.tailnet.verify_proxy')
+        proxy.start()
+        self.addCleanup(proxy.stop)
+        self.path = str(self.home / 'serve.sock')
+        config = {'auth': {'mode': 'tailscale'}, 'origins': [ORIGIN]}
+        self.server = GatewayServer(self.path, self.bridge, config, ROOT / 'web')
+        self.worker = threading.Thread(target=self.server.serve_forever, args=(.02,), daemon=True)
         self.worker.start()
 
     def tearDown(self):
@@ -1161,20 +1156,17 @@ class CliDiagnosticsHttpTests(CliBridgeFixture):
         super().tearDown()
 
     def request(self, method, path, body=None, headers=None):
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
-        request_headers = {'Origin': self.origin, 'Content-Type': 'application/json', **(headers or {})}
-        conn.request(method, path, body=json.dumps(body) if body is not None else None,
-                     headers=request_headers)
-        response = conn.getresponse()
-        result = response.status, dict(response.getheaders()), json.loads(response.read())
-        conn.close()
-        return result
+        with closing(serve_connection(self.path)) as conn:
+            request_headers = {**PROXY_HEADERS, 'Origin': ORIGIN, **(headers or {})}
+            conn.request(method, path, body=json.dumps(body) if body is not None else None,
+                         headers=request_headers)
+            response = conn.getresponse()
+            return response.status, dict(response.getheaders()), json.loads(response.read())
 
     def test_diagnostics_requires_login_and_exports_only_aggregate_status(self):
         route = '/api/sessions/diagnostics?thread=' + self.thread_id
         self.assertEqual(self.request('GET', route)[0], 401)
-        status, headers, login = self.request('POST', '/api/login',
-            {'username': 'admin', 'password': 'integration password'})
+        status, headers, login = self.request('GET', '/api/auth')
         self.assertEqual(status, 200)
         cookie = headers['Set-Cookie'].split(';')[0]
         status, headers, report = self.request('GET', route, headers={'Cookie': cookie})
@@ -1194,8 +1186,7 @@ class CliDiagnosticsHttpTests(CliBridgeFixture):
                                       headers={'Cookie': cookie})[0], 400)
 
     def test_reconnect_route_requires_csrf_and_only_explicit_activate_joins_cli(self):
-        status, headers, login = self.request('POST', '/api/login',
-            {'username': 'admin', 'password': 'integration password'})
+        status, headers, login = self.request('GET', '/api/auth')
         self.assertEqual(status, 200)
         cookie = headers['Set-Cookie'].split(';')[0]
         route = '/api/sessions/' + self.thread_id
@@ -1206,6 +1197,10 @@ class CliDiagnosticsHttpTests(CliBridgeFixture):
         self.assertEqual(self.request('POST', reconnect, {'activate': True},
                                       headers={'Cookie': cookie})[0], 403)
         auth = {'Cookie': cookie, 'X-CSRF-Token': login['csrf']}
+        status, _, result = self.request('POST', reconnect, {'progressive': True}, headers=auth)
+        self.assertEqual((status, result), (200, {'ok': True}))
+        self.wait_for_background_read()
+        self.cli.attach.assert_not_called()
         status, _, result = self.request('POST', reconnect, {'activate': True}, headers=auth)
         self.assertEqual(status, 200)
         self.assertTrue(result['connected'])
@@ -1214,8 +1209,7 @@ class CliDiagnosticsHttpTests(CliBridgeFixture):
     def test_cli_release_requires_login_and_csrf_and_does_not_activate(self):
         route = '/api/cli-connections'
         self.assertEqual(self.request('GET', route)[0], 401)
-        _, headers, login = self.request('POST', '/api/login',
-            {'username': 'admin', 'password': 'integration password'})
+        _, headers, login = self.request('GET', '/api/auth')
         cookie = headers['Set-Cookie'].split(';')[0]
         manager = Mock()
         manager.view.return_value = {'connections': [], 'operations': []}

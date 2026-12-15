@@ -92,6 +92,18 @@ class TransferUsage:
                 "host_label=coalesce(nullif(excluded.host_label,''),usage.host_label)",
                 (login, provider, host, session, str(title or '')[:200], size, method, host_label[:160], reused_bytes))
 
+    def totals(self, login):
+        """A bounded response for the settings page, without reading session titles."""
+        with self.lock:
+            if self.closed:
+                raise RuntimeError('Transfer statistics unavailable')
+            if self.db is None and (self.path is None or not self.path.exists()):
+                return {'sessionCount': 0, 'totalBytes': 0, 'totalReusedBytes': 0}
+            count, size, reused = self._connection().execute(
+                'SELECT COUNT(*), COALESCE(SUM(bytes),0), COALESCE(SUM(reused_bytes),0) FROM usage WHERE login=?',
+                (login,)).fetchone()
+        return {'sessionCount': count, 'totalBytes': size, 'totalReusedBytes': reused}
+
     def summary(self, login):
         with self.lock:
             if self.closed or (self.db is None and (self.path is None or not self.path.exists())):

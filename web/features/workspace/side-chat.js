@@ -1,7 +1,6 @@
 'use strict';
 
-// Only navigate children here. Their composer, requests, attachments and
-// lifecycle all use the normal session controller, never a second chat stack.
+// The parent owns creation and termination. Closing a view never ends a child.
 class SideChatPanel {
   constructor(workbench, session, tab) {
     Object.assign(this, {workbench, session, tab});
@@ -52,7 +51,9 @@ class SideChatPanel {
     this.list.scrollTop = scroll;
   }
   open(chat) {
-    if (!this.disposed) return this.workbench.openChat(chat.id, chat.host || this.session.host);
+    if(this.disposed||this.workbench.current!==this.session)return;
+    if(this.workbench.rail)return this.workbench.openSideConversation(this.session,chat);
+    return this.workbench.openChat(chat.id, chat.host || this.session.host);
   }
   async create(temporary = false) {
     if (this.disposed || this.creating) return;
@@ -63,7 +64,10 @@ class SideChatPanel {
       const result = await this.workbench.request(this.url(), {action: temporary ? 'create-temporary' : 'create', creationId: this[key]});
       this[key] = uuid();
       if (this.disposed) return;
-      await this.load(); await this.open(result);
+      const selected=!this.workbench.rail||this.workbench.isVisible(this.session,this.tab);
+      await this.load();
+      if(!this.workbench.rail||selected&&this.workbench.isVisible(this.session,this.tab))
+        await this.open({...result,temporary});
     } catch (error) {
       if (!this.disposed) this.status.textContent = BridgeI18n.t(error.message);
     } finally {
@@ -77,7 +81,13 @@ class SideChatPanel {
     try {
       await this.workbench.request(this.url(), {action: 'close', id: chat.id});
       try {
-        if (this.workbench.current === this.session) await this.workbench.close('child:' + chat.id);
+        const id=(this.workbench.rail?'side:':'child:')+chat.id;
+        if(this.workbench.current===this.session)await this.workbench.close(id);
+        else {
+          const index=this.session.files.findIndex(t=>t.id===id);
+          if(index!==-1)this.session.files.splice(index,1)[0].conversation?.dispose();
+          if(this.session.active===id){this.session.active='sidechat';this.session.lastToolTab='sidechat';}
+        }
       } finally { cleanup?.(); }
       await this.load();
     } catch (error) { if (!this.disposed) this.status.textContent = BridgeI18n.t(error.message); }

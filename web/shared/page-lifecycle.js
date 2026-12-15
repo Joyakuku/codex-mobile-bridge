@@ -15,9 +15,20 @@ window.BridgePageLifecycle=(()=>{
   function clearFrame(){if(frame!==null)window.cancelAnimationFrame(frame);frame=null;}
   function pause(next){
     clearFrame();phase=next;generation++;
-    for(const read of reads)read.abort(cancellation());
+    for(const read of reads)read.controller.abort(cancellation());
     publish();
   }
+  // The new proxy can become available while the old WebView fetch (or its
+  // response body) is still pending. Release those readers even on hosts that
+  // ignore abort. Never change page visibility or grant an authenticated scope.
+  window.addEventListener('bridge-private-ready',()=>{
+    // A pending beforeunload paint still owns its navigation generation.
+    for(const read of [...reads]){
+      const reason=cancellation();
+      read.controller.abort(reason);
+      read.retire?.(reason);
+    }
+  });
   function survived(){
     if(phase!=='leaving'||frame!==null||!visible())return;
     const revision=generation;
@@ -39,14 +50,20 @@ window.BridgePageLifecycle=(()=>{
       const revision=generation,controller=new AbortController();
       const abort=()=>controller.abort(upstream.reason);
       if(upstream?.aborted)abort();else upstream?.addEventListener('abort',abort,{once:true});
-      reads.add(controller);
+      const read={controller};
+      reads.add(read);
       return {
         signal:controller.signal,
+        wait(task){
+          if(controller.signal.aborted)return Promise.race([Promise.reject(controller.signal.reason),task]);
+          read.retired??=new Promise((_,reject)=>{read.retire=reject;});
+          return Promise.race([task,read.retired]);
+        },
         check(){
           if(controller.signal.aborted)throw controller.signal.reason;
           if(revision!==generation)throw cancellation();
         },
-        release(){reads.delete(controller);upstream?.removeEventListener('abort',abort);},
+        release(){reads.delete(read);upstream?.removeEventListener('abort',abort);},
       };
     },
   };

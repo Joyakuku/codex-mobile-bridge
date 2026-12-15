@@ -371,7 +371,7 @@ class HistoryTransferHTTP(unittest.TestCase):
                                          'session': {'client': 'codex', 'entry': 'local', 'host': 'local', 'sessionId': THREAD}},
                                         hashlib.sha256(b'{}').hexdigest(), b'{}')
         path = route + 'content?id=' + '1' * 32 + '&item=' + '2' * 64 + '&offset=0&length=2'
-        with closing(http.client.HTTPConnection('127.0.0.1', self.port, timeout=2)) as connection:
+        with closing(self.private_connection(2)) as connection:
             connection.request('GET', path, headers=headers)
             response = connection.getresponse()
             self.assertEqual((response.status, response.read()), (206, b'{}'))

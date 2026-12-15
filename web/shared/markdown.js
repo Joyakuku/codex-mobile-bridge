@@ -129,6 +129,7 @@
             const button=document.createElement('button');button.className='plain code-copy';button.type='button';button.textContent=typeof BridgeI18n==='undefined'?'复制代码':BridgeI18n.t('复制代码');
             button.onclick=()=>window.BridgeClipboard?.copy(getSource,button);
             header.append(label,button);wrapper.append(header,pre);parent.append(wrapper);
+            if(window.AssistantSurface?.online)window.AssistantSurface.codeTools(wrapper,header,pre);
             if(language && syntax.eligible(token.content)){
               const highlight=()=>{code.replaceChildren();syntax.append(code,syntax.tokenize(token.content,language));};
               if(window.Prism)highlight();

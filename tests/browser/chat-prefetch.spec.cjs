@@ -1,9 +1,12 @@
 'use strict';
 const {test,expect}=require('@playwright/test');
+// The isolated loopback Serve fixture creates a fresh self-signed certificate.
+test.use({ignoreHTTPSErrors:true});
 const {spawn}=require('node:child_process'),{createInterface}=require('node:readline'),path=require('node:path');
 
 for(const provider of ['codex','claude','deepseek','zcode','antigravity'])test(provider+' prefetches two turns through production HTTP and shows them before a delayed manual read',async({page,context})=>{
   const server=spawn('python3',['-B','tests/browser/session-transfer-http-fixture.py','--provider',provider],{cwd:path.resolve(__dirname,'../..')});
+  server.stderr.resume();
   const lines=createInterface({input:server.stdout});let release;
   try{
     const origin=await new Promise((resolve,reject)=>{lines.once('line',resolve);server.once('error',reject);});
@@ -20,7 +23,7 @@ for(const provider of ['codex','claude','deepseek','zcode','antigravity'])test(p
       if(url.pathname.endsWith('/sync')&&url.searchParams.get('turnLimit')==='2'&&
         (provider==='codex'?!url.pathname.includes('/desktop-sessions/'):url.pathname.includes('/'+provider+'/')))pages.push(response);
     });
-    await page.goto(origin);await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');await page.locator('#login-button').click();
+    await page.goto(origin);await expect(page.locator('#app')).toBeVisible();
     if(provider!=='codex'){
       await page.waitForFunction(provider=>typeof clientNavigation!=='undefined'&&clientNavigation.managementClients().some(row=>row.id===provider),provider);
       await page.evaluate(provider=>clientNavigation.choose(provider,{activate:false}),provider);
@@ -45,5 +48,5 @@ for(const provider of ['codex','claude','deepseek','zcode','antigravity'])test(p
     await expect(chat).not.toContainText('Question 80');
     hold=false;release();await expect(chat).toContainText('Question 80');
     await expect(chat).toContainText('Answer 89');
-  }finally{release?.();lines.close();server.kill();await new Promise(resolve=>{server.once('exit',resolve);if(server.exitCode!==null)resolve();});}
+  }finally{release?.();lines.close();server.kill();await new Promise(resolve=>{server.once('exit',resolve);if(server.exitCode!==null||server.signalCode!==null)resolve();});}
 });

@@ -18,6 +18,7 @@ from bridge.clients.errors import BridgeUnavailable
 from bridge.clients.codex.app_server import AppServerUnavailable
 from bridge.features.sessions.compaction import CompactCommands
 import test_bridge
+from private_workspace_http import WorkspaceEndpoint
 import test_codex_cli_session
 import test_wsl_entries
 
@@ -221,14 +222,9 @@ class ClaudeNativeCompact(unittest.TestCase):
             self.assertNotIn('sendMessage', [c[1] for c in calls])
 
 
-class CompactHTTP(unittest.TestCase):
-    setUpClass = classmethod(test_bridge.HttpTests.setUpClass.__func__)
-    tearDown = test_bridge.HttpTests.tearDown
-    request = test_bridge.HttpTests.request
-    login = test_bridge.HttpTests.login
-
+class CompactHTTP(WorkspaceEndpoint):
     def setUp(self):
-        test_bridge.HttpTests.setUp(self)
+        super().setUp()
         self.server.bridge.compact = Mock(return_value={'status': 'accepted'})
 
     def test_authenticated_csrf_protected_exact_payload(self):

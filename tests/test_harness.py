@@ -100,7 +100,7 @@ class ProxyTests(unittest.TestCase):
         self.temp.cleanup()
 
     def raw(self, method='GET', path='/harness/', body=None, headers=None):
-        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        connection = self.private_connection(5)
         connection.request(method, path, body, headers or {})
         response = connection.getresponse()
         result = response.status, dict(response.getheaders()), response.read()
@@ -126,6 +126,8 @@ class ProxyTests(unittest.TestCase):
     def test_cookie_header_isolation_and_streaming(self):
         login = self.login()
         headers = {**login, 'Authorization': 'Bearer bridge-secret', 'X-Forwarded-For': '203.0.113.1', 'Forwarded': 'evil'}
+        self.assertEqual(self.raw(path='/harness/inspect?value=1', headers=headers)[0], 403)
+        del headers['X-Forwarded-For']
         status, outgoing, body = self.raw(path='/harness/inspect?value=1', headers=headers)
         self.assertEqual(status, 200)
         value = json.loads(body)
@@ -156,9 +158,12 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(self.raw('POST', '/harness/upload', body, {**login, 'Origin': self.origin, 'Connection': 'Content-Length'})[2], body)
 
     def ws(self, login, origin=None, early=b''):
-        conn = socket.create_connection(('127.0.0.1', self.port), timeout=4)
+        conn = socket.socket(socket.AF_UNIX)
+        conn.settimeout(4)
+        conn.connect(self.socket_path)
         key = base64.b64encode(b'0123456789abcdef').decode()
-        request = (f'GET /harness/api/remote.mux HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n'
+        request = (f'GET /harness/api/remote.mux HTTP/1.1\r\nHost: localhost\r\n'
+                   f'X-Forwarded-Host: {self.origin[8:]}\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 100.90.0.2\r\n'
                    f'Origin: {origin or self.origin}\r\nCookie: {login["Cookie"]}\r\n'
                    f'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n')
         conn.sendall(request.encode() + early); response = b''

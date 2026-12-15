@@ -3,7 +3,7 @@
 // across entry URLs without changing native client or account settings.
 const ChatLayoutPreferences=typeof ChatPreferences==='undefined'?require('./chat-preferences.js'):ChatPreferences;
 const ChatAppearance=(()=>{
-  const defaults={theme:'system',accent:'#4664ed',fontSize:16,codeSize:13,density:'standard',listFontSize:null,listDensity:'standard',listSessionGap:null,listHeaderGap:0,showReasoning:true,showProcess:true,showToolImages:true,showActivity:true,showComputer:true,showPushplus:true,showAccounts:true,showFileThumbnails:true,chatLayouts:ChatLayoutPreferences.layouts()};
+  const defaults={theme:'system',accent:'#4664ed',fontSize:typeof BridgeHost!=='undefined'&&BridgeHost.kind?.()==='harmony'?17:16,codeSize:13,density:'standard',listFontSize:null,listDensity:'standard',listSessionGap:null,listHeaderGap:0,showReasoning:true,showProcess:true,showToolImages:true,showActivity:true,showComputer:true,showPushplus:true,showAccounts:true,showFileThumbnails:true,chatLayouts:ChatLayoutPreferences.layouts()};
   function normalize(value={}){
     if(!value||typeof value!=='object')value={};
     return {chatLayouts:ChatLayoutPreferences.layouts(value.chatLayouts),theme:['system','light','dark'].includes(value.theme)?value.theme:defaults.theme,
@@ -87,6 +87,10 @@ if(typeof document!=='undefined')(()=>{
     root.dataset.showToolImages=String(settings.showToolImages);
     get('appearance-tool-images').checked=settings.showToolImages;
     if(typeof chatTimeline!=='undefined')chatTimeline?.setVisibility(settings);
+    if(window.AssistantSurface?.online){
+      if(settings.accent===ChatAppearance.defaults.accent)root.style.removeProperty('--ca-brand');
+      else root.style.setProperty('--ca-brand',colors.text);
+    }
     root.style.setProperty('--accent',settings.accent);
     root.style.setProperty('--accent-ink',colors.ink);
     root.style.setProperty('--green',colors.text);

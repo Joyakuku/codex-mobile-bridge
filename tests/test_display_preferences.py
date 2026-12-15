@@ -1,5 +1,5 @@
 """Isolated persistence and real HTTP boundaries for non-sensitive display state."""
-import http.client
+import private_workspace_http as private_http
 import json
 import tempfile
 import threading
@@ -11,7 +11,6 @@ from unittest.mock import patch
 from bridge.api.httpd import GatewayServer
 from bridge.api.update_sources import source_for
 from bridge.api.updates import parse_specs
-from bridge.app.cloud import create_cloud_server
 from bridge.features.sessions.display_preferences import DisplayPreferences, MAX_BYTES, MAX_DEPTH
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -120,39 +119,31 @@ class DisplayPreferencesTests(unittest.TestCase):
 
 
 class DisplayPreferencesHttpTests(unittest.TestCase):
+    listen = private_http.WorkspaceEndpoint.listen
+
     def setUp(self):
-        self.servers = []
-        self.server = self.start(GatewayServer(('127.0.0.1', 0), None,
-            {'auth': {'mode': 'password', 'sessionHours': 0}, 'origins': []}, ROOT / 'web'))
+        private_http.WorkspaceEndpoint.setUp(self)
         self.auth = self.login(self.server)
 
-    def start(self, server):
-        origin = 'http://127.0.0.1:' + str(server.server_port)
-        server.origins.add(origin)
-        server.hosts.add(origin.removeprefix('http://'))
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        self.servers.append((server, thread))
-        return server
-
-    def tearDown(self):
-        for server, thread in reversed(self.servers):
-            server.shutdown()
-            server.server_close()
-            thread.join(2)
-
     def login(self, server):
-        token, session = server.auth.new_session('127.0.0.1', 'display-fixture')
-        return {'Cookie': server.auth.cookie_name + '=' + token, 'X-CSRF-Token': session['csrf']}
+        connection = private_http.PrivateConnection(server.server_address)
+        try:
+            connection.request('GET', '/api/auth')
+            response = connection.getresponse()
+            self.assertEqual(response.status, 200)
+            return {'Cookie': response.getheader('Set-Cookie').split(';')[0],
+                    'X-CSRF-Token': json.loads(response.read())['csrf']}
+        finally:
+            connection.close()
 
     def request(self, server=None, *, body=None, raw=None, headers=None, origin=True, path='/api/display-preferences'):
         server = server or self.server
         fields = {'Content-Type': 'application/json', **(headers or {})}
         if origin is True:
-            fields['Origin'] = 'http://127.0.0.1:' + str(server.server_port)
+            fields['Origin'] = private_http.gateway.ORIGIN
         elif origin:
             fields['Origin'] = origin
-        connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+        connection = private_http.PrivateConnection(server.server_address)
         connection.request('POST' if body is not None or raw is not None else 'GET', path,
                            raw if raw is not None else json.dumps(body) if body is not None else None, fields)
         response = connection.getresponse()
@@ -173,33 +164,29 @@ class DisplayPreferencesHttpTests(unittest.TestCase):
         self.assertEqual(self.server.display_preferences.version(), 0)
         self.assertEqual(self.request(body=payload, headers=self.auth)[0], 200)
 
-    def test_shared_and_cloud_listeners_share_values_but_cloud_auth_remains_separate(self):
-        shared = self.start(GatewayServer(('127.0.0.1', 0), None, {}, ROOT / 'web', shared=self.server))
-        cloud = self.start(create_cloud_server(self.server))
-        cloud_auth = self.login(cloud)
-        self.assertIs(shared.display_preferences, self.server.display_preferences)
-        self.assertIs(cloud.display_preferences, self.server.display_preferences)
-        self.assertIs(cloud.updates, self.server.updates)
-        status, saved = self.request(shared, body={'key': 'appearance', 'value': {'fontSize': 22}}, headers=self.auth)
+    def test_two_private_sessions_share_values_but_revocation_and_csrf_remain_separate(self):
+        second = self.login(self.server)
+        payload = {'key': 'appearance', 'value': {'fontSize': 22}}
+        self.assertEqual(self.request(body=payload, headers={**second, 'X-CSRF-Token': self.auth['X-CSRF-Token']})[0], 403)
+        status, saved = self.request(body=payload, headers=self.auth)
         self.assertEqual(status, 200)
-        self.assertEqual(self.request(cloud, headers=cloud_auth), (200, saved))
-        self.assertEqual(self.request(cloud, headers=self.auth)[0], 401)
-        self.assertEqual(self.request(headers=cloud_auth)[0], 401)
-        status, updated = self.request(cloud, body={'key': 'composer-preferences', 'value': {'folded': True}}, headers=cloud_auth)
+        self.assertEqual(self.request(headers=second), (200, saved))
+        status, updated = self.request(body={'key': 'composer-preferences', 'value': {'folded': True}}, headers=second)
         self.assertEqual(status, 200)
         self.assertEqual(updated['revision'], 2)
         self.assertEqual(self.request(headers=self.auth), (200, updated))
-        for server, auth in ((self.server, self.auth), (cloud, cloud_auth)):
-            metadata = self.request(server, path='/api/auth', headers=auth)[1]
+        for auth in (self.auth, second):
+            metadata = self.request(path='/api/auth', headers=auth)[1]
             self.assertEqual(metadata['displayPreferences'], {'version': 1, 'gatewayId': saved['gatewayId'], 'sync': True})
             self.assertIn('display-preferences', metadata['updateTopics'])
         self.server.auth.logout(self.auth['Cookie'].split('=', 1)[1])
         self.assertEqual(self.request(headers=self.auth)[0], 401)
-        self.assertEqual(self.request(cloud, headers=cloud_auth)[0], 200)
+        self.assertEqual(self.request(headers=second)[0], 200)
 
     def test_different_gateway_stays_isolated(self):
-        other = self.start(GatewayServer(('127.0.0.1', 0), None,
-            {'auth': {'mode': 'password', 'sessionHours': 0}, 'origins': []}, ROOT / 'web'))
+        other = self.listen(self.socket_path + '.other')
+        self.assertEqual(self.request(other, headers=self.auth)[0], 401)
+        self.assertEqual(self.request(headers=self.login(other))[0], 401)
         self.request(body={'key': 'appearance', 'value': {'fontSize': 22}}, headers=self.auth)
         status, empty = self.request(other, headers=self.login(other))
         self.assertEqual(status, 200)
@@ -221,13 +208,12 @@ class DisplayPreferencesHttpTests(unittest.TestCase):
         self.assertEqual(self.server.display_preferences.version(), 0)
 
     def test_real_update_stream_wakes_on_shared_store_revision(self):
-        cloud = self.start(create_cloud_server(self.server))
-        cloud_auth = self.login(cloud)
-        connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=3)
+        second = self.login(self.server)
+        connection = private_http.PrivateConnection(self.socket_path)
         self.addCleanup(connection.close)
         specs = {'specs': [{'kind': 'display-preferences'}]}
         connection.request('POST', '/api/updates', json.dumps(specs),
-            {**self.auth, 'Origin': 'http://127.0.0.1:' + str(self.server.server_port), 'Content-Type': 'application/json'})
+            {**self.auth, 'Origin': private_http.gateway.ORIGIN, 'Content-Type': 'application/json'})
         response = connection.getresponse()
         self.addCleanup(response.close)
         self.assertEqual(response.status, 200)
@@ -238,9 +224,9 @@ class DisplayPreferencesHttpTests(unittest.TestCase):
                     return json.loads(line.removeprefix(b'data: '))
             self.fail('No invalidation event')
         self.assertEqual(event(), {'changed': [0], 'unavailable': []})
-        self.request(cloud, body={'key': 'appearance', 'value': {'fontSize': 22}}, headers=cloud_auth)
+        self.request(body={'key': 'appearance', 'value': {'fontSize': 22}}, headers=second)
         self.assertEqual(event(), {'changed': [0], 'unavailable': []})
-        probe, wait, _ = source_for(cloud, specs['specs'][0], 'other-owner')
+        probe, wait, _ = source_for(self.server, specs['specs'][0], 'other-owner')
         self.assertIs(probe.__self__, self.server.display_preferences)
         self.assertIs(wait.__self__, self.server.display_preferences)
         self.assertEqual(parse_specs(specs), specs['specs'])

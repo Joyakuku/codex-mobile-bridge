@@ -291,7 +291,7 @@ class LinuxSidePermissionTests(unittest.TestCase):
 class LinuxPermissionHTTPTests(unittest.TestCase):
     def test_capability_reads_require_login_and_side_actions_keep_csrf(self):
         fixture = support.HttpTests()
-        fixture.setUpClass(); fixture.setUp(); self.addCleanup(fixture.tearDown)
+        self.addCleanup(fixture.doCleanups); fixture.setUp()
         calls = []
         fixture.server.bridge.linux_permission_options = lambda thread: calls.append(thread) or {'options': []}
         path = '/api/sessions/'+support.THREAD+'/permissions'

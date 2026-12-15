@@ -1,4 +1,3 @@
-import http.client
 import json
 import tempfile
 import threading
@@ -7,8 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from bridge.features.auth.auth import password_record
-from bridge.api.httpd import GatewayServer
+import private_workspace_http as private_http
 from bridge.features.notifications.events import MobileEvents
 from bridge.features.notifications.channels import Notifications, save_settings, settings
 
@@ -126,29 +124,27 @@ class MobileEventTests(unittest.TestCase):
         self.assertIn('host=host%20%26%20other', link)
 
     def test_http_requires_session_origin_and_revocation_and_honors_disable(self):
-        server = GatewayServer(('127.0.0.1', 0), object(), {'auth': {'mode': 'password', 'username': 'test', **password_record('long-password')}, 'origins': ['https://gateway.example']}, ROOT/'web')
+        endpoint = private_http.workspace_fixture(self)
+        server = endpoint.server
         server.notifications = Notifications(None, self.path)
         save_settings(self.path, {'mobileEnabled': True})
         server.notifications.mobile.append(['a'], {'id': THREAD, 'host': 'local'}, 'Test', 'Body', False)
-        worker = threading.Thread(target=server.serve_forever, daemon=True); worker.start()
-        def request(cookie='', origin='https://gateway.example'):
-            c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
-            c.request('GET','/api/mobile/events',headers={'Host':'gateway.example','Origin':origin,'Cookie':cookie})
+        def request(cookie='', origin=private_http.gateway.ORIGIN):
+            c = private_http.PrivateConnection(endpoint.socket_path)
+            c.request('GET','/api/mobile/events',headers={'Origin':origin,'Cookie':cookie})
             r=c.getresponse(); result=r.status,json.loads(r.read());c.close();return result
-        try:
-            self.assertEqual(request()[0], 401)
-            token, _ = server.auth.new_session('127.0.0.1')
-            cookie = 'codex_mobile_session='+token
-            self.assertEqual(request(cookie, 'https://evil.example')[0], 403)
-            code, value = request(cookie)
-            self.assertEqual(code, 200);self.assertEqual(len(value['events']), 1)
-            save_settings(self.path, {'mobileEnabled': False})
-            self.assertEqual(request(cookie)[1]['events'], [])
-            self.assertEqual(request(cookie)[1]['summary'], [])
-            server.auth.logout(token)
-            self.assertEqual(request(cookie)[0], 401)
-        finally:
-            server.shutdown();worker.join();server.server_close()
+        self.assertEqual(request()[0], 401)
+        cookie = endpoint.login()['Cookie']
+        token = cookie.split('=', 1)[1]
+        self.assertEqual(request(cookie, 'https://evil.example')[0], 403)
+        code, value = request(cookie)
+        self.assertEqual(code, 200);self.assertEqual(len(value['events']), 1)
+        save_settings(self.path, {'mobileEnabled': False})
+        self.assertEqual(request(cookie)[1]['events'], [])
+        self.assertEqual(request(cookie)[1]['summary'], [])
+        server.auth.logout(token)
+        self.assertEqual(request(cookie)[0], 401)
+
 
 
 class LongPollTests(unittest.TestCase):
@@ -249,40 +245,33 @@ class LongPollTests(unittest.TestCase):
         self.assertEqual(result[0]['events'], [])
 
     def test_http_validates_wait_and_rechecks_revocation_after_wait(self):
-        server = GatewayServer(('127.0.0.1', 0), object(), {'auth': {'mode': 'password', 'username': 'test',
-            **password_record('long-password')}, 'origins': ['https://gateway.example']}, ROOT/'web')
+        endpoint = private_http.workspace_fixture(self)
+        server = endpoint.server
         server.notifications = manager = self.manager()
-        token, _ = server.auth.new_session('127.0.0.1')
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
-        worker.start()
+        token = endpoint.login()['Cookie'].split('=', 1)[1]
         def request(query):
-            connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
-            connection.request('GET', '/api/mobile/events?' + query, headers={'Host': 'gateway.example',
-                'Origin': 'https://gateway.example', 'Cookie': 'codex_mobile_session=' + token})
+            connection = private_http.PrivateConnection(endpoint.socket_path)
+            connection.request('GET', '/api/mobile/events?' + query, headers={'Origin': private_http.gateway.ORIGIN, 'Cookie': server.auth.cookie_name + '=' + token})
             response = connection.getresponse()
             value = response.status, json.loads(response.read())
             connection.close()
             return value
-        try:
-            for query in ('wait=61', 'wait=-1', 'wait=abc', 'wait=100000000000', 'revision=bad', 'streamId='):
-                self.assertEqual(request(query)[0], 400)
-            code, baseline = request('after=0')
-            self.assertEqual(code, 200)
-            entered = threading.Event()
-            original = manager.mobile.wait
-            def revoke(version, timeout):
-                entered.set()
-                server.auth.logout(token)
-                manager.close()
-                original(version, timeout)
-            with patch.object(manager.mobile, 'wait', side_effect=revoke):
-                self.assertEqual(request('after=0&wait=60&streamId=' + baseline['streamId']
-                    + '&revision=' + baseline['revision'])[0], 401)
-            self.assertTrue(entered.is_set())
-        finally:
-            server.shutdown()
-            worker.join()
-            server.server_close()
+        for query in ('wait=61', 'wait=-1', 'wait=abc', 'wait=100000000000', 'revision=bad', 'streamId='):
+            self.assertEqual(request(query)[0], 400)
+        code, baseline = request('after=0')
+        self.assertEqual(code, 200)
+        entered = threading.Event()
+        original = manager.mobile.wait
+        def revoke(version, timeout):
+            entered.set()
+            server.auth.logout(token)
+            manager.close()
+            original(version, timeout)
+        with patch.object(manager.mobile, 'wait', side_effect=revoke):
+            self.assertEqual(request('after=0&wait=60&streamId=' + baseline['streamId']
+                + '&revision=' + baseline['revision'])[0], 401)
+        self.assertTrue(entered.is_set())
+
 
 
 class ServerUnreadTests(unittest.TestCase):
@@ -319,44 +308,42 @@ class ServerUnreadTests(unittest.TestCase):
         desktop.call.assert_not_called(); desktop.status.assert_not_called()
 
     def test_ack_endpoint_requires_csrf_and_returns_shared_counts(self):
-        server = GatewayServer(('127.0.0.1', 0), object(), {'auth': {'mode': 'password', 'username': 'test', **password_record('long-password')}, 'origins': ['https://gateway.example']}, ROOT/'web')
+        endpoint = private_http.workspace_fixture(self)
+        server = endpoint.server
         server.notifications = Notifications(None, self.path)
         save_settings(self.path, {'mobileEnabled': True})
         feed = server.notifications.mobile; feed.append(['a'], {'id': THREAD, 'host': 'local'}, 'Test', 'Body', False)
-        token, session = server.auth.new_session('127.0.0.1')
-        worker = threading.Thread(target=server.serve_forever, daemon=True); worker.start()
+        login = endpoint.login()
         body = {'provider': 'codex', 'streamId': feed.read()['streamId'], 'through': 1}
-        def request(csrf='', origin='https://gateway.example'):
-            c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
-            c.request('POST', '/api/mobile/events/read', json.dumps(body), headers={'Host': 'gateway.example', 'Origin': origin, 'Cookie': 'codex_mobile_session='+token, 'Content-Type': 'application/json', 'X-CSRF-Token': csrf})
+        def request(csrf='', origin=private_http.gateway.ORIGIN):
+            c = private_http.PrivateConnection(endpoint.socket_path)
+            c.request('POST', '/api/mobile/events/read', json.dumps(body), headers={'Origin': origin, 'Cookie': login['Cookie'], 'Content-Type': 'application/json', 'X-CSRF-Token': csrf})
             r = c.getresponse(); result = r.status, json.loads(r.read()); c.close(); return result
-        try:
-            self.assertEqual(request()[0], 403)
-            self.assertEqual(request(session['csrf'], 'https://evil.example')[0], 403)
-            code, value = request(session['csrf']); self.assertEqual(code, 200)
-            self.assertEqual(value['unread']['codex'], 0)
-            self.assertEqual(server.notifications.mobile_snapshot()['unread']['codex'], 0)
-            from unittest.mock import Mock
-            server.bridge = Mock(host_errors=[])
-            def list_sessions(**kwargs):
-                feed.append(['during-list'], {'id': THREAD, 'host': 'local'}, 'Late', 'Body', False)
-                rows = []
-                return (rows, []) if kwargs.get('include_sources') else rows
-            server.bridge.list.side_effect = list_sessions
-            c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
-            c.request('GET', '/api/sessions', headers={'Host': 'gateway.example', 'Cookie': 'codex_mobile_session='+token})
-            response = c.getresponse(); self.assertEqual(response.status, 200); listing = json.loads(response.read()); c.close()
-            self.assertEqual(listing['notificationRead']['cursor'], 1)
-            feed.acknowledge('codex', listing['notificationRead']['streamId'], 1)
-            other, _ = server.auth.new_session('127.0.0.1')
-            c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
-            c.request('GET', '/api/mobile/events?after=2', headers={'Host': 'gateway.example', 'Cookie': 'codex_mobile_session='+other})
-            response = c.getresponse(); self.assertEqual(response.status, 200); other_phone = json.loads(response.read()); c.close()
-            self.assertEqual(other_phone['events'], [])
-            self.assertEqual(other_phone['unread']['codex'], 1)
+        self.assertEqual(request()[0], 403)
+        self.assertEqual(request(login['X-CSRF-Token'], 'https://evil.example')[0], 403)
+        code, value = request(login['X-CSRF-Token']); self.assertEqual(code, 200)
+        self.assertEqual(value['unread']['codex'], 0)
+        self.assertEqual(server.notifications.mobile_snapshot()['unread']['codex'], 0)
+        from unittest.mock import Mock
+        server.bridge = Mock(host_errors=[])
+        def list_sessions(**kwargs):
+            feed.append(['during-list'], {'id': THREAD, 'host': 'local'}, 'Late', 'Body', False)
+            rows = []
+            return (rows, []) if kwargs.get('include_sources') else rows
+        server.bridge.list.side_effect = list_sessions
+        c = private_http.PrivateConnection(endpoint.socket_path)
+        c.request('GET', '/api/sessions', headers={'Cookie': login['Cookie']})
+        response = c.getresponse(); self.assertEqual(response.status, 200); listing = json.loads(response.read()); c.close()
+        self.assertEqual(listing['notificationRead']['cursor'], 1)
+        feed.acknowledge('codex', listing['notificationRead']['streamId'], 1)
+        other = endpoint.login()['Cookie']
+        c = private_http.PrivateConnection(endpoint.socket_path)
+        c.request('GET', '/api/mobile/events?after=2', headers={'Cookie': other})
+        response = c.getresponse(); self.assertEqual(response.status, 200); other_phone = json.loads(response.read()); c.close()
+        self.assertEqual(other_phone['events'], [])
+        self.assertEqual(other_phone['unread']['codex'], 1)
 
-        finally:
-            server.shutdown();worker.join();server.server_close()
+
 
 
 class SessionUnreadTests(unittest.TestCase):
@@ -388,9 +375,8 @@ class SessionUnreadTests(unittest.TestCase):
         bridge = Mock(host='local', host_errors=[])
         bridge.for_host.return_value = bridge
         bridge.side_chats.find.return_value = None
-        server = GatewayServer(('127.0.0.1', 0), bridge,
-            {'auth': {'mode': 'password', 'username': 'test', **password_record('long-password')},
-             'origins': ['https://gateway.example']}, ROOT/'web')
+        endpoint = private_http.workspace_fixture(self, bridge)
+        server = endpoint.server
         server.notifications = Notifications(None, self.path)
         self.addCleanup(server.notifications.close)
         server.notifications.defaults({'requests': True, 'completion': True})
@@ -400,50 +386,47 @@ class SessionUnreadTests(unittest.TestCase):
             feed.append(['during-read'], {'id': THREAD, 'host': 'local'}, 'Late', 'Body', True)
             return {'meta': {'loadingHistory': False}, 'rows': []}
         bridge.timeline_read.side_effect = history
-        token, session = server.auth.new_session('127.0.0.1')
-        worker = threading.Thread(target=server.serve_forever, daemon=True); worker.start()
+        login = endpoint.login()
         def request(method, path, body=None, csrf=None):
-            c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+            c = private_http.PrivateConnection(endpoint.socket_path)
             c.request(method, path, json.dumps(body) if body is not None else None,
-                headers={'Host': 'gateway.example', 'Origin': 'https://gateway.example',
-                         'Cookie': 'codex_mobile_session='+token, 'Content-Type': 'application/json',
-                         'X-CSRF-Token': session['csrf'] if csrf is None else csrf})
+                headers={'Origin': private_http.gateway.ORIGIN,
+                         'Cookie': login['Cookie'], 'Content-Type': 'application/json',
+                         'X-CSRF-Token': login['X-CSRF-Token'] if csrf is None else csrf})
             response = c.getresponse(); result = response.status, json.loads(response.read()); c.close(); return result
-        try:
-            code, page = request('GET', '/api/sessions/'+THREAD+'/timeline?host=local')
+        code, page = request('GET', '/api/sessions/'+THREAD+'/timeline?host=local')
+        self.assertEqual(code, 200, page)
+        read = page['meta']['notificationRead']
+        self.assertEqual(read['cursor'], 1)
+        self.assertEqual((read['host'], read['threadId']), ('local', THREAD))
+        body = {'provider': 'codex', 'streamId': read['streamId'], 'through': read['cursor'],
+                'host': read['host'], 'threadId': read['threadId']}
+        self.assertEqual(request('POST', '/api/mobile/events/read', body, csrf='')[0], 403)
+        code, snapshot = request('POST', '/api/mobile/events/read', body)
+        self.assertEqual(code, 200)
+        self.assertEqual(snapshot['unread']['codex'], 1)
+        self.assertEqual([e['unread'] for e in feed.read()['events']], [False, True])
+        code, page = request('GET', '/api/sessions/'+THREAD+'/sync?host=local&mode=recent')
+        self.assertEqual(code, 200, page)
+        self.assertEqual(page['meta']['notificationRead']['cursor'], 2)
+        for query in ('mode=body&key='+'a'*24+'-0&version='+'b'*24,
+                      'mode=process&key='+'a'*24+'-0'):
+            code, page = request('GET', '/api/sessions/'+THREAD+'/sync?host=local&'+query)
             self.assertEqual(code, 200, page)
-            read = page['meta']['notificationRead']
-            self.assertEqual(read['cursor'], 1)
-            self.assertEqual((read['host'], read['threadId']), ('local', THREAD))
-            body = {'provider': 'codex', 'streamId': read['streamId'], 'through': read['cursor'],
-                    'host': read['host'], 'threadId': read['threadId']}
-            self.assertEqual(request('POST', '/api/mobile/events/read', body, csrf='')[0], 403)
-            code, snapshot = request('POST', '/api/mobile/events/read', body)
-            self.assertEqual(code, 200)
-            self.assertEqual(snapshot['unread']['codex'], 1)
-            self.assertEqual([e['unread'] for e in feed.read()['events']], [False, True])
-            code, page = request('GET', '/api/sessions/'+THREAD+'/sync?host=local&mode=recent')
+            self.assertNotIn('notificationRead', page['meta'])
+        desktop, selected = Mock(), Mock()
+        desktop.resolve_instance.return_value = selected
+        selected.uploads = None
+        selected.history_sync.return_value = {'session': {'id': THREAD}, 'messages': []}
+        selected.call.return_value = {'session': {'id': THREAD}, 'messages': []}
+        server.desktop_sessions = desktop
+        entry = 'claude:'+'a'*32
+        for action in ('sync', 'detail'):
+            code, page = request('GET', '/api/desktop-sessions/claude/'+action+'?sessionId='+THREAD+'&entry='+entry)
             self.assertEqual(code, 200, page)
-            self.assertEqual(page['meta']['notificationRead']['cursor'], 2)
-            for query in ('mode=body&key='+'a'*24+'-0&version='+'b'*24,
-                          'mode=process&key='+'a'*24+'-0'):
-                code, page = request('GET', '/api/sessions/'+THREAD+'/sync?host=local&'+query)
-                self.assertEqual(code, 200, page)
-                self.assertNotIn('notificationRead', page['meta'])
-            desktop, selected = Mock(), Mock()
-            desktop.resolve_instance.return_value = selected
-            selected.uploads = None
-            selected.history_sync.return_value = {'session': {'id': THREAD}, 'messages': []}
-            selected.call.return_value = {'session': {'id': THREAD}, 'messages': []}
-            server.desktop_sessions = desktop
-            entry = 'claude:'+'a'*32
-            for action in ('sync', 'detail'):
-                code, page = request('GET', '/api/desktop-sessions/claude/'+action+'?sessionId='+THREAD+'&entry='+entry)
-                self.assertEqual(code, 200, page)
-                self.assertEqual(page['notificationRead']['host'], 'desktop:'+entry)
-                self.assertEqual(page['notificationRead']['threadId'], THREAD)
-        finally:
-            server.shutdown(); worker.join(); server.server_close()
+            self.assertEqual(page['notificationRead']['host'], 'desktop:'+entry)
+            self.assertEqual(page['notificationRead']['threadId'], THREAD)
+
 
     def test_independent_client_and_invalid_scope_do_not_cross_read_boundaries(self):
         feed = MobileEvents(self.path)

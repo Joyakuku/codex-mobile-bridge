@@ -1,5 +1,7 @@
 # Web 与手机共享界面
 
+本文适用于浏览器、Android、iOS 与引用共享模块的桌面界面。鸿蒙工作台按[ArkUI 开发入口](../docs/architecture/harmony-arkts-visual-handoff.md)维护，仅按需复用局部渲染资源。旧版 Assistant 网页只供对照。
+
 会话菜单在手机端以 200 ms 滑入、180 ms 滑出，电脑端以 120 ms 淡入淡出；动画仅改变位移和透明度。减少动态效果模式直接切换。手机系统栏按遮罩透明度同步暗化，动画期间约每秒更新 30 次，结束后停止逐帧采样。
 
 `index.html` 是浏览器入口，手机外壳也加载同一页面。脚本仍按 HTML 中的顺序加载，共享现有全局对象。
@@ -37,7 +39,7 @@
 
 会话列表右键/长按、Codex 与 Claude/DSH 聊天标题共用 `features/chat/session-menu.js`；`shell/app.js` 绑定身份、能力与现有操作接口。菜单按可用宽度采用就地弹窗或底部面板。改名与归档持有打开菜单时的会话身份及认证代际；复制沿用共享剪贴板，归档使用单次操作 ID。项目、分区通过会话的 `organization` 接口读取原生选项与当前归属，移动前验证原归属与执行目录，移动后回读确认；列表优先按 Codex 保存的项目归属分组，归属迁移期间沿用旧项目记录并统一项目 ID。没有显式归属的本机会话按同一 Codex 配置下唯一精确匹配的已登记项目根目录分组，SSH 会话沿用其登记主机的项目根目录分组。明确无项目、已移除归属及没有可用匹配的会话按主机汇入“未归类”。WSL 操作连接原有运行时。分支从当前已读取历史中最近一个可分支消息发起，沿用原生确认流程和工作目录。
 
-`features/chat/message-actions.js` 定义共享 `BridgeClipboard.copy(getText, button)`：已就绪的文本同步调用 Clipboard API；异步完整正文优先在点击内创建带 Promise 的 `ClipboardItem`，保留 WebKit 的用户手势。局域网 HTTP 或现代 API 拒绝时尝试临时只读文本框的兼容复制，并恢复原焦点和选择；弹窗内复制使用同一顶层 dialog。全部失败才展示可重试、可选中文本的兜底窗口，不读取系统剪贴板、不修改草稿。原生 App 继续由 `mobile/shared/web/mobile-clipboard.js` 接管，保留可信点击与桥接令牌检查。
+`features/chat/message-actions.js` 定义共享 `BridgeClipboard.copy(getText, button)`：已就绪的文本同步调用 Clipboard API；异步完整正文优先在点击内创建带 Promise 的 `ClipboardItem`，保留 WebKit 的用户手势。现代 API 不可用时尝试临时只读文本框的兼容复制，并恢复原焦点和选择；弹窗内复制使用同一顶层 dialog。全部失败才展示可重试、可选中文本的兜底窗口，不读取系统剪贴板、不修改草稿。原生 App 继续由 `mobile/shared/web/mobile-clipboard.js` 接管，保留可信点击与桥接令牌检查。
 
 `getText` 可返回字符串或 Promise。普通消息、已读取源码应直接返回字符串；截断正文保留分页、版本与会话校验，不能把预览当成完整内容复制。Node 回归见 `tests/web-clipboard.test.cjs`；真实复制验收须用浏览器点击与系统粘贴，不能把假 Clipboard 对象的调用当作写入成功。
 
@@ -55,7 +57,7 @@ Codex 的 MCP、动态工具及保存历史中的工具输出，共用 `bridge/f
 - `shared/code-syntax.js` 和共享词元样式用于聊天代码块与文件预览；Prism 通过 `syntax` 组按需加载。代码块左侧显示明确标注的语言，未知类型为纯文本，复制仍取原文。见[共享高亮约定](../.agents/notes/implemented/feature/2026-10-30-shared-code-block-syntax.md)。
 - `pdf-preview.js` 使用随网关分发的 PDF.js legacy 模块、worker、CMap 和字体。沿用鉴权下载与 Range，并加 `preview=1`：服务端逐次检查实际大小不超过 `min(20 MiB, clickDownloadMiB)`，不能与显式下载或目录归档混用。可见页按需绘制，预算内保留至多两张邻近完成画布；缩放保留旧画布，单个离屏绘制完成后替换，文本层独立更新。已显示画布最多约 12 MP，替换缓冲另限约 4 MP；这是单个阅读器的画布预算，不是所有标签的总内存预算。
 - `html-preview.js` 只把文本交给已鉴权的 `/html-preview-shell`。父页核验消息来源与壳实例；壳的 CSP 与 iframe sandbox 隔离内联脚本，不授同源、网络、表单、弹窗或导航权限。Android/iOS 原生壳仅放行预期的预览子页面，拒绝其余高权限操作。关闭或切换到源码时销毁 iframe，标签返回重新握手。见[PDF/HTML 约定](../.agents/notes/implemented/feature/2026-10-13-pdf-html-preview-and-source-mode.md)。
-- `shared/visualize.js` 在 Codex 聊天正文识别完整的 visualize 引用，并按可见区域加载已鉴权的文件。独立 `/visualize-shell` 提供主题、基础控件、图表 CDN、`widgetState`、`setWidgetState` 和 `sendFollowUpMessage`；后者经聊天外层按钮放入输入框。全屏沿用原 iframe，已保存状态按网关、聊天、消息、文件版本隔离。文件读取覆盖本机与 SSH，中继沿用设备作用域。协议、边界和验证见 [visualize 约定](../.agents/notes/implemented/feature/2026-11-13-inline-visualize.md)。
+- `shared/visualize.js` 在 Codex 聊天正文识别完整的 visualize 引用，并按可见区域加载已鉴权的文件。独立 `/visualize-shell` 提供主题、基础控件、图表 CDN、`widgetState`、`setWidgetState` 和 `sendFollowUpMessage`；后者经聊天外层按钮放入输入框。全屏沿用原 iframe，已保存状态按网关、聊天、消息、文件版本隔离。文件读取覆盖本机与 SSH。协议、边界和验证见 [visualize 约定](../.agents/notes/implemented/feature/2026-11-13-inline-visualize.md)。
 - `workbench.js` 持有目录返回、阅读位置和全屏状态。聊天左上角返回直接进入聊天列表，保留文件标签、目录与阅读位置。文件面板的上一级按钮负责目录导航；手机系统返回先退出预览全屏、关闭浮层，再处理当前文件目录，文件子目录先回父级，根目录后回聊天。全屏沿用同一预览实例，不重新创建 PDF 或 HTML。聊天文件链接的“定位并打开所在文件夹”会在文件列表中定位文件或文件夹；离屏目标约 300 毫秒滚到中央，已可见时保持原位，并高亮约 3 秒；减少动态效果时立即定位并保持高亮 3 秒。
 
 Claude 账号面板的定时刷新只读已保存额度；只有显式 `details(refresh=True)` 查询。成功快照的日期时间与面板刷新时间分开，失败不能覆盖原成功值。见[手动额度约定](../.agents/notes/implemented/bug-fix/2026-10-12-keychain-access-and-manual-quota.md)。
@@ -68,7 +70,7 @@ Claude 账号面板的定时刷新只读已保存额度；只有显式 `details(
 - `mermaid-cards.js` 管理图表/源码选择、并发渲染合并及有界内存缓存。键包含引擎版本、主题与源码，作用域由时间线、客户端会话或工作台管理；重置、切换身份或销毁时由调用者清理。每个作用域最多 24 项、data URL 字符数合计不超过 `6 * 1024 * 1024`；这不是跨设备或跨页面重启的持久缓存。卡片源码超过 30,000 字符时保留源码入口。
 - `mermaid-renderer.js` 按需创建 `/mermaid-render-shell` 隔离子页面，通过核验来源、实例和请求编号的消息传递交给本地 Mermaid 10.9.8 渲染；返回 SVG 经白名单过滤后以图片显示，不向主页面插入可执行图表内容。自定义初始化配置、外部资源、交互链接及不安全输出不参与预览，失败保留源码。
 - `mermaid-viewer.js` 提供全屏、双指/滚轮缩放、放大后拖动、双击和适应屏幕，缩放范围为适应尺寸的 1–8 倍；源码面板独立滚动。无关流式更新不会关闭已打开的全屏；源码与图表切换保留缩放。作用域被清理时关闭对应全屏。
-- `bridge/api/mermaid_render.py` 固定渲染壳与 CSP；渲染壳仍要求登录，主页面 CSP 不放宽。opaque-origin 子页面仅允许加载两个固定脚本资源，禁止网络请求、表单和嵌套页面。网关与中继均按内容版本提供引擎资源；图表源码不写入资源 URL，不依赖外部 CDN。
+- `bridge/api/mermaid_render.py` 固定渲染壳与 CSP；渲染壳仍要求登录，主页面 CSP 不放宽。opaque-origin 子页面仅允许加载两个固定脚本资源，禁止网络请求、表单和嵌套页面。网关按内容版本提供引擎资源；图表源码不写入资源 URL，不依赖外部 CDN。
 - iOS 原生导航仅放行当前网关下精确的 HTML/Mermaid 预览子页面 URL，两者作为主页面导航仍拒绝。iOS 验收必须包含完整 App 的导航代理，不能只用不带代理的 WKWebView 替代。
 
 用户操作见[图表阅读说明](../README.md#mermaid-preview)，定向检查见[浏览器检查](../tests/browser/README.md#mermaid-checks)，本轮跨平台结果见[验收记录](../VERIFICATION.md#mermaid-preview-acceptance)。

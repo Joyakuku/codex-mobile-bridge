@@ -184,11 +184,18 @@ class PtyTests(unittest.TestCase):
             if not result.stdout.strip() or result.stdout.strip().startswith('Z') or time.monotonic()>=deadline:break
             time.sleep(.02)
         self.assertTrue(not result.stdout.strip() or result.stdout.strip().startswith('Z'))
+    def fixture_transport(self, source):
+        # The simulated remote Python process inherits this host's real login
+        # shell. Isolate just shell discovery as in the local PTY tests.
+        return [sys.executable, '-u', '-c',
+                'import pwd, types\npwd.getpwuid=lambda uid:types.SimpleNamespace(pw_shell=' +
+                repr(self.fixture_shell) + ')\n' + source]
+
     def test_remote_protocol_persists_state_and_acknowledges_input(self):
         original=subprocess.Popen
         def launch(args,**kwargs):
             self.assertEqual(args[:2],['ssh','-T'])
-            return original([sys.executable,'-u','-c',shlex.split(args[-1])[-1]],**kwargs)
+            return original(self.fixture_transport(shlex.split(args[-1])[-1]),**kwargs)
         with patch('bridge.platforms.posix.terminal.subprocess.Popen',side_effect=launch): s=RemoteTerminalSession('fixture',self.root)
         self.sessions.append(s)
         self.send(s,'export REMOTE_VALUE=kept\r')
@@ -200,7 +207,7 @@ class PtyTests(unittest.TestCase):
         received = []
         def transport(source):
             received.append(source)
-            return [sys.executable, '-u', '-c', source]
+            return self.fixture_transport(source)
         s = RemoteTerminalSession(None, self.root, transport=transport, transport_name='WSL')
         self.sessions.append(s)
         self.assertEqual(len(received), 1)
@@ -216,7 +223,7 @@ class PtyTests(unittest.TestCase):
     def test_remote_source_shell_uses_utf8_when_remote_locale_is_c(self):
         original = subprocess.Popen
         def launch(args, **kwargs):
-            return original([sys.executable, '-u', '-c', shlex.split(args[-1])[-1]], **kwargs)
+            return original(self.fixture_transport(shlex.split(args[-1])[-1]), **kwargs)
         with patch.dict(os.environ, {'LANG':'C', 'LC_ALL':'C', 'LC_CTYPE':'C'}), \
              patch('bridge.platforms.posix.terminal.subprocess.Popen', side_effect=launch):
             s = RemoteTerminalSession('fixture', self.root)

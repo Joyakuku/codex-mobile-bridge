@@ -1,7 +1,5 @@
 """Native archive rejection, receipt proof, and reversible provider fixtures."""
-import http.client
 import io
-import threading
 import json
 import sqlite3
 import tempfile
@@ -10,7 +8,7 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from bridge.api.httpd import GatewayServer
+import private_workspace_http as private_http
 from relay.protocol import validate as validate_relay
 from bridge.clients.codex.app_server import CodexAppServer
 from bridge.clients.codex.shared_server import SharedServer
@@ -146,33 +144,24 @@ class ProviderArchive(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_provider_archive_http_retains_login_csrf_and_relay_boundaries(self):
-        server = GatewayServer(('127.0.0.1', 0), SimpleNamespace(accounts=SimpleNamespace()),
-                               {'auth': {'mode': 'password'}, 'origins': []}, ROOT / 'web')
-        server.desktop_sessions = self.manager
-        origin = 'http://127.0.0.1:' + str(server.server_address[1])
-        server.origins.add(origin); server.hosts.add(origin.removeprefix('http://'))
-        token, session = server.auth.new_session('127.0.0.1')
-        auth = {'Cookie': server.auth.cookie_name + '=' + token, 'X-CSRF-Token': session['csrf']}
-        worker = threading.Thread(target=server.serve_forever, daemon=True); worker.start()
+        endpoint = private_http.workspace_fixture(self, SimpleNamespace(accounts=SimpleNamespace()))
+        auth = endpoint.login()
+        endpoint.server.desktop_sessions = self.manager
         def request(route, body, headers):
-            connection = http.client.HTTPConnection('127.0.0.1', server.server_address[1], timeout=5)
-            connection.request('POST', route, json.dumps(body), {'Origin': origin, 'Content-Type': 'application/json', **headers})
-            response = connection.getresponse(); status = response.status; response.read(); connection.close()
-            return status
-        try:
-            for provider in ('claude', 'deepseek'):
-                _, native, calls = self.adapter(provider)
-                route = '/api/desktop-sessions/' + provider + '/archive'
-                validate_relay('POST', route)
-                with self.assertRaises(PermissionError): validate_relay('GET', route)
-                body = {'sessionId': native['id'], 'archived': True, 'id': str(uuid.uuid4())}
-                self.assertEqual(request(route, body, {}), 401)
-                self.assertEqual(request(route, body, {'Cookie': auth['Cookie']}), 403)
-                self.assertEqual(calls, [])
-                self.assertEqual(request(route, body, auth), 200)
-                self.assertEqual(calls, [(native['id'], {'archived': True})])
-        finally:
-            server.shutdown(); server.server_close(); worker.join(timeout=2)
+            return endpoint.request('POST', route, body, headers)[0]
+
+        for provider in ('claude', 'deepseek'):
+            _, native, calls = self.adapter(provider)
+            route = '/api/desktop-sessions/' + provider + '/archive'
+            validate_relay('POST', route)
+            with self.assertRaises(PermissionError): validate_relay('GET', route)
+            body = {'sessionId': native['id'], 'archived': True, 'id': str(uuid.uuid4())}
+            self.assertEqual(request(route, body, {}), 401)
+            self.assertEqual(request(route, body, {'Cookie': auth['Cookie']}), 403)
+            self.assertEqual(calls, [])
+            self.assertEqual(request(route, body, auth), 200)
+            self.assertEqual(calls, [(native['id'], {'archived': True})])
+
 
     def test_transport_unknown_is_durable_even_with_a_new_request_id(self):
         adapter, native, calls = self.adapter('deepseek')

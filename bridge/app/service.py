@@ -1,4 +1,5 @@
 import copy
+from collections import Counter
 from contextlib import ExitStack, nullcontext
 import hashlib
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, TimeoutError as FutureTimeoutError, wait
@@ -20,7 +21,8 @@ from bridge.features.endpoints.registry import codex_list_hosts
 from bridge.app.lifecycle import private_json
 from bridge.resources import source_text
 from bridge.features.sessions.offline_delivery import (
-    DeliveryBlocked, admit as admit_delivery, fingerprint as delivery_fingerprint, proof as delivery_proof, require_intent, waiting_for_turn)
+    DeliveryBlocked, admit as admit_delivery, delivery_turn_id, finished_delivery_turn, fingerprint as delivery_fingerprint,
+    proof as delivery_proof, require_intent, waiting_for_turn)
 from bridge.features.sessions.message_management import snapshot as management_snapshot, mutate as management_mutate
 
 from bridge.features.terminals.manager import TerminalManager
@@ -37,6 +39,7 @@ from bridge.clients.codex.transport import ipc_endpoint
 from bridge.clients.codex.native_queue import read_native_queue
 from bridge.features.sessions.model import apply_patches, attachment_prompt, computer_use_approval, context_usage, items_array, normalize_state, normalize_request, ordered_turns, pending_requests, async_requests, async_question_answers, request_id, resumable_turn, user_display_text, merge_saved_message_times, prepend_saved_process
 from bridge.features.sessions.store import SessionStore, StoreUnavailable, persisted_submission_ids
+from bridge.features.sessions.model import condensed_completion, restore_indexed_process
 from bridge.features.workspace.files import artifact_paths, referenced_model_images, host_file_links, visualization_files, visualization_paths
 from bridge.features.workspace.visualize import identifier as visualization_id, read_source as read_visualization
 from bridge.features.workspace.visualize_payload import read_request as visualization_read_request
@@ -114,6 +117,7 @@ class LiveSession:
         self.history_limit = 2
         self.sync_history_lock = threading.Lock()
         self.sync_history_revision = None
+        self.sync_process_evidence = None
         self.sync_history_item_limit, self.sync_history_turn_limit = 40, 2
         self.timeline_limit = 40
         self.timeline_source = None
@@ -129,6 +133,11 @@ class LiveSession:
         self.last_activation = None
         self.retry_at = 0
         self.connection_epoch = 0
+        self.control_scope = uuid.uuid4().hex
+        self.stop_attempt = None
+        self.model_attempt = None
+        self.response_attempts = {}
+        self.approval_epochs = {}
         self.desktop_recovery_until = 0
         self.history_retry_at = 0
         self.history_refreshing = False
@@ -159,7 +168,19 @@ class LiveSession:
         self.tool_images = {}
         self.tool_images_sequence = -1
 
+    def start_desktop_recovery(self, delay=0):
+        # Caller holds condition. Do not extend this window on failed probes.
+        now = time.monotonic()
+        self.retry_at = now + delay if delay else 0
+        self.desktop_recovery_until = now + 6
+
     def changed(self):
+        if self.approval_epochs and self.connected and self.state is not None and 'requests' in self.state:
+            # Forget a claim only after the original owner removes that request.
+            current = {str(item.get('id')) for item in self.state['requests'] or []}
+            for rid in self.approval_epochs.keys() - current:
+                del self.approval_epochs[rid]
+                self.response_attempts.pop(rid, None)
         self.sequence += 1
         self.timeline_source = None
         self.condition.notify_all()
@@ -303,6 +324,10 @@ class LiveSession:
             # Native paginated snapshots only contain the loaded tail. Keep the
             # saved prefix in the presentation, never in the IPC patch base.
             saved_prefix = self.saved_view
+            if sync_history and self.connected and self.sync_process_evidence:
+                scope, indexed = self.sync_process_evidence
+                if scope[:2] == (self.connection_epoch, self.owner) and indexed:
+                    restore_indexed_process(result, indexed)
             if sync_history and self.connected and self.history_state and (not result['historyComplete']
                     or any(turn.get('itemsComplete') is False for turn in result['turns'])):
                 saved_prefix = normalize_state(self.history_state, False, image_cache=self.tool_image_cache, process_bodies=False)
@@ -3362,9 +3387,14 @@ class Bridge:
                         self.ipc.follow(session.id, session.owner, False, host=self.native_host)
                     except IPCError:
                         pass
-                session.connected = False
-                session.discovering = False
-                session.revision = None
+                if session.connected or session.discovering:
+                    session.connected = False
+                    session.discovering = False
+                    session.revision = None
+                    session.owner = None
+                    session.connection_epoch += 1
+                    session.access = self._access(session.origin, session)
+                    session.changed()
             return True
         finally:
             session.attach_lock.release()
@@ -3469,6 +3499,49 @@ class Bridge:
         threading.Thread(target=observe, daemon=True, name='cli-notification-read').start()
         return session
 
+    def _upload_scope(self, session, view):
+        """Capture mutable target fields under the same lock as the displayed page."""
+        access = view.get('access') or {}
+        if (not self.local or session.runtime not in ('desktop', 'cli') or not session.connected
+                or not session.owner or session.attached_parent or session.connecting or session.activating
+                or session.desktop_stream_error or not view.get('provider') or not view.get('cwd')
+                or not access.get('canSend') or access.get('readOnly') or view.get('requests')
+                or view.get('status') not in ('active', 'idle')):
+            return None
+        turns = ordered_turns(session.state or {})
+        last = turns[-1] if turns else {}
+        if (view['status'] == 'active') != (last.get('status') == 'inProgress' and bool(last.get('turnId'))):
+            return None
+        return ['draft-upload', session.control_scope, self.host, session.id, session.connection_epoch,
+                session.owner, session.runtime, view['provider'], view['cwd'], view['status'], last.get('turnId')]
+
+    @staticmethod
+    def _upload_version(scope, account):
+        return history_sync.digest([*scope, account]) if scope and account else None
+
+    @operation
+    def draft_upload(self, thread_id, version, identifier, name=None, data=None):
+        """Only an already connected root can receive or reconcile a native draft file."""
+        with self.lock:
+            session = self.live.get(thread_id)
+        if not session or not version:
+            raise ValueError('请先核对当前会话')
+        with session.action_lock:
+            with session.condition:
+                view = session.view(item_limit=1, process_bodies=False)
+            account = self._draft_account_identity(view)
+            with session.condition:
+                current = session.view(item_limit=1, process_bodies=False)
+                current['access'] = self._access(session.origin, session)
+                if (current.get('provider') != view.get('provider')
+                        or self._upload_version(self._upload_scope(session, current), account) != version):
+                    raise ValueError('会话、账号或任务已变化')
+            if data is not None:
+                self.store.get(thread_id)
+                self.uploads.put(thread_id, identifier, name, data)
+            row = self.uploads.get(thread_id, identifier)
+            return {**self.uploads.public(row), 'sha256': row['sha256']}
+
     @operation(entry_only=True)
     def upload(self, thread_id, identifier, name, data):
         self.store.get(thread_id)  # Uploads do not activate a desktop chat.
@@ -3523,31 +3596,86 @@ class Bridge:
             # an unknown write or cause the durable operation to be submitted again.
             logging.debug('Codex attached thread cache invalidation unavailable')
 
+    def _side_version(self, session, view):
+        access = view.get('access') or {}
+        if (not self.local or session.attached_parent or not session.owner or session.runtime != 'desktop' or
+                not session.connected or session.connecting or session.activating or session.desktop_stream_error or
+                not access.get('canUseSideChat') or access.get('readOnly') or not view.get('cwd') or
+                not session.state or not session.state.get('latestModel') or not session.state.get('modelProvider')):
+            return None
+        return history_sync.digest(['side', session.control_scope, self.host, session.id, session.owner,
+                                    session.connection_epoch, view['cwd'], self._fork_settings(session.state),
+                                    session.state.get('currentPermissions')])
+
+    def _side_snapshot(self, thread_id, body):
+        # Only an existing root may supply settings. A stale confirmation must
+        # never cause session() to connect an owner or start the original chat.
+        with self.lock:
+            session = self.live.get(thread_id)
+        if not session or not body.get('version'):
+            raise ValueError('请重新核对主聊连接')
+
+        def verify():
+            view = session.view()
+            view['access'] = self._access(session.origin, session)
+            if self._side_version(session, view) != body['version']:
+                raise ValueError('主聊连接或设置已变化')
+            return view
+
+        with session.condition:
+            view = verify()
+        if not body.get('account') or self._draft_account_identity(view) != body['account']:
+            raise ValueError('主聊账号已变化')
+        row = self.store.get(thread_id)
+        if row.get('id') != thread_id or row.get('archived') or row.get('attached_thread_parent_id'):
+            raise ValueError('主聊已变化')
+        with session.condition:
+            verify()
+            return {key: copy.deepcopy(session.state.get(key)) for key in (
+                'cwd', 'title', 'latestModel', 'modelProvider', 'latestReasoningEffort',
+                'latestThreadSettings', 'currentPermissions')}
+
     @operation
     def side_chat(self, thread_id, owner, action, body):
         self.store.get(thread_id)
+        if action in ('queue-view', 'queue-change'):
+            return self._side_queue(thread_id, body, write=action == 'queue-change')
+        if action in ('models', 'model-choice'):
+            return self._side_model_choice(thread_id, body, write=action == 'model-choice')
+        if action in ('interrupt-turn', 'reply-request'):
+            return self._control_side_chat(thread_id, action, body)
         if action == 'list':
             if not self.local:
                 raise ValueError('此接入暂不支持读取原生侧边聊天')
             rows = self.store.attached_children(thread_id)
             for row in rows:
                 row.update(host=self.host, title=row.get('name') or row.get('title') or '未命名聊天')
-            temporary = self.side_chats.operate(thread_id, 'read', {})
-            if temporary.get('id'):
-                rows.insert(0, {'id': temporary['id'], 'host': self.host, 'parentId': thread_id,
+            child = self.side_chats.directory_entry(thread_id)
+            if child:
+                rows.insert(0, {**child, 'host': self.host, 'parentId': thread_id,
                                 'title': '临时侧边聊天', 'temporary': True})
             return {'parentId': thread_id, 'chats': rows}
+        if action == 'end-temporary':
+            self._side_snapshot(thread_id, body)
+            if not body.get('closeVersion'):
+                raise ValueError('请重新核对临时侧聊')
+            result = self.side_chats.operate(thread_id, 'close', body)
+            return {**result, 'host': self.host, 'parentId': thread_id, 'id': body['id']}
         if action in ('create', 'create-temporary'):
-            self._require_desktop_feature(thread_id)
+            if 'version' not in body:
+                self._require_desktop_feature(thread_id)
             if not self.local:
                 raise ValueError('此预览暂支持网关电脑上的聊天，SSH 远程工作区尚未接入侧边聊天')
             # Follow only: creating a child must never resume or execute the parent.
-            session = self.session(thread_id, attach=True)
-            with session.condition:
-                if not session.connected or not session.state:
-                    raise ValueError('尚未取得主聊天的实时配置，请等待连接完成后重试')
-                snapshot = copy.deepcopy(session.state)
-                settings = self._fork_settings(snapshot)
+            if 'version' in body:
+                snapshot = self._side_snapshot(thread_id, body)
+            else:
+                session = self.session(thread_id, attach=True)
+                with session.condition:
+                    if not session.connected or not session.state:
+                        raise ValueError('尚未取得主聊天的实时配置，请等待连接完成后重试')
+                    snapshot = copy.deepcopy(session.state)
+            settings = self._fork_settings(snapshot)
             if action == 'create-temporary':
                 result = self.side_chats.operate(thread_id, 'create', body, snapshot, settings, self.catalog_reader)
                 return {'id': result['id'], 'host': self.host, 'parentId': thread_id, 'temporary': True}
@@ -3786,7 +3914,8 @@ class Bridge:
             # remote history file a prerequisite for the original owner.
             history_ready = threading.Event()
             def attach_owner():
-                history_ready.wait(.1)
+                if needs_history:
+                    history_ready.wait(.1)
                 try:
                     self._attach(session)
                 finally:
@@ -3942,19 +4071,24 @@ class Bridge:
                 owner = (self.ipc.owner(session.id, host=self.native_host, legacy_discovery=False)
                          if self.ipc.hosted and self.native_host == 'local' else None)
                 with session.condition:
+                    if session.connection_epoch != epoch or session.connected:
+                        return
                     session.owner = owner
                     session.revision = None
                     session.discovering = True
                 self.ipc.follow(session.id, owner, host=self.native_host)
                 with session.condition:
-                    session.condition.wait_for(lambda: session.connected or self.closed.is_set(), timeout=timeout)
+                    session.condition.wait_for(lambda: session.connected or session.connection_epoch != epoch
+                                               or self.closed.is_set(), timeout=timeout)
                     # Keep following: a cold chat can publish after this short
                     # wait. Missing live state does not make saved history fail.
             except IPCError as exc:
                 with session.condition:
+                    if session.connection_epoch != epoch or session.connected:
+                        return
                     session.discovering = False
-                    session.connected = False
-                    session.error = None if session.origin in ('cli', 'ide') else str(exc)
+                    session.error = ('暂未找到这条聊天的桌面连接。请在电脑的 Codex 中打开该聊天，网关会自动重试。'
+                                     if str(exc) == 'no-client-found' else str(exc))
                     session.access = self._access(session.origin, session)
                     session.changed()
 
@@ -4067,6 +4201,8 @@ class Bridge:
                     raise IPCError(session.error) from exc
                 session.rebuild_recommended = True
                 session.desktop_restart_recommended = True
+                if not rebuilt:
+                    session.start_desktop_recovery(.5)
                 session.error = ('已重建网关连接，但原桌面会话仍未恢复。可在应用管理中核对任务后重启 Codex；操作未发送。'
                                  if rebuilt else '尚未连接原桌面会话。可再次重建连接；若仍失败，可在应用管理中核对任务后重启 Codex。')
                 session.changed()
@@ -4229,7 +4365,11 @@ class Bridge:
                 return session
             except IPCError as exc:
                 with session.condition:
+                    if session.connected and session.origin == 'desktop' and self.host == 'local':
+                        return session
                     session.rebuild_recommended = not session.desktop_stream_error and session.origin == 'desktop' and self.host == 'local'
+                    if session.rebuild_recommended:
+                        session.start_desktop_recovery(.5)
                     if session.desktop_stream_error:
                         session.error = session.desktop_stream_error
                         session.desktop_restart_recommended = False
@@ -4327,6 +4467,8 @@ class Bridge:
                 session.runtime = 'desktop'
                 session.discovering = False
                 session.connected = True
+                session.retry_at = 0
+                session.desktop_recovery_until = 0
                 session.rebuild_recommended = False
                 session.desktop_restart_recommended = False
                 session.error = None
@@ -4357,6 +4499,8 @@ class Bridge:
             except (ValueError, KeyError, IndexError, TypeError, AttributeError):
                 logging.getLogger(__name__).info(
                     "Codex connection transition thread=%s cause=%s", session.id, reason)
+                if session.connected and session.origin == 'desktop' and self.host == 'local':
+                    session.start_desktop_recovery()
                 session.connected = False
                 session.revision = None
                 session.error = "现有 Codex App 连接与此会话不匹配，未连接" if session.origin in ('cli', 'ide') else "同步状态发生变化，正在重新读取桌面快照"
@@ -4369,14 +4513,17 @@ class Bridge:
             if session.connected and reason:
                 logging.getLogger(__name__).info(
                     "Codex connection transition thread=%s cause=%s", session.id, reason)
+            was_connected = session.connected
             session.connected = False
             session.connection_epoch += 1
-            if reason in ('desktop_ipc_disconnected', 'desktop_client_disconnected'):
-                # The old route's successful read is no longer a reason to
-                # delay recovery. Allow two ordinary maintenance passes while
-                # the native router and original owners register again.
-                session.retry_at = 0
-                session.desktop_recovery_until = time.monotonic() + 6
+            if reason in ('desktop_ipc_disconnected', 'desktop_client_disconnected', 'desktop_owner_unavailable'):
+                # A failed handshake may itself report another disconnect.
+                # Only a live owner or the first loss starts a fast retry window.
+                if was_connected or not session.desktop_recovery_until:
+                    session.start_desktop_recovery()
+                elif session.connecting:
+                    now = time.monotonic()
+                    session.retry_at = max(session.retry_at, now + (.5 if now < session.desktop_recovery_until else 15))
             session.rebuild_recommended = session.origin == 'desktop' and self.host == 'local'
             session.revision = None
             if session.origin in ('cli', 'ide') and session.runtime == 'desktop':
@@ -4505,24 +4652,28 @@ class Bridge:
         return session
 
     @operation
-    def _call(self, session, method, params, timeout=30):
+    def _call(self, session, method, params, timeout=30, *, expected_owner=None):
         with session.condition:
+            owner, runtime = session.owner, session.runtime
+            if expected_owner is not None and (not session.connected or
+                    (owner, runtime, session.connection_epoch) != expected_owner):
+                raise ValueError('会话连接已变化，请刷新后核对')
             if session.desktop_stream_error:
                 raise IPCError(session.desktop_stream_error)
         # The existing desktop owner retains this thread's provider and credentials.
         # A newly selected default account must not gate unrelated existing providers.
-        if session.runtime == "cli":
+        if runtime == "cli":
             try:
                 return self.cli_sessions.call(session.id, method, params, timeout=timeout)
             except AppServerError as exc:
                 raise IPCError(str(exc)) from exc
         if 'resumeTurnId' in params and not (self.ipc.hosted and self.native_host == 'local' and
-                                             session.owner not in self.ipc.legacy_owners):
+                                             owner not in self.ipc.legacy_owners):
             # This preflight target belongs to Bridge's native adapter only.
             # Official Desktop IPC retains its original start-turn shape.
             params = {key: value for key, value in params.items() if key != 'resumeTurnId'}
         try:
-            return self.ipc.request(method, {"conversationId": session.id, **params}, target=session.owner, host=self.native_host, timeout=timeout)["result"]
+            return self.ipc.request(method, {"conversationId": session.id, **params}, target=owner, host=self.native_host, timeout=timeout)["result"]
         except IPCError as exc:
             unverified_owner = (getattr(exc, 'not_sent', False) and
                                 str(exc) in ('原生桌面 owner 尚未核验', '原生桌面 owner 已变化'))
@@ -4702,6 +4853,18 @@ class Bridge:
                 old = merged.get(command_id)
                 if not old or command_entry['at'] >= old.get('at', 0):
                     merged[command_id] = command_entry
+        # A successful follow-up can arrive before the desktop retires
+        # the implementation prompt. Filter only the recent-page projection,
+        # never the owner's request list or an unconfirmed attempt.
+        if view.get('approvalVersions') and view.get('requests'):
+            completed = {str(row['planResponse']['requestId']) for _, row in entries
+                         if row.get('status') == 'accepted' and row.get('planResponse')}
+            hidden = {str(row['id']) for row in view['requests']
+                      if row.get('method') == 'item/plan/requestImplementation' and str(row['id']) in completed}
+            if hidden:
+                view['requests'] = [row for row in view['requests'] if
+                                    row.get('method') != 'item/plan/requestImplementation' or str(row['id']) not in hidden]
+                view['approvalVersions'] = [row for row in view['approvalVersions'] if str(row['id']) not in hidden]
         activation_ids = self._goal_activation_ids(session.id)
         view["submissions"] = [{"id": k, "text": '继续任务' if v.get('resumeTurnId') else v["text"], "status": v["status"], **({'attachments': v['attachmentNames']} if v.get('attachmentNames') else {})}
                                for k, v in entries if v["status"] in ("queued", "unknown")
@@ -4981,6 +5144,37 @@ class Bridge:
             view["goal"] = None
         return view
 
+    def _recover_watched_desktop(self, session):
+        # Live update streams have no polling viewer. Reuse their condition
+        # wakeup instead of waiting for another phone request or a global scan.
+        # A nonzero deadline marks a lost owner until a verified snapshot.
+        # After it expires, _refresh_async uses the normal 15s retry interval.
+        with session.condition:
+            if (session.connected or session.connecting or session.activating or session.notification_connecting
+                    or not session.origin_verified or session.origin != 'desktop' or session.runtime != 'desktop'
+                    or session.desktop_stream_error):
+                return
+            if not session.desktop_recovery_until:
+                # After a gateway restart the first passive read can miss an
+                # owner that is still registering. A subscription alone never
+                # starts discovery for an untouched or activity-only session.
+                # A native recent-page read followed by a shared subscription
+                # uses neither the polling viewer nor the legacy watch route.
+                # Observe an existing desktop owner only after a verified read.
+                if not session.activity_only and (session.retry_at or
+                        session.sync_history_revision is not None and session.history_state and
+                        session.history_state.get('id') == session.id and not session.attached_parent):
+                    session.start_desktop_recovery(.5)
+                return
+            if time.monotonic() < session.retry_at:
+                return
+        if self.accounts is not None:
+            try:
+                self.accounts.check_ready()
+            except ValueError:
+                return
+        self._refresh_async(session)
+
     def sync_watch_source(self, thread_id):
         session = self.session(thread_id, background=True, attach=False)
 
@@ -4989,8 +5183,11 @@ class Bridge:
             # Only their live source renews this lease; releasing the source
             # stops renewal and leaves ordinary idle reclamation unchanged.
             with self.lock:
-                if self.live.get(thread_id) is session:
+                current = self.live.get(thread_id) is session
+                if current:
                     session.touched = time.monotonic()
+            if current and self.host == 'local' and not session.connected:
+                self._recover_watched_desktop(session)
             try:
                 revision = self.store.history_revision(thread_id)
             except (OSError, RemoteUnavailable, StoreUnavailable):
@@ -5021,6 +5218,37 @@ class Bridge:
                 session.changed()
         return status['revision']
 
+    def _sync_completed_process(self, session, revision):
+        # A hosted turn/completed snapshot can omit everything except the
+        # inputs and final. Do not expand the host's bounded IPC state or
+        # reconstruct it from prior deltas. Only the local current native
+        # index may supplement this conversation view.
+        with session.condition:
+            if not session.connected or not isinstance(self.store, SessionStore):
+                return
+            scope = (session.connection_epoch, session.owner, revision)
+            previous = session.sync_process_evidence
+            if previous and previous[0] == scope and revision is not None:
+                return
+            live = session.timeline_view(True)
+            needed = (revision is not None and live.get('id') == session.id and live.get('provider')
+                      and live.get('cwd') and any(condensed_completion(t) for t in live['turns'][-40:]))
+        indexed = None
+        if needed:
+            try:
+                saved = self.store.indexed_process_tail(session.id)
+                if saved and saved['turns'] and self.store.history_revision(session.id) == revision:
+                    indexed = normalize_state(saved, False, image_cache=session.tool_image_cache, process_bodies=False)
+            except (OSError, ValueError, TypeError, KeyError, StoreUnavailable):
+                pass
+        with session.condition:
+            if not session.connected or (session.connection_epoch, session.owner) != scope[:2]:
+                return
+            # Never use the last successful read after evidence disappears.
+            session.sync_process_evidence = (scope, indexed) if indexed else None
+            if indexed or previous:
+                session.changed()
+
     def _sync_history_source(self, session, mode, options):
         # History synchronization is passive. Use the already established owner
         # or bounded persistent history; explicit control reconnect is separate.
@@ -5029,7 +5257,8 @@ class Bridge:
             saved_limit = max(session.history_limit, session.sync_history_turn_limit)
             item_limit = max(session.timeline_limit, session.sync_history_item_limit)
             revision = session.sync_history_revision
-        if mode in ('watch', 'recent') or refresh:
+            verify_process = session.connected and session.sync_process_evidence is not None and mode != 'watch'
+        if mode in ('watch', 'recent') or refresh or verify_process:
             try:
                 revision = self._recent_revision(session) if mode == 'recent' else self.store.history_revision(session.id)
             except FileNotFoundError:
@@ -5037,9 +5266,15 @@ class Bridge:
                 # before its first rollout file is present.
                 if refresh and not session.history_state:
                     return revision
+                if session.connected:
+                    revision = None
             except (OSError, RemoteUnavailable, StoreUnavailable):
                 if refresh and not session.history_state and mode != 'watch':
                     raise
+                if session.connected:
+                    revision = None
+            if mode == 'recent' or verify_process:
+                self._sync_completed_process(session, revision)
             with session.condition:
                 refresh = refresh and (session.history_state is None or session.sync_history_revision != revision)
                 if mode != 'watch' and session.connected and session.sync_history_revision != revision:
@@ -5093,6 +5328,14 @@ class Bridge:
         session = (self.session(thread_id, background=True, attach=False) if sync_mode
                    else self.session(thread_id, background=True))
         conversation = options.get('projection') == 'conversation' or mode == 'process' or bool(sync_mode)
+        if sync_mode == 'recent' and self.host == 'local' and not options.get('indexOnly'):
+            # A notification scan may be the first observer after a restart.
+            # A foreground page now owns the normal session lease. Do this
+            # before reading history so releasing the scan cannot unfollow it.
+            with session.condition:
+                if (session.activity_only and session.origin_verified and session.origin == 'desktop'
+                        and session.runtime == 'desktop' and not session.attached_parent):
+                    session.activity_only = False
         if sync_mode:
             with session.sync_history_lock if sync_mode != 'watch' else nullcontext():
                 sync_revision = self._sync_history_source(session, sync_mode, options)
@@ -5121,6 +5364,7 @@ class Bridge:
             projection = session.sync_timeline if sync_mode else session.timeline
             authoritative_view = self._overlay_native_goal(session, thread_id, session.timeline_view(conversation, sync_history=bool(sync_mode)))
             authoritative_view['access'] = dict(session.access)
+            authoritative_view['goalActivationIds'] = sorted(self._goal_activation_ids(thread_id))
             projection.update(authoritative_view, limit=None if sync_mode else session.timeline_limit, conversation=conversation)
             if sync_mode:
                 projection.meta['syncPartialHead'] = bool(authoritative_view.get('turns') and
@@ -5143,6 +5387,7 @@ class Bridge:
                     return {**result, 'files': []}
                 if sync_mode == 'watch' or sync_mode == 'body' and result.get('notModified'):
                     return result
+            upload_scope = None
             detail = mode == 'detail' or sync_mode == 'body'
             if detail:
                 if not sync_mode:
@@ -5155,6 +5400,31 @@ class Bridge:
                 if not sync_mode:
                     result = projection.changes(**options) if mode == 'changes' else projection.page(**options)
                 if sync_mode != 'process':
+                    if sync_mode == 'recent' and self.local:
+                        version = self._composer_version(session, authoritative_view)
+                        if version:
+                            result['meta']['composerVersion'] = version
+                        upload_scope = self._upload_scope(session, authoritative_view)
+                        side_version = self._side_version(session, authoritative_view)
+                        if side_version:
+                            result['meta']['sideVersion'] = side_version
+                        model_version = self._model_version(session, authoritative_view)
+                        if model_version:
+                            result['meta']['modelVersion'] = model_version
+                        if isinstance(session.attached_parent, dict):
+                            controls = self.side_controls(session, authoritative_view, session.attached_parent.get('id'))
+                            if controls:
+                                result['meta']['sideControl'] = controls
+                        approval_view = self._with_live_plan(session, authoritative_view)
+                        versions = self._approval_versions(session, approval_view)
+                        if versions:
+                            if approval_view is not authoritative_view:
+                                result['meta'] = dict(result['meta'], requests=approval_view['requests'],
+                                                      collaborationMode='plan')
+                            result['meta']['approvalVersions'] = versions
+                        token = self._stop_version(session, authoritative_view)
+                        if token:
+                            result['meta']['stopVersion'] = token
                     result['meta'] = dict(result['meta'], host=self.host,
                                           hostLabel=self.host_label,
                                           goalRuntimeAvailable=goal_available)
@@ -5175,7 +5445,9 @@ class Bridge:
         # Resolve links in the delivered page, plus runtime ImageView evidence
         # retained separately from the paged message text.
         if not detail and sync_mode != 'process':
-            result['meta']['draftAccountIdentity'] = self._draft_account_identity(authoritative_view)
+            account = result['meta']['draftAccountIdentity'] = self._draft_account_identity(authoritative_view)
+            if upload_scope and account:
+                result['meta']['uploadVersion'] = self._upload_version(upload_scope, account)
         file_state = {'cwd': cwd, 'turns': [
             {'items': file_items},
             {'items': media_items},
@@ -5592,6 +5864,88 @@ class Bridge:
                 linux_permissions.current_mode(session.state) if linux_permissions.enabled(self.native_host)
                 else session.view().get('permissionMode')}
 
+    def _model_version(self, session, view):
+        # Never resolve a new owner or probe a catalog while projecting history.
+        access = view.get('access') or {}
+        if (not self.local or session.runtime != 'desktop' or not session.connected or not session.owner or
+                session.connecting or session.activating or session.desktop_stream_error or session.attached_parent or
+                view.get('status') != 'idle' or view.get('requests') or not view.get('cwd') or not view.get('provider') or
+                not access.get('canChangeModel') or access.get('readOnly')):
+            return None
+        turns = ordered_turns(session.state or {})
+        if turns and turns[-1].get('status') == 'inProgress':
+            return None
+        version = history_sync.digest([session.control_scope, self.host, session.id, session.connection_epoch,
+                                       session.owner, session.runtime, view['provider'], view['cwd'],
+                                       view.get('model'), view.get('effort'), view.get('serviceTier'),
+                                       turns[-1].get('turnId') if turns else None])
+        return None if version == session.model_attempt else version
+
+    def _checked_models(self, before, account, version, selection, refresh, account_for):
+        # Catalog work can involve I/O. Keep it outside both session locks.
+        catalog = self.catalog_reader.get_kind('models', before['cwd'], provider=before['provider'], refresh=refresh)
+        cache = catalog.get('cache') or {}
+        identity = self.catalog_reader.model_identity(before['cwd'], before['provider'])
+        if not identity or cache.get('identity') != identity or account_for(before) != account:
+            raise ValueError('模型接入已变化')
+        models = catalog.get('models') or []
+        stamp = history_sync.digest([version, identity, account, models])
+        result = {'version': version, 'account': account, 'catalog': stamp, 'fresh': cache.get('state') == 'fresh',
+                  'model': before.get('model'), 'effort': before.get('effort'), 'models': models}
+        if selection is None:
+            return result, identity
+        model, effort = selection['model'], selection['effort']
+        matches = [row for row in models if row.get('id') == model]
+        if (cache.get('state') != 'fresh' or selection['catalog'] != stamp or not valid_model_id(model)
+                or len(matches) != 1):
+            raise ValueError('请重新读取模型目录')
+        efforts = matches[0].get('efforts') or []
+        if (effort not in ('', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
+                or (effort not in efforts if efforts else bool(effort))):
+            raise ValueError('请核对模型支持的思考强度')
+        return result, identity
+
+    @operation
+    def model_choice(self, thread_id, version, selection=None, *, refresh=False):
+        with self.lock:
+            session = self.live.get(thread_id)
+        if not session or not version:
+            raise ValueError('请先核对当前会话')
+
+        def verified():
+            with session.condition:
+                view = session.view()
+                view['access'] = self._access(session.origin, session)
+                if self._model_version(session, view) != version:
+                    raise ValueError('会话、模型或任务已变化')
+                return view
+
+        before = verified()
+        account = self._draft_account_identity(before)
+        if not account or selection is not None and selection['account'] != account:
+            raise ValueError('请核对当前账号')
+        catalog, identity = self._checked_models(before, account, version, selection, refresh, self._draft_account_identity)
+        if selection is None:
+            verified()
+            return catalog
+        model, effort = selection['model'], selection['effort']
+        with session.action_lock:
+            if (self._draft_account_identity(before) != account or
+                    self.catalog_reader.model_identity(before['cwd'], before['provider']) != identity):
+                raise ValueError('模型接入已变化')
+            with session.condition:
+                latest = verified()
+                if latest.get('model') == model and (not effort or latest.get('effort') == effort):
+                    raise ValueError('模型设置没有变化')
+                owner = (session.owner, session.runtime, session.connection_epoch)
+                session.model_attempt = version
+            settings = {'model': model, **({'effort': effort} if effort else {})}
+            result = self._call(session, 'thread-follower-update-thread-settings',
+                                {'threadSettings': settings}, expected_owner=owner)
+            if not result.get('applied'):
+                raise IPCError('未确认模型设置，请在原会话核对')
+            return {'status': 'applied', 'version': version}
+
     @operation
     def settings(self, thread_id, model, effort, *, fast_mode=None):
         if not valid_model_id(model):
@@ -5632,7 +5986,8 @@ class Bridge:
     def _goal_activation_ids(self, thread_id):
         """Stable request ids used by goal activation turns."""
         ids = set()
-        for key, command in self.goal_commands.items():
+        # Projection can run while a different session appends a command.
+        for key, command in self.goal_commands.copy().items():
             if not key.startswith(thread_id + ':') or command.get('action') not in ('create', 'resume'):
                 continue
             response = command.get('response') or {}
@@ -5660,7 +6015,7 @@ class Bridge:
                 with session.condition:
                     session.changed()
 
-    def _send_goal_activation(self, session, response, action, ui_locale=None):
+    def _send_goal_activation(self, session, response, action, ui_locale=None, *, verified=None):
         """Serially start a turn after authoritative state proves the goal."""
         if not response.get("confirmed") or response.get("status") not in ("active",):
             return None
@@ -5681,7 +6036,7 @@ class Bridge:
             active = (session.state or {}).get("threadRuntimeStatus", {}).get("type") == "active"
         try:
             activation = self.send(session.id, text, activation_id, "queue" if active else "send",
-                                   work_mode="default",
+                                   work_mode="default", _verified_reply=verified,
                                    activation={"action": action, "objective": goal["objective"],
                                                "uiLocale": ui_locale, "goal": goal_identity(goal)})
         except Exception as exc:
@@ -5713,6 +6068,14 @@ class Bridge:
                 raise
         raise last
 
+    def _settle_goal_control(self, session, action, response):
+        if response.get('confirmed') and action in ('pause', 'cancel', 'edit'):
+            self._cancel_goal_activation_queues(session.id)
+            if self.accounts is not None:
+                turns = ordered_turns(session.state or {})
+                if turns:
+                    self.accounts.monitor.continuation.note_manual_stop(session.id, turns[-1].get('turnId'))
+
     @operation
     def _goal_control(self, thread_id, request_id, action, *, status=None, objective=None, ui_locale=None, expected=None):
         uuid.UUID(request_id)
@@ -5733,12 +6096,7 @@ class Bridge:
                 objective = (prior or {}).get('objective', (native or {}).get('objective', ''))
             response = self._goal_command(session, thread_id, request_id, action,
                 objective=objective, status=status, ui_locale=ui_locale, expected=expected)
-            if response.get('confirmed') and action in ('pause', 'cancel', 'edit'):
-                self._cancel_goal_activation_queues(thread_id)
-                if self.accounts is not None:
-                    turns = ordered_turns(session.state or {})
-                    if turns:
-                        self.accounts.monitor.continuation.note_manual_stop(thread_id, turns[-1].get('turnId'))
+            self._settle_goal_control(session, action, response)
             if action == 'resume':
                 response['activation'] = self._send_goal_activation(session, response, action)
             with session.condition:
@@ -5835,6 +6193,33 @@ class Bridge:
                 require_intent(existing.get('deliveryFingerprint'), intent)
             return (existing.get('status') or 'unknown') if existing else 'notFound'
 
+    def _delivery_turn_ready(self, thread_id, turns, account, *, fresh):
+        # Called under submit_lock. The old Desktop writer recorded null even
+        # when there was a previous turn. An arbitrary completed turn cannot
+        # prove that such a submission has made it into the owner's stream.
+        if turns and not delivery_turn_id(turns[-1]):
+            return False
+        resolved = []
+        for key, row in self.submissions.items():
+            if not key.startswith(thread_id + ':') or row.get('deliveryAccount') not in (None, account):
+                continue
+            if waiting_for_turn(row, turns, account):
+                return False
+            if (row.get('status') == 'accepted' and row.get('deliveryBeforeTurn', '') is None
+                    and 'turnId' in turns[-1]):
+                identifier = key.split(':', 1)[1]
+                if not any(request_id(item) == identifier for turn in turns
+                           if finished_delivery_turn(turn)
+                           for item in items_array(turn.get('items')) if item.get('type') == 'userMessage'):
+                    return False
+                resolved.append(row)
+        if fresh:
+            # Retire only the proven wait marker with the next locked write.
+            # A reconnect can trim the matching turn out of the live snapshot.
+            for row in resolved:
+                del row['deliveryBeforeTurn']
+        return True
+
     def _delivery_admission(self, session, *, fresh=False):
         metadata = self.store.get(session.id)
         identity = self._delivery_identity(session, fresh=fresh)
@@ -5845,9 +6230,9 @@ class Bridge:
             turns = ordered_turns(state)
             ready = bool(session.connected and session.owner and access['canSend'] and not access['readOnly']
                          and runtime == 'idle' and not session.pending_requests())
-        with self.submit_lock:
-            ready = ready and not any(key.startswith(session.id + ':') and waiting_for_turn(row, turns, identity)
-                                      for key, row in self.submissions.items())
+        if ready and not metadata.get('archived'):
+            with self.submit_lock:
+                ready = bool(identity) and self._delivery_turn_ready(session.id, turns, identity, fresh=fresh)
         return identity, not metadata.get('archived') and ready, bool(metadata.get('archived'))
 
     def offline_delivery(self, thread_id, submission_id, account, body=None):
@@ -5896,15 +6281,26 @@ class Bridge:
             raise
 
     @operation
-    def manage_messages(self, thread_id, body):
+    def manage_messages(self, thread_id, body, *, verify=None):
         uuid.UUID(thread_id)
         # Do not load history or attach merely to edit the durable queue.
         with self.lock:
-            session = self.live.setdefault(thread_id, LiveSession(thread_id, question_skips=self.question_skips))
-        with session.action_lock, self.goal_lock, self.submit_lock:
+            session = self.live.get(thread_id)
+            if session is None:
+                raise ValueError('账号接入已变化，请刷新会话后重试')
+        with session.action_lock:
             identity = self._management_identity(thread_id)
             if not identity or body.get('expectedAccount') != identity:
                 raise ValueError('账号接入已变化，请刷新会话后重试')
+            if verify:
+                verify(session)
+            result = self._change_queue(thread_id, body, identity)
+        with session.condition:
+            session.changed()
+        return result
+
+    def _change_queue(self, thread_id, body, identity):
+        with self.goal_lock, self.submit_lock:
             body = {k: v for k, v in body.items() if k != 'expectedAccount'}
             rows = [(k.split(':', 1)[1], copy.deepcopy(v)) for k, v in self.submissions.items() if k.startswith(thread_id + ':')]
             updated, result = management_mutate(rows, body, self._goal_activation_ids(thread_id), scope=[self.host, thread_id, identity])
@@ -5919,8 +6315,6 @@ class Bridge:
                 raise
             result.update(management_snapshot(updated, hidden=self._goal_activation_ids(thread_id), scope=[self.host, thread_id, identity]))
             result['draftAccountIdentity'] = identity
-        with session.condition:
-            session.changed()
         return result
 
     def cancel_queued(self, thread_id, submission_id):
@@ -6022,8 +6416,8 @@ class Bridge:
 
     @operation
     def send(self, thread_id, text, submission_id, mode="send", skills=None, *, work_mode=None,
-             plan_response=None, attachments=None, references=None, ui_locale=None, activation=None,
-             _async_response=None, _delivery_account=None, _delivery_intent=None, _resume_turn=None):
+             plan_response=None, _expected_plan=None, attachments=None, references=None, ui_locale=None, activation=None,
+             _async_response=None, _delivery_account=None, _delivery_intent=None, _resume_turn=None, _verified_reply=None):
         uuid.UUID(submission_id)
         identifiers = [] if attachments is None else attachments
         references = [] if references is None else references
@@ -6079,7 +6473,11 @@ class Bridge:
                 result["activation"] = self._send_goal_activation(
                     session, response, "create", ui_locale or activation.get("uiLocale") if activation else ui_locale)
                 return result
-        if _delivery_account is not None:
+        if _verified_reply is not None:
+            session, verify_reply = _verified_reply
+            if current is not session or self.released_cli.contains(thread_id):
+                raise ValueError('原会话连接已变化')
+        elif _delivery_account is not None:
             session = self.session(thread_id, attach=False, background=True)
         elif _resume_turn is not None:
             session = self.session(thread_id, attach=False, background=True)
@@ -6123,6 +6521,8 @@ class Bridge:
                            for k, v in self.submissions.items()):
                         raise ValueError('仍有待发送或结果未确认的操作，请先核对')
             with session.condition:
+                if _verified_reply is not None:
+                    verify_reply()
                 if _resume_turn is not None and (not session.connected or session.activating or session.connecting or
                         session.state is None or session.runtime not in ('desktop', 'cli') or
                         not session.owner or not access['canSend'] or
@@ -6137,7 +6537,10 @@ class Bridge:
                 active = (session.state or {}).get("threadRuntimeStatus", {}).get("type") == "active"
                 if _delivery_account is not None:
                     turns = ordered_turns(session.state or {})
-                    before_turn = turns[-1].get('id') if turns else None
+                    # Empty string denotes a known empty thread, distinct from legacy null.
+                    before_turn = delivery_turn_id(turns[-1]) if turns else ''
+                    if before_turn is None:
+                        raise DeliveryBlocked('暂时无法核验上一轮任务', wait=True)
                 if active and mode == "send":
                     if _delivery_account is not None:
                         raise DeliveryBlocked('Codex 正在执行，请稍后投递', wait=True)
@@ -6152,11 +6555,14 @@ class Bridge:
                 if plan_response is not None:
                     pending = next((r for r in session.state.get("requests", [])
                                     if r.get("id") == plan_response["requestId"] and r.get("method") == "item/plan/requestImplementation"), None)
-                    if pending is None:
+                    if pending is None and _verified_reply is not None:
+                        pending = self._live_plan_request(session)
+                    if pending is None or pending.get('id') != plan_response['requestId']:
                         raise ValueError("此计划已处理或已过期，请刷新后查看最新计划")
-                    if plan_response["action"] == "implement":
-                        if text != "Implement the following plan:\n\n" + pending.get("params", {}).get("planContent", ""):
-                            raise ValueError("计划已更新，请刷新后重试")
+                    # An unchanged desktop confirmation carries no plan text.
+                    # Compare the original proposal, never the edited follow-up.
+                    if pending.get("params", {}).get("planContent") != _expected_plan:
+                        raise ValueError("计划已更新，请刷新后重试")
             if session.runtime == 'cli' and _async_response is None:
                 self._verify_cli_submission_account(session)
             admission = None
@@ -6179,6 +6585,11 @@ class Bridge:
                             record.get('phase') == 'released' and token in record.get('connections', ()))):
                         raise IPCError('目标 CLI 释放意图或连接已变化，请明确重新连接后发送；消息未入队。')
                 entry = {"text": text, "mode": mode, "skills": selected, "status": "queued" if mode == "queue" else "unknown", "at": time.time()}
+                if _async_response is not None:
+                    if any(k.startswith(thread_id + ':') and v.get('asyncRequestId') == _async_response[0]
+                           for k, v in self.submissions.items()):
+                        raise ValueError('此问题已经提交，请查看原会话')
+                    entry['asyncRequestId'] = _async_response[0]
                 if _resume_turn is not None:
                     entry['resumeTurnId'] = _resume_turn
                 if _delivery_account is not None:
@@ -6209,6 +6620,8 @@ class Bridge:
                 session.changed()
             if mode == "queue":
                 return {"status": "queued", "id": submission_id}
+            if _verified_reply is not None:
+                return self._dispatch(session, key, entry, verify_reply=verify_reply)
             return self._dispatch(session, key, entry)
 
     @operation
@@ -6247,7 +6660,7 @@ class Bridge:
                     with session.condition:
                         session.changed()
 
-    def _dispatch(self, session, key, entry):
+    def _dispatch(self, session, key, entry, *, verify_reply=None):
         submission_id = key.split(":")[1]
         text = entry["text"]
         files = self.uploads.resolve(session.id, entry.get('attachments', []))
@@ -6276,6 +6689,9 @@ class Bridge:
             request["collaborationMode"] = {"mode": "plan" if entry["workMode"] == "plan" else "default",
                                             "settings": {"model": model, "reasoning_effort": effort, "developer_instructions": None}}
         request["input"].extend({"type": "skill", "name": s["name"], "path": s["path"]} for s in entry.get("skills", []))
+        if entry.get('planResponse'):
+            request['turnTrigger'] = ('plan_implementation' if entry['planResponse']['action'] == 'implement'
+                                      else 'plan_feedback')
         if entry.get('resumeTurnId'):
             request['input'] = []
             request['turnTrigger'] = 'resume_interrupted_task'
@@ -6287,15 +6703,20 @@ class Bridge:
                 collaboration = (session.state or {}).get('latestCollaborationMode')
                 if collaboration is not None:
                     request['collaborationMode'] = copy.deepcopy(collaboration)
+        dispatch_options = {}
+        if verify_reply is not None:
+            with session.condition:
+                verify_reply()
+                dispatch_options['expected_owner'] = (session.owner, session.runtime, session.connection_epoch)
         if entry["mode"] != "steer":
             response = self._call(session, "thread-follower-start-turn", {
                 "turnStart": {"request": request, "context": {"inheritThreadSettings": True, **context}},
-                **({'resumeTurnId': entry['resumeTurnId']} if entry.get('resumeTurnId') else {})}, timeout=90)
+                **({'resumeTurnId': entry['resumeTurnId']} if entry.get('resumeTurnId') else {})}, timeout=90, **dispatch_options)
         else:
             response = self._call(session, "thread-follower-steer-turn", {
                 "input": request["input"], "clientUserMessageId": submission_id,
                 "restoreMessage": {"request": request, "context": context},
-                "attachments": context['attachments']}, timeout=30)
+                "attachments": context['attachments']}, timeout=30, **dispatch_options)
         with self.submit_lock:
             self.submissions[key]["status"] = "accepted"
             self._save_ledger()
@@ -6303,9 +6724,92 @@ class Bridge:
             session.changed()
         return {"status": "accepted", "id": submission_id, "result": response}
 
+    def _composer_version(self, session, view):
+        access = view.get('access') or {}
+        if (not self.local or not session.connected or not session.owner or session.attached_parent or
+                session.runtime not in ('desktop', 'cli') or session.connecting or session.activating or
+                session.desktop_stream_error or access.get('readOnly') or not access.get('canSend') or
+                not view.get('provider') or not view.get('cwd') or view.get('requests') or
+                view.get('status') not in ('idle', 'active') or self._live_plan_request(session)):
+            return None
+        turns = ordered_turns(session.state or {})
+        goal = view.get('goal') or {}
+        if not isinstance(goal, dict) or (goal and not normalize_goal(goal)):
+            return None
+        return history_sync.digest([session.control_scope, self.host, session.id, session.connection_epoch,
+                                    session.owner, session.runtime, view['provider'], view['cwd'], view['status'],
+                                    turns[-1].get('turnId') if turns else None, view.get('model'), view.get('effort'),
+                                    goal_identity(goal), goal.get('goalId'), goal.get('status'),
+                                    goal.get('updatedAtMs', goal.get('updatedAt'))])
+
     @operation
-    def compact(self, thread_id, request_id):
-        session = self.session(thread_id, attach=False)
+    def composer_action(self, thread_id, body):
+        # Only a recent view of this live root can authorize a composer action.
+        # Do not use _target, which can reconnect a different owner.
+        action, identifier, objective = body['action'], body['id'], body['objective']
+        uuid.UUID(identifier)
+        if (action not in ('create', 'edit', 'pause', 'resume', 'cancel', 'compact') or
+                (action in ('create', 'edit') and not 0 < len(objective.strip()) <= 4000) or
+                (action not in ('create', 'edit') and objective) or not body['account'] or not body['version']):
+            raise ValueError('输入框操作无效')
+        with self.lock:
+            session = self.live.get(thread_id)
+        if not self.local or session is None:
+            raise ValueError('原会话已断开')
+
+        def check():
+            with session.condition:
+                view = self._overlay_native_goal(session, thread_id, session.view())
+                if (view.get('access') or {}).get('readOnly'):
+                    raise ValueError('当前会话只读')
+                view['access'] = self._access(session.origin, session)
+                if (self._composer_version(session, view) != body['version'] or
+                        (action in ('compact', 'create', 'resume') and view.get('status') != 'idle')):
+                    raise ValueError('任务或目标已变化，请重新核对')
+                return view
+
+        with session.action_lock:
+            view = check()
+            if self._draft_account_identity(view) != body['account']:
+                raise ValueError('账号已变化')
+            if action == 'compact':
+                if not (view.get('capabilities') or {}).get('compact'):
+                    raise ValueError('当前无法压缩上下文')
+                return self.compact(thread_id, identifier, verified=(session, check))
+            if not view['access'].get('canUseGoal') or not self._session_goal_available(session):
+                raise ValueError('当前无法操作目标')
+            with self.goal_lock:
+                if session.runtime == 'cli':
+                    self._verify_cli_submission_account(session)
+                with session.condition:
+                    view = check()
+                    before = view.get('goal') or {}
+                    owner = (session.owner, session.runtime, session.connection_epoch)
+                status = {'resume': 'active', 'pause': 'paused'}.get(action)
+                result = self._goal_command(session, thread_id, identifier, action, expected=before,
+                    objective=objective or before.get('objective'), status=status, ui_locale='zh-CN')
+                self._settle_goal_control(session, action, result)
+                # A separate app-server changes native storage but cannot start
+                # the desktop owner's turn. Direct owner writes need no prompt.
+                if (action in ('create', 'resume') and owner[1] == 'desktop' and result.get('confirmed') and
+                        self.owner_goal is None and not result.get('duplicate')):
+                    def check_owner():
+                        if (not session.connected or session.activating or session.connecting or
+                                owner != (session.owner, session.runtime, session.connection_epoch) or
+                                session.attached_parent or session.pending_requests() or
+                                not self._access(session.origin, session).get('canSend')):
+                            raise ValueError('目标已变化，请核对原会话')
+                    with session.condition:
+                        check_owner()
+                    activation = self._send_goal_activation(session, result, action, verified=(session, check_owner))
+                    if not activation:
+                        return {'id': identifier, 'sessionId': thread_id, 'status': 'unknown', 'confirmed': False}
+                return {'id': identifier, 'sessionId': thread_id, 'status': result['status'],
+                        'confirmed': bool(result.get('confirmed'))}
+
+    @operation
+    def compact(self, thread_id, request_id, *, verified=None):
+        session = verified[0] if verified else self.session(thread_id, attach=False)
         with session.action_lock:
             def prepare():
                 with session.condition:
@@ -6325,8 +6829,661 @@ class Bridge:
                             view['status'] != 'idle' or view['requests'] or
                             any(turn.get('status') == 'inProgress' for turn in ordered_turns(session.state))):
                         raise ValueError('请等待当前任务结束并核对原会话连接后再压缩上下文')
-                return lambda: self._call(session, 'thread-follower-compact-thread', {})
+                options = {}
+                if verified:
+                    with session.condition:
+                        verified[1]()
+                        options['expected_owner'] = (session.owner, session.runtime, session.connection_epoch)
+                return lambda: self._call(session, 'thread-follower-compact-thread', {}, **options)
             return self.compact_commands.perform(thread_id, request_id, prepare)
+
+    @staticmethod
+    def _approval_key(session, request):
+        rid = str(request['id'])
+        epoch = session.approval_epochs.setdefault(rid, session.sequence)
+        return history_sync.digest([epoch, request['id'], request['method'], request.get('params', {})])
+
+    @staticmethod
+    def _complete_questions(questions):
+        if not isinstance(questions, list) or not 1 <= len(questions) <= 32:
+            return False
+        seen = set()
+        for q in questions:
+            if not isinstance(q, dict):
+                return False
+            qid, title = q.get('id'), q.get('question') or q.get('header')
+            if (not isinstance(qid, str) or not qid.strip() or qid in seen or qid == '__proto__' or
+                    re.search(r'[\x00-\x1f\x7f]', qid) or not isinstance(title, str) or not title.strip() or
+                    any(q.get(flag) for flag in ('isSecret', 'secret', 'canSkip', 'readOnly'))):
+                return False
+            seen.add(qid)
+            options = q.get('options')
+            if options is None:
+                options = []
+            if (not isinstance(options, list) or len(options) > 100 or
+                    not options and q.get('allowCustom') is False):
+                return False
+            labels = [o.get('label') for o in options if isinstance(o, dict)]
+            if (len(labels) != len(options) or any(not isinstance(v, str) or not v.strip() for v in labels)
+                    or len(labels) != len(set(labels))):
+                return False
+        return True
+
+    def _live_plan_request(self, session):
+        # Current desktop builds can publish a completed plan item without
+        # a separate implementation request. Only the live owner's final item
+        # can offer this choice. Never infer a plan from prose or saved rows.
+        state = session.state or {}
+        if (not self.local or not session.connected or not session.owner or session.attached_parent
+                or session.runtime != 'desktop' or session.activating or session.connecting
+                or session.desktop_stream_error or state.get('requests') != []
+                or (state.get('threadRuntimeStatus') or {}).get('type') != 'idle'):
+            return None
+        # A fresh hosted follower may receive only the native turn tail. It
+        # omits the composer mode until a new settings event arrives. An
+        # explicit mode always wins, and a partial tail never enables action.
+        mode = state.get('latestCollaborationMode')
+        if mode is None and 'latestCollaborationMode' not in state:
+            if not isinstance(state.get('turnsPagination'), dict) or not state.get('latestModel'):
+                return None
+        elif not isinstance(mode, dict) or mode.get('mode') != 'plan':
+            return None
+        turns = ordered_turns(state)
+        if not turns:
+            return None
+        turn = turns[-1]
+        tid = turn.get('turnId')
+        if (not isinstance(tid, str) or not tid or tid == 'history' or turn.get('status') != 'completed'
+                or turn.get('error') or turn.get('_itemsComplete') is False or turn.get('itemsComplete') is False):
+            return None
+        items = items_array(turn.get('items'))
+        if not items or items[-1].get('type') != 'plan':
+            return None
+        plan = items[-1]
+        text = plan.get('text')
+        if (not isinstance(text, str) or not text.strip() or len(text) > 99000 or plan.get('truncated')
+                or not isinstance(plan.get('id'), str) or not plan['id']
+                or plan.get('status') not in (None, 'completed') or session.pending_requests()):
+            return None
+        return {'id': 'plan:' + history_sync.digest([session.id, tid, plan['id']]),
+                'method': 'item/plan/requestImplementation', 'params': {'turnId': tid, 'planContent': text}}
+
+    def _with_live_plan(self, session, view):
+        if view.get('requests') or view.get('status') != 'idle':
+            return view
+        pending = self._live_plan_request(session)
+        if not pending:
+            return view
+        return dict(view, requests=[normalize_request(pending)])
+
+    def _approval_versions(self, session, view):
+        # Never mint controls from saved history or an incomplete projection.
+        access = view.get('access') or {}
+        if (not self.local or not session.connected or not session.owner or
+                session.runtime not in ('desktop', 'cli') or session.attached_parent or
+                session.connecting or session.activating or session.desktop_stream_error or
+                not access.get('canApprove') or access.get('readOnly') or not view.get('requests')):
+            return []
+        return self._request_versions(session, view)
+
+    def _request_versions(self, session, view, side_scope=None, temporary=False):
+        raw = (session.state or {}).get('requests') or []
+        pending_by_id = {str(item.get('id')): item for item in raw}
+        counts = Counter(str(row.get('id')) for row in view['requests'])
+        turns = ordered_turns(session.state or {})
+        turn = (turns[-1].get('turnId'), turns[-1].get('status')) if turns else None
+        versions = []
+        for public in view['requests']:
+            rid, method = public.get('id'), public.get('method')
+            if (type(rid) not in (str, int) or not str(rid).strip() or len(str(rid)) > 512 or
+                    re.search(r'[\x00-\x1f\x7f]', str(rid)) or counts[str(rid)] != 1 or
+                    not public.get('supported') or method not in ('item/commandExecution/requestApproval',
+                        'item/fileChange/requestApproval', 'item/permissions/requestApproval',
+                        'item/tool/requestUserInput', 'tool/requestUserInput', 'item/plan/requestImplementation',
+                        'bridge/requestUserInputAsync')):
+                continue
+            params = public.get('params') or {}
+            asynchronous = method == 'bridge/requestUserInputAsync'
+            plan = method == 'item/plan/requestImplementation'
+            if (asynchronous or method.endswith('requestUserInput')) and not self._complete_questions(params.get('questions')):
+                continue
+            if side_scope:
+                if plan or asynchronous or (temporary and method.endswith('requestUserInput') and
+                                            any(q.get('multiSelect') for q in params['questions'])):
+                    continue
+                source = pending_by_id.get(str(rid)) or {}
+                params_raw = source.get('params') or {}
+                if (params_raw.get('turnId') != turn[0] or params_raw.get('threadId', session.id) != session.id or
+                        str(rid) in session.response_attempts):
+                    continue
+            if plan or asynchronous:
+                access = view['access']
+                if (not access.get('canSend') or session.runtime != 'desktop' or
+                        (session.state.get('threadRuntimeStatus') or {}).get('type') != view.get('status') or
+                        view.get('status') not in ('idle', 'active') or
+                        view.get('status') == 'active' and (not turn or not turn[0] or turn[1] != 'inProgress')):
+                    continue
+                if plan and (view.get('status') != 'idle' or not access.get('canUseModes') or
+                             not isinstance(params.get('planContent'), str) or not params['planContent'].strip() or
+                             not (session.state.get('latestModel') or
+                                  (session.state.get('latestCollaborationMode') or {}).get('settings', {}).get('model'))):
+                    continue
+            if asynchronous:
+                if str(rid) in pending_by_id:
+                    continue
+                pending, key = public, history_sync.digest(public)
+            else:
+                pending = pending_by_id.get(str(rid))
+                if not pending and plan and not side_scope:
+                    pending = self._live_plan_request(session)
+                    if pending and public != normalize_request(pending):
+                        continue
+                if not pending or pending.get('id') != rid or pending.get('method') != method:
+                    continue
+                # Projected plans have no upstream request epoch. Their identity
+                # follows the completed turn and text across ledger updates.
+                key = (history_sync.digest(pending) if plan and str(rid) not in pending_by_id
+                       else self._approval_key(session, pending))
+                if session.response_attempts.get(str(rid)) == key:
+                    continue
+            # Include the linked file diff / command shown to the user, and the
+            # precise target for responses that will start or steer a turn.
+            version = history_sync.digest([side_scope, key, public]) if side_scope else history_sync.digest([
+                                           session.control_scope, self.host, session.id, session.connection_epoch,
+                                           session.owner, session.runtime, view.get('provider'), view.get('cwd'),
+                                           view.get('status'), turn, key, public,
+                                           [view.get('model'), view.get('effort'), session.state.get('latestCollaborationMode')]
+                                           if plan else None])
+            row = {'id': str(rid), 'version': version}
+            if asynchronous:
+                row['scope'] = history_sync.digest([session.control_scope, session.connection_epoch, session.owner,
+                                                    session.runtime, view.get('provider'), view.get('cwd'), rid, turn])
+            if pending.get('params', {}).get('availableDecisions') is not None:
+                allowed = pending['params']['availableDecisions']
+                if not isinstance(allowed, list):
+                    continue
+                row['decisions'] = [d for d in ('accept', 'decline', 'cancel') if d in allowed]
+            versions.append(row)
+        return versions
+
+    def _side_owner(self, session, view, parent, temporary):
+        access = view.get('access') or {}
+        if (not self.local or not parent or parent == session.id or not view.get('connected') or
+                view.get('status') not in ('active', 'idle') or view.get('loadingHistory') or access.get('readOnly') or
+                not access.get('canSend') or not view.get('cwd') or not view.get('provider')):
+            return None
+        if temporary:
+            if not session.ready or session.closed or session.error or session.parent != parent:
+                return None
+            owner = 'temporary'
+        else:
+            link = session.attached_parent
+            if (not isinstance(link, dict) or link.get('id') != parent or link.get('host') != self.host or
+                    link.get('available') is not True or not session.connected or not session.owner or
+                    session.runtime not in ('desktop', 'cli') or session.connecting or session.activating or
+                    session.desktop_stream_error):
+                return None
+            owner = [session.owner, session.runtime, session.connection_epoch]
+        return owner
+
+    def _queue_grant(self, session, view, parent, temporary, owner):
+        return history_sync.digest(['side-queue', session.control_scope, self.host, parent, session.id,
+                                    temporary, owner, view['provider'], view['cwd']])
+
+    def side_controls(self, session, view, parent, temporary=False):
+        """Only a live child and its current turn can issue these controls."""
+        access = view.get('access') or {}
+        owner = self._side_owner(session, view, parent, temporary)
+        if not owner:
+            return {}
+        turns = ordered_turns(session.state or {})
+        # The queue survives a turn boundary. Bind its access to the live
+        # child, independently of the exact ledger version checked on edit.
+        base = dict(parentId=parent, temporary=temporary,
+                    queueVersion=self._queue_grant(session, view, parent, temporary, owner))
+        last = turns[-1] if turns else {}
+        if (not view.get('requests') and (session.state.get('threadRuntimeStatus') or {}).get('type') == view['status']
+                and (view['status'] == 'active') == (last.get('status') == 'inProgress')
+                and (view['status'] == 'idle' or last.get('turnId'))):
+            base['uploadVersion'] = history_sync.digest(['side-upload', session.control_scope, self.host, parent,
+                session.id, temporary, owner, view['provider'], view['cwd'], view['status'], last.get('turnId')])
+        if view['status'] == 'idle':
+            if (not access.get('canChangeModel') or view.get('requests') or
+                    (session.state.get('threadRuntimeStatus') or {}).get('type') != 'idle' or
+                    not temporary and session.runtime != 'desktop' or
+                    turns and turns[-1].get('status') == 'inProgress' or
+                    temporary and any(r.get('status') in ('queued', 'unknown') for r in session.submissions.values())):
+                return base
+            version = history_sync.digest(['side-model', session.control_scope, self.host, parent, session.id,
+                                           temporary, owner, view['provider'], view['cwd'], view.get('model'),
+                                           view.get('effort'), view.get('serviceTier'),
+                                           turns[-1].get('turnId') if turns else None])
+            if version != session.model_attempt:
+                base['modelVersion'] = version
+            return base
+        if (not turns or turns[-1].get('status') != 'inProgress' or not turns[-1].get('turnId') or
+                (session.state.get('threadRuntimeStatus') or {}).get('type') != 'active'):
+            return {}
+        turn = turns[-1]['turnId']
+        scope = [session.control_scope, self.host, parent, session.id, temporary, owner,
+                 view['provider'], view['cwd'], turn]
+        result = dict(base, turnId=turn)
+        if access.get('canInterrupt') and session.stop_attempt != turn:
+            result['stopVersion'] = history_sync.digest(scope)
+        if access.get('canApprove') and view.get('requests'):
+            result['approvalVersions'] = self._request_versions(session, view, scope, temporary)
+        return result
+
+    def _side_parent(self, parent, child, expected_account):
+        if not self.local or child == parent:
+            raise ValueError('侧聊来源已变化')
+        with self.lock:
+            root = self.live.get(parent)
+        if not root:
+            raise ValueError('请先核对主聊')
+
+        row = self.store.get(parent)
+        if row.get('id') != parent or row.get('archived') or row.get('attached_thread_parent_id'):
+            raise ValueError('主聊已变化')
+        with root.condition:
+            if (root.attached_parent or not root.connected or root.activating or root.connecting or
+                    not root.owner or not self._access(root.origin, root).get('canUseSideChat')):
+                raise ValueError('主聊连接已变化')
+            state = root.state or {}
+            view = dict(provider=state.get('modelProvider'), cwd=state.get('cwd'))
+            identity = (root.owner, root.runtime, root.connection_epoch, view['provider'], view['cwd'], root.control_scope)
+        account = self._draft_account_identity(view)
+        if not account or expected_account is not None and account != expected_account:
+            raise ValueError('主聊账号已变化')
+        with self.lock:
+            if self.live.get(parent) is not root:
+                raise ValueError('主聊连接已变化')
+        with root.condition:
+            state = root.state or {}
+            if (identity != (root.owner, root.runtime, root.connection_epoch, state.get('modelProvider'),
+                             state.get('cwd'), root.control_scope) or not root.connected or
+                    root.attached_parent or root.activating or root.connecting or root.desktop_stream_error):
+                raise ValueError('主聊连接已变化')
+        return identity, account
+
+    def _side_target(self, parent, child, temporary):
+        source = None
+        if temporary:
+            from bridge.features.sessions.temporary_session import TemporarySession
+            session = self.side_chats.find(child)
+            if not session or session.parent != parent:
+                raise ValueError('临时侧聊已失效')
+            source = TemporarySession(self, session)
+        else:
+            with self.lock:
+                session = self.live.get(child)
+            if not session or self.side_chats.find(child):
+                raise ValueError('侧聊连接已变化')
+
+        def check_link():
+            if temporary:
+                if self.side_chats.find(child) is not session:
+                    raise ValueError('临时侧聊已变化')
+            else:
+                with self.lock:
+                    if self.live.get(child) is not session:
+                        raise ValueError('侧聊连接已变化')
+                row = self.store.get(child)
+                if row.get('id') != child or row.get('archived') or row.get('attached_thread_parent_id') != parent:
+                    raise ValueError('侧聊归属已变化')
+
+        check_link()
+        return session, source, check_link
+
+    @operation
+    def side_draft_upload(self, parent, child, temporary, version, identifier, name=None, data=None):
+        root = self._side_parent(parent, child, None)
+        session, source, check_link = self._side_target(parent, child, temporary)
+        with session.actions if temporary else session.action_lock:
+            if not temporary:
+                check_link()
+            if self._side_parent(parent, child, root[1]) != root:
+                raise ValueError('主聊连接已变化')
+
+            def inspect():
+                with session.condition:
+                    if temporary:
+                        view = source.view(child)
+                    else:
+                        view = session.view(item_limit=1, process_bodies=False)
+                        view['access'] = self._access(session.origin, session)
+                    grant = self.side_controls(session, view, parent, temporary).get('uploadVersion')
+                    if not grant:
+                        raise ValueError('侧聊任务已变化')
+                    return view, grant
+
+            view, grant = inspect()
+            account = 'temporary:' + child if temporary else self._draft_account_identity(view)
+            # Bind both accounts without placing either fingerprint in the URL.
+            expected = hashlib.sha256(f'{grant}:{root[1]}:{account}'.encode()).hexdigest()[:24]
+            if not account or expected != version or not temporary and inspect()[1] != grant:
+                raise ValueError('侧聊附件目标已变化')
+            uploads = session.uploads if temporary else self.uploads
+            if data is not None:
+                uploads.put(child, identifier, name, data)
+            row = uploads.get(child, identifier)
+            return {**uploads.public(row), 'sha256': row['sha256'], 'id': identifier, 'child': child,
+                    'parentId': parent, 'temporary': temporary, 'host': self.host, 'version': version}
+
+    def _side_queue(self, parent, body, *, write):
+        child, temporary, grant = body['id'], body['temporary'], body['version']
+        root = self._side_parent(parent, child, body.get('parentAccount'))
+        session, source, check_link = self._side_target(parent, child, temporary)
+        ledger = source if temporary else self
+
+        def verify(current):
+            # Closing a temporary chat takes the directory lock before actions.
+            # Never look it up again inside the non-reentrant action lock.
+            if not temporary:
+                check_link()
+            if current is not session or self._side_parent(parent, child, root[1]) != root:
+                raise ValueError('主聊或侧聊连接已变化')
+            with session.condition:
+                state = session.state or {}
+                if temporary:
+                    connected = session.ready and not session.closed and not session.error
+                    access = dict(canSend=connected, readOnly=not connected)
+                else:
+                    connected = session.connected
+                    access = self._access(session.origin, session)
+                view = dict(connected=connected, access=access, provider=state.get('modelProvider'), cwd=state.get('cwd'),
+                            status=(state.get('threadRuntimeStatus') or {}).get('type'))
+                owner = self._side_owner(session, view, parent, temporary)
+                if not owner or self._queue_grant(session, view, parent, temporary, owner) != grant:
+                    raise ValueError('侧聊消息管理已失效')
+
+        if write:
+            change = body['change']
+            if not body.get('parentAccount') or change.get('expectedAccount') != body.get('account'):
+                raise ValueError('侧聊账号已变化')
+            page = ledger.manage_messages(child, change, verify=verify)
+        else:
+            verify(session)
+            page = ledger.message_management(child, body.get('receipts', []))
+            if temporary:
+                check_link()
+            verify(session)
+        if not page.get('draftAccountIdentity'):
+            raise ValueError('暂时无法核对侧聊账号')
+        return dict(host=self.host, parentId=parent, id=child, temporary=temporary,
+                    parentAccount=root[1], version=grant, page=page)
+
+    def _side_model_choice(self, parent, body, *, write):
+        child, temporary, version = body['id'], body['temporary'], body['version']
+        if not version or write and not body.get('parentAccount'):
+            raise ValueError('请先核对侧聊与主聊')
+        root = self._side_parent(parent, child, body.get('parentAccount'))
+        session, source, check_link = self._side_target(parent, child, temporary)
+
+        def verified():
+            with session.condition:
+                if temporary:
+                    view = source.view(child)
+                else:
+                    view = session.view(item_limit=1, process_bodies=False)
+                    view['access'] = self._access(session.origin, session)
+                if self.side_controls(session, view, parent, temporary).get('modelVersion') != version:
+                    raise ValueError('侧聊模型或任务已变化')
+                return view
+
+        def account_for(view):
+            return 'temporary:' + child if temporary else self._draft_account_identity(view)
+
+        before = verified()
+        account = account_for(before)
+        if not account or write and body.get('account') != account:
+            raise ValueError('侧聊账号已变化')
+        catalog, identity = self._checked_models(before, account, version, body if write else None,
+                                                 not write and body.get('refresh') is True, account_for)
+        check_link()
+        scope = dict(id=child, parentId=parent, temporary=temporary, host=self.host, version=version)
+        if not write:
+            if self._side_parent(parent, child, body.get('parentAccount')) != root:
+                raise ValueError('主聊连接已变化')
+            verified()
+            return {**scope, **catalog, 'parentAccount': root[1]}
+        model, effort = body['model'], body['effort']
+
+        def recheck():
+            # close() holds the directory lock before entering actions. Once
+            # inside actions the existing object cannot be removed until it
+            # has been marked closed. Never take the directory lock here.
+            if not temporary:
+                check_link()
+            if (self.catalog_reader.model_identity(before['cwd'], before['provider']) != identity or
+                    account_for(before) != account or self._side_parent(parent, child, body['parentAccount']) != root):
+                raise ValueError('侧聊身份已变化')
+
+        def claim():
+            latest = verified()
+            if latest.get('model') == model and (not effort or latest.get('effort') == effort):
+                raise ValueError('模型设置没有变化')
+            session.model_attempt = version
+
+        if temporary:
+            # The runtime owns the next-turn settings. Do not call the parent.
+            session.settings(model, effort, catalog, recheck=recheck, verify=claim)
+        else:
+            with session.action_lock:
+                recheck()
+                with session.condition:
+                    claim()
+                    owner = (session.owner, session.runtime, session.connection_epoch)
+                settings = {'model': model, **({'effort': effort} if effort else {})}
+                result = self._call(session, 'thread-follower-update-thread-settings',
+                                    {'threadSettings': settings}, expected_owner=owner)
+                if not result.get('applied'):
+                    raise IPCError('未确认侧聊模型设置，请在原会话核对')
+        return {**scope, 'status': 'applied'}
+
+    def _control_side_chat(self, parent, action, body):
+        child, temporary = body['id'], body['temporary']
+
+        def check_parent():
+            return self._side_parent(parent, child, body['parentAccount'])
+
+        root_owner = check_parent()
+        with self.lock:
+            session = None if temporary else self.live.get(child)
+        version = body['version']
+        stop = action == 'interrupt-turn'
+
+        def verify(view):
+            controls = self.side_controls(session, view, parent, temporary)
+            if controls.get('turnId') != body['turnId']:
+                raise ValueError('侧聊任务已变化')
+            if stop:
+                if controls.get('stopVersion') != version:
+                    raise ValueError('侧聊任务已处理或连接已变化')
+                return 'thread-follower-interrupt-turn', {'mode': 'user-stop', 'expectedTurnId': body['turnId']}
+            rid, response = body['requestId'], body['response']
+            grant = next((r for r in controls.get('approvalVersions', [])
+                          if r['id'] == rid and r['version'] == version), None)
+            if not grant:
+                raise ValueError('侧聊审批已处理或内容已变化')
+            pending = next(r for r in session.state['requests'] if str(r['id']) == rid)
+            if pending['method'].endswith('requestUserInput'):
+                if set(response) != {'answers'}:
+                    raise ValueError('答案格式不正确')
+            elif set(response) != {'decision'} or 'decisions' in grant and response['decision'] not in grant['decisions']:
+                raise ValueError('该审批不支持所选操作')
+            payload = self._response_payload(pending, response)
+            self._check_native_answers(pending, response)
+            return payload
+
+        if temporary:
+            from bridge.features.sessions.temporary_session import TemporarySession
+            with self.side_chats.lock:
+                session = self.side_chats.chats.get(parent)
+                if (not session or session.id != child or session.parent != parent or
+                        body['account'] != 'temporary:' + child):
+                    raise ValueError('原临时侧聊已失效')
+            # close() takes the same child action lock and marks it closed
+            # before removing it. Never hold the directory lock across IPC.
+            source = TemporarySession(self, session)
+
+            def current():
+                if check_parent() != root_owner:
+                    raise ValueError('主聊已变化')
+                verify(source.view(child))
+
+            try:
+                if stop:
+                    session.stop(verify=current)
+                else:
+                    session.respond(body['requestId'], body['response'], verify=current)
+            finally:
+                session.changed()
+        else:
+            if not session or self.side_chats.find(child):
+                raise ValueError('侧聊连接已变化')
+            with session.action_lock:
+                with session.condition:
+                    view = session.view()
+                    view['access'] = self._access(session.origin, session)
+                    verify(view)
+                if self._draft_account_identity(view) != body['account'] or check_parent() != root_owner:
+                    raise ValueError('侧聊账号或主聊已变化')
+                row = self.store.get(child)
+                if row.get('id') != child or row.get('archived') or row.get('attached_thread_parent_id') != parent:
+                    raise ValueError('侧聊归属已变化')
+                with session.condition:
+                    latest = session.view()
+                    latest['access'] = self._access(session.origin, session)
+                    rpc, payload = verify(latest)
+                    owner = (session.owner, session.runtime, session.connection_epoch)
+                    if stop:
+                        session.stop_attempt = body['turnId']
+                    else:
+                        rid = body['requestId']
+                        request = next(r for r in session.state['requests'] if str(r['id']) == rid)
+                        session.response_attempts[rid] = self._approval_key(session, request)
+                if stop and self.accounts is not None:
+                    self.accounts.monitor.continuation.note_manual_stop(child, body['turnId'])
+                self._call(session, rpc, payload, expected_owner=owner)
+        return {'status': 'requested' if stop else 'submitted', 'id': child, 'turnId': body['turnId'], 'version': version}
+
+    @operation
+    def reply_request(self, thread_id, request_id, version, account, response):
+        with self.lock:
+            session = self.live.get(thread_id)
+        if not session or not self.local:
+            raise ValueError('审批已变化，请重新核对')
+
+        def check():
+            view = session.view()
+            view['access'] = self._access(session.origin, session)
+            view = self._with_live_plan(session, view)
+            row = next((row for row in self._approval_versions(session, view)
+                        if row['id'] == request_id and row['version'] == version), None)
+            if not row:
+                raise ValueError('审批已处理或内容已变化')
+            public = next(item for item in view['requests'] if str(item['id']) == request_id)
+            if public['method'] in ('bridge/requestUserInputAsync', 'item/plan/requestImplementation'):
+                return view, public
+            pending = next(item for item in session.state['requests'] if str(item['id']) == request_id)
+            if pending['method'].endswith('requestUserInput'):
+                if set(response) != {'answers'}:
+                    raise ValueError('答案格式不正确')
+            elif (set(response) != {'decision'} or 'decisions' in row and
+                  response['decision'] not in row['decisions']):
+                raise ValueError('该审批不支持所选操作')
+            return view, pending
+
+        with session.condition:
+            view, pending = check()
+            pending = copy.deepcopy(pending)
+        if not account or self._draft_account_identity(view) != account:
+            raise ValueError('账号已变化')
+        if pending['method'] in ('item/plan/requestImplementation', 'bridge/requestUserInputAsync'):
+            # Enter send through its ordinary host gate, before any action lock.
+            # Reuse the existing ledger but never activate or retarget an owner.
+            if pending['method'] == 'item/plan/requestImplementation':
+                result = self._submit_plan(thread_id, pending, response, verified=(session, check))
+            elif response.get('action') == 'skip':
+                with session.action_lock, session.condition:
+                    check()
+                    result = self._skip_question(thread_id, request_id, response, existing=session)
+            else:
+                text = self._async_reply_text(pending, response)
+                submission = str(uuid.uuid5(uuid.UUID(thread_id), request_id + text))
+                result = self.send(thread_id, text, submission, 'steer' if view['status'] == 'active' else 'send',
+                                   _async_response=(request_id, response), _verified_reply=(session, check))
+            return {'status': 'submitted' if result['status'] in ('accepted', 'skipped') else 'unknown',
+                    'version': version}
+        with session.action_lock:
+            with session.condition:
+                _, pending = check()
+                rpc, payload = self._response_payload(pending, response)
+                self._check_native_answers(pending, response)
+                owner = (session.owner, session.runtime, session.connection_epoch)
+                session.response_attempts[request_id] = self._approval_key(session, pending)
+            self._call(session, rpc, payload, expected_owner=owner)
+            return {'status': 'submitted', 'version': version}
+
+    @staticmethod
+    def _check_native_answers(pending, response):
+        if pending['method'].endswith('requestUserInput'):
+            questions = pending['params']['questions']
+            for question in questions:
+                answers = response['answers'][question['id']]
+                labels = {option['label'] for option in question.get('options') or []}
+                if (len(answers) != len(set(answers)) or any(not answer.strip() for answer in answers)
+                        or len(answers) > 1 and question.get('multiSelect') is not True
+                        or question.get('allowCustom') is False and not set(answers) <= labels):
+                    raise ValueError('请核对所选答案')
+
+    def _stop_version(self, session, view):
+        # Only a current, connected root can issue a turn-bound stop. Keep the
+        # owner and connection generation private and never use saved history.
+        access = view.get('access') or {}
+        if (not self.local or not session.connected or not session.owner or
+                session.runtime not in ('desktop', 'cli') or session.attached_parent or
+                session.connecting or session.activating or session.desktop_stream_error or
+                view.get('status') != 'active' or not access.get('canInterrupt') or access.get('readOnly')):
+            return None
+        turns = ordered_turns(session.state or {})
+        if not turns or turns[-1].get('status') != 'inProgress' or not turns[-1].get('turnId'):
+            return None
+        turn = turns[-1]['turnId']
+        if session.stop_attempt == turn:
+            return None
+        return history_sync.digest([session.control_scope, self.host, session.id, session.connection_epoch,
+                                    session.owner, session.runtime, view.get('provider'), view.get('cwd'), turn])
+
+    @operation
+    def interrupt_turn(self, thread_id, turn_id, version, account):
+        # An old target must not cause _target() to reconnect a different owner.
+        with self.lock:
+            session = self.live.get(thread_id)
+        if not session or not self.local:
+            raise ValueError('请先核对当前任务')
+        with session.action_lock:
+            with session.condition:
+                view = session.view()
+                view['access'] = self._access(session.origin, session)
+                if not version or self._stop_version(session, view) != version:
+                    raise ValueError('任务或连接已变化')
+            if not account or self._draft_account_identity(view) != account:
+                raise ValueError('账号已变化')
+            with session.condition:
+                latest = session.view()
+                latest['access'] = self._access(session.origin, session)
+                if (self._stop_version(session, latest) != version or
+                        ordered_turns(session.state)[-1]['turnId'] != turn_id):
+                    raise ValueError('任务或连接已变化')
+                owner = (session.owner, session.runtime, session.connection_epoch)
+                session.stop_attempt = turn_id
+            if self.accounts is not None:
+                self.accounts.monitor.continuation.note_manual_stop(thread_id, turn_id)
+            self._call(session, 'thread-follower-interrupt-turn',
+                       {'mode': 'user-stop', 'expectedTurnId': turn_id}, expected_owner=owner)
+            return {'status': 'requested', 'turnId': turn_id}
 
     def interrupt(self, thread_id):
         session = self._target(thread_id)
@@ -6334,6 +7491,10 @@ class Bridge:
             turns = ordered_turns(session.state)
             active = next((t for t in reversed(turns) if t.get("status") == "inProgress"), None)
             turn_id = (active or (turns[-1] if turns else {})).get('turnId')
+            if active and turn_id and session.attached_parent:
+                if session.stop_attempt == turn_id:
+                    raise ValueError('停止结果待确认，请查看原会话')
+                session.stop_attempt = turn_id
         # Record intent before the RPC: a stale failure snapshot cannot revive a
         # manually stopped task, even when its native stop result is delayed.
         if self.accounts is not None:
@@ -6358,13 +7519,13 @@ class Bridge:
             return {"loaded": True}
         return self._call(session, "thread-follower-load-complete-history", {}, timeout=180)
 
-    def _skip_question(self, thread_id, request_id, response):
+    def _skip_question(self, thread_id, request_id, response, *, existing=None):
         if (set(response) != {'action', 'questionId'} or not isinstance(request_id, str)
                 or not isinstance(response.get('questionId'), str)):
             raise ValueError('跳过问题的请求无效')
         question_id = response['questionId']
         # This only changes gateway presentation; it never activates a native owner.
-        session = self.session(thread_id, attach=False)
+        session = existing or self.session(thread_id, attach=False)
         with session.action_lock, session.condition:
             if not self.question_skips.contains(thread_id, request_id, question_id):
                 if not session.connected:
@@ -6419,20 +7580,54 @@ class Bridge:
         if not normalize_request(pending)["supported"]:
             raise ValueError("此类请求请在桌面 App 中处理")
         method = pending.get("method", "")
-        params = pending.get("params", {})
         if method == "item/plan/requestImplementation":
-            action = response.get("action")
-            if action == "implement" and set(response) == {"action"}:
-                plan = params.get("planContent")
-                if not isinstance(plan, str) or not plan.strip():
-                    raise ValueError("计划内容尚未加载，请刷新后重试")
-                text, work_mode = "Implement the following plan:\n\n" + plan, "default"
-            elif action == "revise" and set(response) == {"action", "text"} and isinstance(response.get("text"), str) and response["text"].strip():
-                text, work_mode = response["text"], "plan"
-            else:
-                raise ValueError("请选择执行计划或填写修改意见")
-            return self.send(thread_id, text, plan_id, work_mode=work_mode,
-                             plan_response={"requestId": request_id, **response})
+            return self._submit_plan(thread_id, pending, response)
+        rpc, payload = self._response_payload(pending, response)
+        with session.condition:
+            # Use the same claim for both interfaces. A network timeout
+            # cannot grant another submission through the other interface.
+            if method != 'mcpServer/elicitation/request':
+                key = self._approval_key(session, pending)
+                if session.response_attempts.get(str(request_id)) == key:
+                    raise ValueError('回应结果待确认，请查看原会话')
+                if pending not in (session.state or {}).get('requests', []):
+                    raise ValueError('此请求已处理或已过期')
+                session.response_attempts[str(request_id)] = key
+        return self._call(session, rpc, payload)
+
+    def _submit_plan(self, thread_id, pending, response, *, verified=None):
+        request_id, params = pending['id'], pending['params']
+        plan_id = str(uuid.uuid5(uuid.UUID(thread_id), "plan:" + str(request_id)))
+        action = response.get("action")
+        original = params.get("planContent")
+        if not isinstance(original, str) or not original.strip():
+            raise ValueError("计划内容尚未加载，请刷新后重试")
+        if action == "implement" and set(response) <= {"action", "planContent"}:
+            plan = response.get("planContent", original)
+            if not isinstance(plan, str) or not plan.strip() or len(plan) > 99000:
+                raise ValueError("请核对修改后的计划内容")
+            text = "Please implement the plan." if plan == original else "PLEASE IMPLEMENT THIS PLAN:\n" + plan
+            work_mode = "default"
+        elif (action == "revise" and set(response) == {"action", "text"} and
+              isinstance(response.get("text"), str) and response["text"].strip() and
+              (not verified or len(response["text"]) <= 20000)):
+            text, work_mode = response["text"].strip(), "plan"
+        else:
+            raise ValueError("请选择执行计划或填写修改意见")
+        intent = {"requestId": request_id, **response}
+        # Receipts from an older gateway used a different prompt. An exact
+        # matching intent still owns this ID, including unknown deliveries.
+        with self.submit_lock:
+            prior = self.submissions.get(thread_id + ":" + plan_id)
+            if prior and prior.get("planResponse") == intent:
+                return {"status": prior["status"], "duplicate": True, "id": plan_id}
+        return self.send(thread_id, text, plan_id, work_mode=work_mode,
+                         plan_response=intent, _expected_plan=original,
+                         _verified_reply=verified)
+
+    @staticmethod
+    def _response_payload(pending, response):
+        method, params = pending['method'], pending.get('params', {})
         mapping = {
             "item/commandExecution/requestApproval": "thread-follower-command-approval-decision",
             "item/fileChange/requestApproval": "thread-follower-file-approval-decision",
@@ -6483,7 +7678,7 @@ class Bridge:
                 if action == "accept":
                     validate_form(content, params.get("requestedSchema", {}))
                 payload["response"] = {"action": action, "content": content if action == "accept" else None}
-        return self._call(session, mapping[method], payload)
+        return mapping[method], payload
 
     def assert_detachable(self):
         """Check gateway-owned work before removing an already disabled entry."""

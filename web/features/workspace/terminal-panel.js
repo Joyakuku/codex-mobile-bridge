@@ -13,6 +13,14 @@ class TerminalPanel {
   }
   save(){try{sessionStorage.setItem(this.key,this.id);sessionStorage.setItem(this.key+':directory',this.directory||'project');}catch{}}
   url(extra=''){return this.workbench.endpoint(this.session,'terminal')+'&mode=pty'+extra;}
+  lostSession(){
+    this.running=false;this.missing=true;
+    this.readController?.abort();this.watchOutput();
+    this.send.disabled=true;this.term.options.disableStdin=true;
+    this.reopen.hidden=false;this.reopen.textContent=BridgeI18n.t('新建终端');
+    this.status.textContent=BridgeI18n.t('原终端已失效，未重新启动。');
+    this.tab.name=BridgeI18n.t('终端 · 未连接');this.workbench.paint();
+  }
   async load(){
     try{
       if(this.hadId){
@@ -22,7 +30,10 @@ class TerminalPanel {
           this.render(result);this.apply(result);this.startDuplex();this.watchOutput();this.focusOnSelect();return;
         }catch(e){
           if(this.disposed)return;
-          if(e.status===404&&e.code==='terminal_missing'){this.hadId=false;this.id=uuid();this.save();}
+          if(e.status===404&&e.code==='terminal_missing'){
+            if(window.AssistantSurface?.enabled){this.render({});this.lostSession();return;}
+            this.hadId=false;this.id=uuid();this.save();
+          }
           else if(![401,403,404].includes(e.status)){this.render({});this.running=true;this.status.textContent=BridgeI18n.t(e.message);this.watchOutput();return;}
           else throw e;
         }
@@ -225,6 +236,7 @@ class TerminalPanel {
     finally{if(this.completing===pending)this.completing=null;}
   }
   async submit(){
+    if(globalThis.window?.CodeAssistantNative?.canWrite?.()===false){this.status.textContent=BridgeI18n.t('连接已中断，请重新连接');return;}
     if(!this.running||this.send.disabled||this.composing||this.inputMode!=='draft')return;
     const text=this.input.value;
     // xterm may wrap bracketed paste in two six-byte markers before onData.
@@ -236,7 +248,8 @@ class TerminalPanel {
     this.enqueue('\r');this.input.value='';this.clearCompletion();this.input.focus();
   }
   enqueue(data){
-    if(!this.running||this.disposed)return;
+    if(globalThis.window?.CodeAssistantNative?.canWrite?.()===false){this.status.textContent=BridgeI18n.t('连接已中断，请重新连接');return;}
+    if(!this.running||this.disposed||this.missing||this.inputError)return;
     if(this.inputBytes(data)+this.operations.reduce((size,entry)=>size+this.inputBytes(entry.data),0)>262144){
       this.queueFull=true;this.status.textContent=BridgeI18n.t('终端输入队列已满；这部分输入未发送');return;
     }
@@ -269,6 +282,7 @@ class TerminalPanel {
     }
   }
   async flush(){
+    if(globalThis.window?.CodeAssistantNative?.canWrite?.()===false){this.status.textContent=BridgeI18n.t('连接已中断，请重新连接');return;}
     if(this.flushing||this.inputError||this.disposed||this.restarting)return;
     clearTimeout(this.flushTimer);this.flushTimer=null;
     if(this.duplexReady){this.layout();this.flushDuplex();return;}
@@ -348,6 +362,7 @@ class TerminalPanel {
     socket.onerror=()=>{};
   }
   flushDuplex(){
+    if(globalThis.window?.CodeAssistantNative?.canWrite?.()===false){this.status.textContent=BridgeI18n.t('连接已中断，请重新连接');return;}
     const socket=this.duplex;
     if(!this.duplexReady||!socket||this.disposed||this.restarting||this.inputError||this.flushing)return;
     const fail=()=>{try{socket.close();}catch{}socket.onclose?.();};
@@ -399,11 +414,26 @@ class TerminalPanel {
     if(this.disposed||document.hidden||this.readController||!this.running||this.restarting||this.duplexReady||this.duplexConnecting)return;
     const id=this.id,controller=this.readController=new AbortController();
     try{const result=await this.workbench.request(this.url('&id='+this.id+'&after='+this.cursor),undefined,controller.signal);if(!this.disposed&&!controller.signal.aborted&&this.id===id){this.apply(result);if(this.running&&!this.duplex&&!this.duplexUnsupported)this.startDuplex();}}
-    catch(e){if(!this.disposed&&!controller.signal.aborted&&this.id===id){this.status.textContent=BridgeI18n.t(e.message);if([401,403,404].includes(e.status)){this.running=false;this.send.disabled=true;this.reopen.hidden=false;}else return false;}}
+    catch(e){if(!this.disposed&&!controller.signal.aborted&&this.id===id){this.status.textContent=BridgeI18n.t(e.message);if(e.status===404&&e.code==='terminal_missing'&&window.AssistantSurface?.enabled){this.lostSession();return;}
+      if([401,403,404].includes(e.status)){this.running=false;this.send.disabled=true;this.reopen.hidden=false;}else return false;}}
     finally{this.readController=null;this.watchOutput();}
   }
   async restart(){
-    if(this.restarting)return;this.restarting=true;clearTimeout(this.reconnectTimer);this.reconnectTimer=null;this.duplex?.close();this.duplex=null;this.duplexReady=false;this.duplexConnecting=false;this.duplexUnsupported=false;this.duplexReconnects=0;this.readController?.abort();clearTimeout(this.resizeTimer);this.pendingResize=null;
+    if(this.restarting||this.disposed||window.CodeAssistantNative?.canWrite?.()===false)return;
+    if(this.missing){
+      // A new shell requires a new user action. Never move buffered input
+      // from the missing process into the replacement shell.
+      this.restarting=true;this.reopen.disabled=true;
+      try{
+        const text=this.input.value;
+        this.missing=false;this.hadId=false;this.operations=[];this.inputError=false;
+        this.pendingResize=null;this.clearCompletion();this.cursor=0;this.id=uuid();this.save();
+        await this.load();
+        if(!this.disposed&&this.input)this.input.value=text;
+      }finally{this.restarting=false;if(this.reopen)this.reopen.disabled=false;this.watchOutput();}
+      return;
+    }
+    this.restarting=true;clearTimeout(this.reconnectTimer);this.reconnectTimer=null;this.duplex?.close();this.duplex=null;this.duplexReady=false;this.duplexConnecting=false;this.duplexUnsupported=false;this.duplexReconnects=0;this.readController?.abort();clearTimeout(this.resizeTimer);this.pendingResize=null;
     try{
       // Close the previous id even after a lost open response; never orphan a shell.
       try{await this.workbench.request(this.url(),{action:'close',id:this.id});}catch(e){if(e.status!==404)throw e;}
@@ -414,7 +444,7 @@ class TerminalPanel {
   }
   dispose(){
     this.disposed=true;clearTimeout(this.reconnectTimer);this.duplex?.close();TerminalFont.unregister(this);document.removeEventListener('visibilitychange',this.visibility);this.readController?.abort();clearTimeout(this.flushTimer);clearTimeout(this.resizeTimer);this.pendingResize=null;this.watchOutput();this.observer?.disconnect();this.term?.dispose();this.fallback?.dispose();
-    if(!this.fallback)this.workbench.request(this.url(),{action:'close',id:this.id}).catch(()=>{});
-    try{sessionStorage.removeItem(this.key);sessionStorage.removeItem(this.key+':directory');}catch{}
+    if(!this.fallback&&!this.missing)this.workbench.request(this.url(),{action:'close',id:this.id}).catch(()=>{});
+    try{sessionStorage.removeItem(this.key);sessionStorage.removeItem(this.key+':directory');sessionStorage.removeItem(this.key+':binding');}catch{}
   }
 }

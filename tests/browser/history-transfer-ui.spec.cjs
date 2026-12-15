@@ -1,5 +1,7 @@
 'use strict';
 const {test, expect} = require('@playwright/test');
+// The isolated loopback Serve fixture creates a fresh self-signed certificate.
+test.use({ignoreHTTPSErrors:true});
 const {spawn} = require('node:child_process');
 const {createInterface} = require('node:readline');
 const path = require('node:path');
@@ -70,8 +72,6 @@ test('phone selection retains choices through a space warning and resumes verifi
         ]}});
     });
     await page.goto(origin);
-    await page.locator('#username').fill('fixture'); await page.locator('#password').fill('session-transfer-test-only');
-    await page.locator('#login-button').click();
     await expect(page.locator('#app')).toBeVisible();
     await page.locator('#sidebar [data-open-appearance]').click();
     for(const id of ['cli-connections-button','history-transfer-open','transfer-usage','open-message-management']){
@@ -233,7 +233,7 @@ for(const savedPreview of [false,true,'migrating'])test('versioned Android nativ
     },{once:true});`});
   await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
   await page.goto(origin);
-  await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');await page.locator('#login-button').click();
+  await expect(page.locator('#app')).toBeVisible();
   let release;const ready=new Promise(resolve=>{release=resolve;});
   if(savedPreview)await page.route('**/sync?*',async route=>{if(new URL(route.request().url()).searchParams.get('mode')==='recent')await ready;await route.continue();});
   await page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'}).click();
@@ -311,7 +311,7 @@ for(const blocked of ['read','write'])test('browser shows fresh chat while persi
   const origin=await new Promise((resolve,reject)=>{lines.once('line',resolve);server.once('error',reject);server.once('exit',code=>reject(Error('fixture exited '+code)));});
   await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
   await page.goto(origin);
-  await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');await page.locator('#login-button').click();
+  await expect(page.locator('#app')).toBeVisible();
   await expect(page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'})).toBeVisible();
   await page.evaluate(blocked=>{
    if(window.CodexBridgeNativeOffline)throw Error('This regression requires a plain browser');

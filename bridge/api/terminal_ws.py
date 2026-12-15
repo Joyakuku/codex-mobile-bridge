@@ -24,17 +24,22 @@ def serve(handler, bridge, thread, owner, identifier, after, csrf, enabled):
         return
     try:
         upgrade(handler, accept, 'terminal.v1')
-    except Exception:
+        handler.close_connection = True
+        handler.server.release_request_slot()
+        _stream(handler, bridge, thread, owner, identifier, after, csrf, enabled)
+    finally:
         handler.server.terminal_sockets.release()
-        raise
-    handler.close_connection = True
+
+
+def _stream(handler, bridge, thread, owner, identifier, after, csrf, enabled):
     stopped = threading.Event()
     send_lock = threading.Lock()
     rendered = threading.Event()
     pending = collections.deque()
     pending_lock = threading.Lock()
     sequence = [0]
-    handler.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    if handler.connection.family in (socket.AF_INET, socket.AF_INET6):
+        handler.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     handler.connection.settimeout(20)
 
     def emit(opcode, payload):
@@ -139,4 +144,3 @@ def serve(handler, bridge, thread, owner, identifier, after, csrf, enabled):
         try: handler.connection.shutdown(socket.SHUT_RDWR)
         except OSError: pass
         worker.join(timeout=2)
-        handler.server.terminal_sockets.release()

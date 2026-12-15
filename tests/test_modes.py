@@ -701,12 +701,13 @@ class ModeTests(unittest.TestCase):
         request['params']['_meta'] = {'openai/userVerification': True}
         self.assertFalse(normalize_request(request)['supported'])
 
-    def test_plan_implementation_uses_content_and_default_mode_once(self):
+    def test_plan_implementation_uses_desktop_prompt_and_default_mode_once(self):
         request = self.plan()
         result = self.bridge.respond(THREAD, request['id'], {'action': 'implement'})
         self.assertEqual(result['status'], 'accepted')
         payload = self.calls()[0]['params']['turnStart']['request']
-        self.assertTrue(payload['input'][0]['text'].endswith(request['params']['planContent']))
+        self.assertEqual(payload['input'][0]['text'], 'Please implement the plan.')
+        self.assertEqual(payload['turnTrigger'], 'plan_implementation')
         self.assertEqual(payload['collaborationMode']['mode'], 'default')
         self.live(requests=[])
         self.assertTrue(self.bridge.respond(THREAD, request['id'], {'action': 'implement'})['duplicate'])
@@ -718,9 +719,10 @@ class ModeTests(unittest.TestCase):
         request = self.plan()
         with self.assertRaises(ValueError):
             self.bridge.respond(THREAD, request['id'], {'action': 'revise', 'text': ' '})
-        self.bridge.respond(THREAD, request['id'], {'action': 'revise', 'text': 'Make it shorter'})
+        self.bridge.respond(THREAD, request['id'], {'action': 'revise', 'text': '  Make it shorter\n'})
         payload = self.calls()[0]['params']['turnStart']['request']
         self.assertEqual(payload['input'][0]['text'], 'Make it shorter')
+        self.assertEqual(payload['turnTrigger'], 'plan_feedback')
         self.assertEqual(payload['collaborationMode']['mode'], 'plan')
 
     def test_stale_plan_cannot_start_a_turn(self):

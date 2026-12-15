@@ -420,7 +420,7 @@ class UploadHttpTests(unittest.TestCase):
     login = support.HttpTests.login
 
     def raw(self, headers):
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+        conn = self.private_connection(3)
         self.addCleanup(conn.close)
         conn.request('POST', '/api/sessions/'+THREAD+'/uploads?id='+str(uuid.uuid4())+'&name=image.png', body=PNG, headers={'Origin':self.origin,'Content-Type':'application/octet-stream', **headers})
         response=conn.getresponse();return response.status,json.loads(response.read())
@@ -436,7 +436,7 @@ class UploadHttpTests(unittest.TestCase):
         self.assertEqual(len(received),1)
 
     def preview(self, path, headers):
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+        conn = self.private_connection(3)
         self.addCleanup(conn.close)
         conn.request('GET', path, headers=headers)
         response=conn.getresponse()
@@ -494,7 +494,7 @@ class UploadHttpTests(unittest.TestCase):
         self.assertEqual(self.preview(path, {**credentials, 'If-None-Match': headers['ETag']})[0], 304)
 
     def upload_preview(self,path,headers,data=None,method='GET'):
-        conn=http.client.HTTPConnection('127.0.0.1',self.port,timeout=3);self.addCleanup(conn.close)
+        conn=self.private_connection(3);self.addCleanup(conn.close)
         conn.request(method,path,body=data,headers=headers)
         response=conn.getresponse();return response.status,dict(response.getheaders()),response.read()
 

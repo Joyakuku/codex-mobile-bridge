@@ -156,6 +156,11 @@ class SideChat:
         self.timeline = Timeline()
         self.sync_timeline = Timeline()
         self.actions = threading.Lock()
+        self.control_scope = uuid.uuid4().hex
+        self.stop_attempt = None
+        self.model_attempt = None
+        self.response_attempts = {}
+        self.approval_epochs = {}
         self.closed = False
         self.ready = False
         self.error = None
@@ -218,6 +223,7 @@ class SideChat:
                 if params.get('threadId') != self.id or not self.ready:
                     self.runtime.write({'id': message['id'], 'error': {'code': -32601, 'message': 'Unsupported side-chat request'}})
                     return
+                self.approval_epochs.setdefault(str(message['id']), self.sequence)
                 self.state['requests'].append(copy.deepcopy(message))
                 return
             if not self.ready or params.get('threadId') != self.id:
@@ -272,6 +278,12 @@ class SideChat:
                 self.error = '侧边聊天执行失败，请检查模型接入后重试'
                 self.state['threadRuntimeStatus']['type'] = 'idle'
 
+            if method in ('serverRequest/resolved', 'turn/completed', 'thread/closed'):
+                remaining = {str(r['id']) for r in self.state['requests']}
+                for rid in self.approval_epochs.keys() - remaining:
+                    del self.approval_epochs[rid]
+                    self.response_attempts.pop(rid, None)
+
     def changed(self):
         with self.condition:
             self.sequence += 1
@@ -309,7 +321,7 @@ class SideChat:
             return {**result, 'sequence': self.sequence, 'turns': public_turns(result['turns'], image_previews=False), 'parentId': self.parent, 'error': self.error,
                     'submissions': [{'id': k, 'status': v['status'], 'text': v['text'], 'mode': v.get('mode', 'send'), 'workMode': v.get('workMode', 'default'), 'attachments': v.get('attachments', []), 'error': v.get('error')} for k, v in self.submissions.items()]}
 
-    def settings(self, model, effort, catalog):
+    def settings(self, model, effort, catalog, *, recheck=None, verify=None):
         if not valid_model_id(model):
             raise ValueError("模型 ID 格式不正确")
         if effort not in ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"):
@@ -317,13 +329,20 @@ class SideChat:
         known = next((m for m in catalog.get('models', []) if m['id'] == model), None)
         if known and known.get('efforts') and effort not in known['efforts']:
             raise ValueError("这个模型不支持所选推理强度")
-        with self.actions, self.lock:
-            if not self.view()['connected']:
-                raise SideChatError('侧边聊天已失效，请关闭后新建')
-            # Shared next-turn settings. No parent mutation or provider switch.
-            self.state['latestModel'] = model
-            self.state['latestReasoningEffort'] = effort
-            return self.view()
+        with self.actions:
+            if recheck:
+                recheck()
+            with self.lock:
+                if not self.view()['connected']:
+                    raise SideChatError('侧边聊天已失效，请关闭后新建')
+                if verify:
+                    verify()
+                # Shared next-turn settings. No parent mutation or provider switch.
+                self.state['latestModel'] = model
+                self.state['latestReasoningEffort'] = effort
+                if verify:
+                    self.changed()
+                return self.view()
 
     def permissions(self, preset, confirmed=False):
         if preset not in ('ask', 'auto-review', 'full-access'):
@@ -485,15 +504,21 @@ class SideChat:
             row['status'] = 'cancelled'
             return self.view()
 
-    def stop(self):
+    def stop(self, verify=None):
         with self.actions:
             with self.lock:
                 turn = next((t for t in reversed(self.state['turns']) if t.get('status') == 'inProgress'), None)
+                if verify:
+                    verify()
+                if turn:
+                    if self.stop_attempt == turn['turnId']:
+                        raise ValueError('停止结果待确认，请查看原会话')
+                    self.stop_attempt = turn['turnId']
             if turn:
                 self.runtime.request('turn/interrupt', {'threadId': self.id, 'turnId': turn['turnId']})
             return self.view()
 
-    def respond(self, identifier, response):
+    def respond(self, identifier, response, verify=None):
         if not isinstance(response, dict):
             raise ValueError('确认回复格式不正确')
         with self.actions:
@@ -529,16 +554,39 @@ class SideChat:
                     result = {'action': action, 'content': response.get('content') if action == 'accept' else None}
                 else:
                     raise ValueError('此请求暂不支持，请停止本次回复')
+                rid = str(request['id'])
+                if rid in self.response_attempts:
+                    raise ValueError('回应结果待确认，请查看原会话')
+                if verify:
+                    verify()
+                self.response_attempts[rid] = True
                 self.runtime.write({'id': request['id'], 'result': result})
+                self.response_attempts.pop(rid, None)
+                self.approval_epochs.pop(rid, None)
                 self.state['requests'].remove(request)
                 self.queue_event.set()
             return self.view()
 
-    def close(self):
+    def close_version(self):
+        with self.lock:
+            if (self.closed or not self.ready or self.error or self.state['requests'] or
+                    self.state['threadRuntimeStatus'].get('type') != 'idle' or
+                    any(t.get('status') == 'inProgress' for t in self.state['turns']) or
+                    any(row.get('status') in ('queued', 'unknown') for row in self.submissions.values())):
+                return None
+            raw = json.dumps([self.control_scope, self.parent, self.id, self.sequence])
+            return hashlib.sha256(raw.encode()).hexdigest()[:24]
+
+    def close(self, expected=None):
         with self.actions:
             with self.lock:
                 turn = next((t for t in reversed(self.state['turns']) if t.get('status') == 'inProgress'), None)
-            if turn and self.ready and not self.closed:
+                if expected is not None:
+                    if not expected or expected != self.close_version():
+                        raise ValueError('临时侧聊已变化，请刷新后核对')
+                    # End only the idle instance the user saw, without a gap for a new turn.
+                    self.closed = True
+            if turn and self.ready and not self.closed and self.stop_attempt != turn['turnId']:
                 self.runtime.request('turn/interrupt', {'threadId': self.id, 'turnId': turn['turnId']})
             with self.lock:
                 self.closed = True
@@ -577,6 +625,15 @@ class SideChats:
         with self.lock:
             return next((chat for chat in self.chats.values() if chat.id == identifier), None)
 
+    def directory_entry(self, parent):
+        """Read identity and idle version together without projecting history."""
+        with self.lock:
+            chat = self.chats.get(parent)
+            if not chat or chat.closed:
+                return None
+            version = chat.close_version()
+            return {'id': chat.id, **({'closeVersion': version} if version else {})}
+
     def operate(self, parent, action, body, snapshot=None, settings=None, catalog_reader=None):
         with self.lock:
             chat = self.chats.get(parent)
@@ -611,7 +668,10 @@ class SideChats:
             if not chat or chat.id != body.get('id'):
                 raise ValueError('此侧边聊天已关闭或已失效，请刷新标签')
             if action == 'close':
-                chat.close()
+                if 'closeVersion' in body:
+                    chat.close(expected=body['closeVersion'])
+                else:
+                    chat.close()
                 self.chats.pop(parent)
                 return {'closed': True}
         if action == 'skills':

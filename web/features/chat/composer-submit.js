@@ -169,6 +169,22 @@ class ComposerSubmitControl {
       .filter((option) => !option.disabled && (option.value === 'send' || !option.hidden))
       .map((option) => option.value);
   }
+  // Apply only to this synchronous form submission. Never change the
+  // persisted follow-up preference or act on a replacement turn.
+  submitOnce(mode, valid) {
+    if (this.onceMode || !this.availableModes().includes(mode)) return false;
+    this.onceMode = mode;
+    this.onceGuard = valid;
+    try {
+      const action = this.action();
+      if (action.sendDisabled || action.mode !== mode || (action.choices && action.choicesDisabled)) return false;
+      this.form.requestSubmit();
+      return true;
+    } finally {
+      this.onceMode = '';
+      this.onceGuard = null;
+    }
+  }
   action(availableModes = this.availableModes()) {
     return deriveComposerAction(
       {
@@ -178,7 +194,7 @@ class ComposerSubmitControl {
         stopEnabled: !this.stop.hidden && !this.stop.disabled,
         modeEnabled: !this.mode.disabled,
       },
-      this.preferences.value.followUpMode,
+      this.onceMode || this.preferences.value.followUpMode,
     );
   }
   choose(value) {

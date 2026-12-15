@@ -1,17 +1,15 @@
 """HTTP cache behavior for the fixed public asset allowlist."""
 import gzip
 import hashlib
-import http.client
 import os
 import re
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from bridge.api.assets import STATIC, _CSS_URL, _HTML_URL, _assembled, current_version, served_asset_bytes
-from bridge.api.httpd import GatewayServer
+import private_workspace_http as private_http
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,7 +38,7 @@ class RealAssetReferenceTests(unittest.TestCase):
             self.assertEqual(query, 'v=' + current_version(web, '/vendor/katex/' + name))
 
 
-class StaticCacheTests(unittest.TestCase):
+class StaticCacheTests(private_http.WorkspaceEndpoint):
     def setUp(self):
         (ROOT / '.tmp').mkdir(exist_ok=True)
         folder = tempfile.TemporaryDirectory(dir=ROOT / '.tmp')
@@ -62,22 +60,11 @@ class StaticCacheTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         _assembled.cache_clear()
         self.addCleanup(_assembled.cache_clear)
-        self.server = GatewayServer(('127.0.0.1', 0), object(), {'auth': {'mode': 'none'}, 'origins': []}, self.web)
-        self.port = self.server.server_address[1]
-        self.host = f'127.0.0.1:{self.port}'
-        self.server.hosts.add(self.host)
-        self.server.origins.add('http://' + self.host)
-        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(self.server.shutdown)
+        super().setUp()
+        self.server.web_dir = self.web
 
     def get(self, path, headers=None):
-        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
-        self.addCleanup(connection.close)
-        connection.request('GET', path, headers={'Host': self.host, 'Origin': 'http://' + self.host, **(headers or {})})
-        response = connection.getresponse()
-        return response.status, dict(response.getheaders()), response.read()
+        return self.exchange('GET', path, headers=headers)
 
     def test_html_nonce_and_content_versioned_references(self):
         one = self.get('/')
