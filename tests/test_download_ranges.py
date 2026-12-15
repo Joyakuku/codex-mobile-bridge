@@ -97,6 +97,22 @@ class DownloadHttpTests(unittest.TestCase):
         connection.close()
         return result
 
+    def test_opt_in_sample_is_numeric_authorized_and_not_reused(self):
+        auth = self.login()
+        sample = 'a1234567890abcde'
+        path = '/api/display-preferences'
+        for header in ({}, {'X-Bridge-Sample': 'sensitive'}, {'X-Bridge-Sample': sample + '0'}):
+            self.assertNotIn('X-Bridge-Sample', self.get({**auth, **header}, path)[1])
+        self.assertNotIn('X-Bridge-Sample', self.get({'X-Bridge-Sample': sample}, path)[1])
+        status, headers, data = self.get({**auth, 'X-Bridge-Sample': sample}, path)
+        self.assertEqual(status, 200)
+        token, *nums = headers['X-Bridge-Sample'].split(',')
+        self.assertEqual(token, sample)
+        a, b, c, raw, sent = map(int, nums)
+        self.assertTrue(0 < a <= b <= c)
+        self.assertEqual((raw, sent), (len(data), len(data)))
+        self.assertNotIn('X-Bridge-Sample', self.get(auth, path)[1])
+
     def test_image_revalidation_requires_live_grant_and_exact_snapshot(self):
         path = self.root / 'sample.png'
         path.write_bytes(self.data)

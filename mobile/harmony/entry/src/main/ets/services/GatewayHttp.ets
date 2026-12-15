@@ -1,3 +1,4 @@
+import { systemDateTime } from '@kit.BasicServicesKit';
 import { PrivateNetwork } from './PrivateNetwork';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { util } from '@kit.ArkTS';
@@ -12,6 +13,43 @@ export interface GatewayResponse {
 
 /** Private native requests never inherit redirects, a page's fetch, or its JS auth claims. */
 export class GatewayHttp {
+  private static level: number = 0;
+  private static epoch: number = 0;
+  private static samples: string[] = [];
+  static diagnostics(level: number): void {
+    GatewayHttp.epoch++;
+    GatewayHttp.level = level === 2 || level === 1 ? level : 0;
+    GatewayHttp.samples = [];
+  }
+  static report(): string {
+    const label = ['已关闭', '轻量', '详细'][GatewayHttp.level];
+    return '网络诊断 · ' + label + (GatewayHttp.samples.length ? '\n' + GatewayHttp.samples.join('\n') : '');
+  }
+  private static now(): number { return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP); }
+  private record(epoch: number, id: string, start: number, path: string, post: boolean,
+    status: number, bytes: number, server: string, phases: string): void {
+    if (!start || epoch !== GatewayHttp.epoch || !GatewayHttp.level) { return; }
+    const route = path.split('?')[0].split('/').pop() || '';
+    const mode = /[?&]mode=(recent|body|older|range|process|watch)(&|$)/.exec(path);
+    const category = route === 'sync' && mode ? mode[1] :
+      ['auth', 'sessions', 'list', 'side-chat', 'delivery', 'send', 'message-management', 'updates',
+        'upload', 'download', 'preview', 'draft-upload', 'reply-request', 'interrupt-turn'].includes(route) ? route :
+      /\/(desktop-images|files)\//.test(path) ? 'asset' : 'other';
+    const elapsed = Math.max(0, GatewayHttp.now() - start);
+    let line = (post ? 'POST ' : 'GET ') + category + ' ' + status + ' ' + bytes + ' B ' + elapsed + ' ms';
+    if (id) {
+      line += ' id=' + id + ' at=' + start + phases;
+      if (server.startsWith(id + ',') && /^[0-9a-f]{16}(,[0-9]{1,16}){5}$/.test(server)) {
+        const fields = server.split(',');
+        const a = Number(fields[1]), b = Number(fields[2]), c = Number(fields[3]);
+        if (Number.isSafeInteger(c) && a <= b && b <= c && c - a <= (elapsed + 2) * 1000) {
+          line += ' gw_us=' + a + ',' + (b - a) + ',' + (c - b) + ' B=' + fields[4] + ',' + fields[5];
+        }
+      }
+    }
+    GatewayHttp.samples.push(line);
+    if (GatewayHttp.samples.length > 96) { GatewayHttp.samples.shift(); }
+  }
   private sessions: Set<rcp.Session> = new Set();
   private timeout: number;
   constructor(timeout: number = 45000) { this.timeout = timeout; }
@@ -45,12 +83,20 @@ export class GatewayHttp {
         throw new Error('请核对附件请求');
       }
     }
+    const epoch = GatewayHttp.epoch, detail = GatewayHttp.level === 2;
+    let id = '', start = 0, status = 0, server = '', phases = '';
+    if (GatewayHttp.level) {
+      try {
+        start = GatewayHttp.now();
+        if (detail) { id = util.generateRandomUUID().replace(/-/g, '').slice(0, 16); }
+      } catch { start = 0; }
+    }
     const chunks: Uint8Array[] = []; let bytes = 0, overflow = false, failed = false;
     let client: rcp.Session | undefined = undefined;
     client = rcp.createSession({ requestConfiguration: {
       proxy: { url: PrivateNetwork.endpoint(base), createTunnel: 'always' },
       transfer: { autoRedirect: false, timeout: { connectMs: Math.min(15000, this.timeout), transferMs: this.timeout } },
-      tracing: { httpEventsHandler: { onDataReceive: (data: ArrayBuffer): number => {
+      tracing: { collectTimeInfo: detail, httpEventsHandler: { onDataReceive: (data: ArrayBuffer): number => {
         bytes += data.byteLength;
         if (bytes > limit) { overflow = true; if (client) { this.close(client); } return 0; }
         try { if (consume) { consume(data); } else { chunks.push(new Uint8Array(data)); } }
@@ -65,6 +111,7 @@ export class GatewayHttp {
         'Content-Type': binary ? 'application/octet-stream' : 'application/json', 'Cache-Control': 'no-store', 'Accept-Encoding': 'identity'
       };
       headers['Cookie'] = cookie;
+      if (id) { headers['X-Bridge-Sample'] = id; }
       for (const key of Object.keys(extra)) {
         const artifact = body === undefined && !consume && extra['X-Bridge-Preview'] === 'revalidate' &&
           /^\/api\/sessions\/[a-f0-9-]{36}\/files\/[a-f0-9]{64}\?/.test(path) &&
@@ -83,10 +130,29 @@ export class GatewayHttp {
       if (response.effectiveUrl && response.effectiveUrl.toString() !== base + path) {
         throw new Error('网关地址发生跳转');
       }
+      status = response.statusCode;
+      if (id) {
+        try {
+          for (const key of Object.keys(response.headers)) {
+            if (key.toLowerCase() === 'x-bridge-sample') { server = String(response.headers[key]); }
+          }
+          const info = response.timeInfo;
+          if (info) {
+            phases = ' rcp_ms=' + [info.nameLookupTimeMs, info.connectTimeMs, info.tlsHandshakeTimeMs,
+              info.startTransferTimeMs, info.totalTimeMs].map((n: number) => Number.isFinite(n) ? Math.round(n) : -1).join(',');
+          }
+        } catch { /* Diagnostics cannot change a delivery result. */ }
+      }
       const joined = new Uint8Array(consume ? 0 : bytes); let offset = 0;
       if (!consume) { for (const part of chunks) { joined.set(part, offset); offset += part.length; } }
       return { status: response.statusCode, headers: response.headers, data: joined };
-    } finally { this.close(session); }
+    } finally {
+      this.close(session);
+      if (start) {
+        try { this.record(epoch, id, start, path, body !== undefined, status, bytes, server, phases); }
+        catch { /* A missing timing never retries a write. */ }
+      }
+    }
   }
 
   async json(base: string, path: string, cookie: string, body?: string, extra: Record<string, string> = {}): Promise<Object> {

@@ -360,6 +360,7 @@ class Handler(BaseHTTPRequestHandler):
             if token and self.server.auth.get(token):
                 cookie = self.cookie(token)
         body = json.dumps(data, ensure_ascii=False).encode() if not isinstance(data, bytes) else data
+        raw_size = len(body)
         accepts_gzip = re.search(r'(?:^|,)\s*gzip\s*(?:;\s*q=([01](?:\.\d+)?))?\s*(?:,|$)',
                                  self.headers.get('Accept-Encoding', ''), re.IGNORECASE)
         compressible = content_type.startswith(('text/', 'application/json', 'image/svg+xml'))
@@ -371,6 +372,12 @@ class Handler(BaseHTTPRequestHandler):
         self._transport_status = status
         self.send_response(status)
         self.headers_common(preview_shell=preview_shell, style_nonce=style_nonce, mermaid_shell=mermaid_shell, visualize_shell=visualize_shell)
+        if getattr(self, '_sample_verified', 0) and 200 <= status < 300:
+            # Timestamps stay in the requesting native client's bounded journal.
+            # Do not log, store, or echo arbitrary caller-provided strings.
+            self.send_header('X-Bridge-Sample', ','.join(map(str, (
+                self._sample_id, self._sample_start, self._sample_verified,
+                time.monotonic_ns() // 1000, raw_size, len(body)))))
         self.send_header("Content-Type", content_type)
         self.send_header('Vary', 'Accept-Encoding')
         if compressed:
@@ -581,6 +588,11 @@ class Handler(BaseHTTPRequestHandler):
         ray = ray if re.fullmatch(r'[a-fA-F0-9]{16,32}(?:-[A-Z]{3})?', ray) else '-'
         traced = operation in ('send', 'reconnect', 'message-management') or ray != '-' and path in STATIC
         self._transport_trace = {'id': secrets.token_hex(8), 'ray': ray} if traced else None
+        self._sample_id = self.headers.get('X-Bridge-Sample', '')
+        self._sample_verified = self._sample_start = 0
+        if (self._sample_id and re.fullmatch('[0-9a-f]{16}', self._sample_id)
+                and len(self.headers.get_all('X-Bridge-Sample')) == 1):
+            self._sample_start = time.monotonic_ns() // 1000
         self._session_meter = None
         self._reconnect_mode = 'unparsed'
         self._transport_status, self._transport_written = 0, False
@@ -646,6 +658,8 @@ class Handler(BaseHTTPRequestHandler):
                 token = self.token()
                 if not session:
                     token, session = self.server.auth.new_session(self.client()['ip'], self.headers.get('User-Agent', ''), self.client())
+                if session and self._sample_start:
+                    self._sample_verified = time.monotonic_ns() // 1000
                 return self.output(200, {"uiLanguage": self.server.ui_language(), "authenticated": bool(session), "trustedDevice": bool(session and session.get("trustedDevice")), "csrf": session["csrf"] if session else None,
                                          "loginStatus": self.server.auth.login_status(self.client()["ip"]),
                                          "instanceId": self.server.instance_id, "cookieName": self.server.auth.cookie_name,
@@ -661,6 +675,8 @@ class Handler(BaseHTTPRequestHandler):
             auth = self.authorized(write)
             if not auth:
                 return
+            if self._sample_start:
+                self._sample_verified = time.monotonic_ns() // 1000
             if path == '/api/display-preferences':
                 if '?' in self.path:
                     raise ValueError('显示设置不接受查询参数')

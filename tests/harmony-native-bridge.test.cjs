@@ -195,3 +195,25 @@ test('A14 hung recovery storage releases the panel, late success never restores 
  const restart=new Prefs();await restart.init({});assert(restart.enabled('compose'));
  assert(!restart.enabled('delta'));assert(restart.enabled('preview'));
 });
+
+test('Private network diagnostics bound the journal, validate timing and drop late callbacks after opt-out',async()=>{
+ const {http,requests,context}=httpFixture();
+ const base='https://gateway.example.ts.net',path='/api/sessions/secret/sync?mode=body&account=private';
+ const Http=context.GatewayHttp;
+ let time=1;
+ context.systemDateTime={getUptime:()=>++time,TimeType:{STARTUP:0}};
+ context.util.generateRandomUUID=()=> '12345678-1234-4123-8456-123456781234';
+ const get=()=>http.json(base,path,'cookie=secret');
+ await get();assert(!requests[0].headers['X-Bridge-Sample']);assert(!Http.report().includes('GET'));
+ Http.diagnostics(1);await get();assert(!requests[1].headers['X-Bridge-Sample']);assert.match(Http.report(),/GET body/);
+ Http.diagnostics(2);
+ for(let i=0;i<100;i++)await get();
+ assert.equal(requests.at(-1).headers['X-Bridge-Sample'],'1234567812344123');
+ assert.equal(Http.report().split('\n').length,97);
+ assert.doesNotMatch(Http.report(),/secret|cookie|private|gateway|sessions|ts.net/);
+ const id='1234567812344123';
+ http.record(Http.epoch,id,time,path,false,200,7,id+',1234,1235,1240,8,7','');
+ assert.match(Http.report(),/gw_us=1234,1,5 B=8,7/);
+ const late=get();Http.diagnostics(0);await late;
+ assert(!Http.report().includes('GET'));await get();assert(!requests.at(-1).headers['X-Bridge-Sample']);
+});
