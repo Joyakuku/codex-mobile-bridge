@@ -74,8 +74,6 @@ mobile/
   harmony/                       ArkTS / ArkUI 原生工作台、私网授权、归档与局部渲染
   reference/harmony/             旧整页宿主，仅供对照，不参与鸿蒙构建
   android-push/                  Android 可选推送构建配置
-native/bridge-vnt/               旧 VNT 协议兼容代码
-deploy/                          旧版部署资源，仅供兼容性核对
 site/                            项目介绍与下载页面
 relay/                           保留现有协议和兼容性测试依赖，私网不部署独立服务
 scripts/                         测试、构建、验证和受控烟测入口
