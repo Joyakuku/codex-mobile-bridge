@@ -582,6 +582,8 @@ export struct NativeReadingPage {
   @State interrupted: boolean = false;
   @State segmentEpoch: number = 0;
   private liveBusy: boolean = false;
+  private readingBody: boolean = false;
+  private retryBody: ReadingRow | null = null;
   private dirty: boolean = false;
   private liveTimer: number = -1;
   private renewalTimer: number = -1;
@@ -1027,7 +1029,7 @@ export struct NativeReadingPage {
       this.interrupted = true; this.closeBlock();
       if (this.imageReader) { this.closePicture(); }
       this.cancelCopy();
-      this.liveGeneration++; this.liveRead?.cancel(); this.dirty = false;
+      this.liveGeneration++; this.liveRead?.cancel(); this.dirty = false; this.retryBody = null;
       clearTimeout(this.liveTimer); this.liveTimer = -1;
       clearTimeout(this.freshnessTimer); clearTimeout(this.renewalTimer); this.setComposer(null); this.activity = ''; this.detail = ''; this.notice = '更新已中断'; return;
     }
@@ -1075,19 +1077,22 @@ export struct NativeReadingPage {
       } catch { /* The page has detached. */ }
     }, 0);
   }
-  private async refreshRecent(explicit: boolean): Promise<void> {
+  private async refreshRecent(explicit: boolean, body: boolean = false): Promise<void> {
     if (!this.attached || !this.liveRead || !this.proof || !this.proof.page || this.liveBusy) { return; }
     if (this.responding || (this.scrolling && !explicit)) { this.dirty = true; return; }
+    // This read already includes changes signalled before it started.
+    clearTimeout(this.liveTimer); this.liveTimer = -1;
     this.dirty = false;
     if (this.finding || !this.canPrepend || this.paging || this.checking || (!explicit && this.historyOpen)) {
       this.activity = ''; this.notice = '最近页可能有更新'; return;
     }
     const generation = this.liveGeneration, movement = this.movement, proof = this.proof;
-    this.liveBusy = true; this.refreshing = explicit;
+    this.liveBusy = true; this.refreshing = explicit; this.readingBody = body;
     try {
       const result = await this.liveRead.refresh(proof);
-      if (generation !== this.liveGeneration || !this.attached || this.proof !== proof) { return; }
+      if (generation !== this.liveGeneration || !this.attached || this.proof !== proof) { this.retryBody = null; return; }
       if (result?.denied) {
+        this.retryBody = null; this.dirty = false;
         this.closePicture(); this.closeBlock();
         this.activity = ''; this.source.load([]); this.timeline = null;
         if (result.identityRejected) { this.reject(); } else { this.unavailable(); }
@@ -1161,10 +1166,25 @@ export struct NativeReadingPage {
         this.awayFromEnd = false; this.followBottom();
       } else if (folded || anchor !== this.first || anchor < 0) { this.restore(this.revision); }
     } catch {
-      if (this.attached && generation === this.liveGeneration) { this.setComposer(null); this.activity = ''; this.detail = ''; this.notice = '暂时无法更新'; }
+      if (this.proof !== proof) { this.retryBody = null; }
+      else if (this.attached && generation === this.liveGeneration) {
+        this.setComposer(null); this.activity = ''; this.detail = ''; this.notice = '暂时无法更新';
+      }
     } finally {
-      this.liveBusy = false; this.refreshing = false;
-      if (this.dirty) { this.hint(true); }
+      this.liveBusy = false; this.refreshing = false; this.readingBody = false;
+      // A tap can race an earlier automatic read. Consume it once, only
+      // if that exact message is still partial in the same visible window.
+      const retry = this.retryBody, current = this.proof;
+      this.retryBody = null;
+      if (retry && this.attached && generation === this.liveGeneration && current?.page &&
+          current.verifiedSession === proof.verifiedSession && current.binding === proof.binding &&
+          current.draftAccount === proof.draftAccount && current.draftGateway === proof.draftGateway &&
+          current.directory === proof.directory && current.sideParent === proof.sideParent &&
+          this.canPrepend && !this.finding && !this.historyOpen && !this.paging && !this.checking &&
+          current.page.rows.some((row: ReadingRow) => row.truncated && row.key === retry.key &&
+            row.version === retry.version && row.role === retry.role && row.turn === retry.turn)) {
+        this.refreshRecent(false, true);
+      } else if (this.dirty) { this.hint(true); }
     }
   }
   @State copying: string = '';
@@ -1328,7 +1348,7 @@ export struct NativeReadingPage {
     }
     clearTimeout(this.settleEndTimer); clearTimeout(this.reflowTimer);
     this.queryFocusPending = false; clearTimeout(this.findTimer); this.finding = false;
-    this.attached = false; this.liveGeneration++; this.unfollow(); this.liveRead?.cancel();
+    this.attached = false; this.retryBody = null; this.liveGeneration++; this.unfollow(); this.liveRead?.cancel();
     clearTimeout(this.liveTimer); clearTimeout(this.freshnessTimer); clearTimeout(this.renewalTimer);
     this.cancelCopy(); this.closePicture(); this.closeBlock();
     clearTimeout(this.restoreTimer); this.reader?.cancel(); if (!this.initialProof) { this.online?.cancel(); } this.revision++; this.registerBack(() => {});
@@ -1373,7 +1393,10 @@ export struct NativeReadingPage {
     if (this.snapshot) {
       if (item.truncated && this.liveRead && this.canPrepend && !this.historyOpen &&
           ['assistant', 'user', 'error'].includes(item.role)) {
-        this.refreshRecent(false); return;
+        if (this.liveBusy) {
+          if (!this.readingBody) { this.retryBody = item; }
+        } else { this.refreshRecent(false, true); }
+        return;
       }
       this.detailPage(this.route.detail(item), 'open');
       return;

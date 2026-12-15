@@ -6328,3 +6328,66 @@ test('A12 concurrent image opens share a validated transfer, never a mutable buf
   assert.equal(reader.previews.size,0);assert.equal(reader.readingImages.size,0);
  } finally {f.close();}
 });
+
+test('A07 retry taps during a live refresh wait for a missing body, coalesce and retire with the reader',async()=>{
+ const f=await fixture();
+ try{
+  const {reader,target}=snapshotFixture(f);
+  for(const outcome of ['failed','partial','complete','changed','disconnected','history','detached','denied','switch','scroll']){
+   const root=await reader.recent(target()),fresh=await reader.recent(target());
+   root.page.rows[1].truncated=true;
+   fresh.page.rows[1].truncated=outcome!=='complete';
+   if(outcome==='changed')fresh.page.rows[1].version='v2';
+   const page=nativeLivePage(f,reader,root),item=page.source.getData(1);
+   const calls=[];
+   page.liveRead.refresh=proof=>new Promise(resolve=>calls.push({resolve,proof}));
+   page.following=()=>false;
+   try{
+    const pending=page.refreshRecent(false);
+    for(let i=0;i<10;i++)page.open(item);
+    assert.equal(calls.length,1);
+    if(outcome==='disconnected')page.signal(false);
+    if(outcome==='history')page.historyOpen=true;
+    if(outcome==='detached')page.aboutToDisappear();
+    if(outcome==='switch')page.proof=fresh;
+    if(outcome==='scroll'){page.scrolling=true;page.movement++;}
+    if(outcome==='denied'){fresh.denied=true;page.unavailable=()=>{};}
+    calls[0].resolve(outcome==='failed'?null:fresh);
+    await pending;
+    if(outcome==='scroll'){
+     assert.equal(calls.length,1);
+     assert.equal(page.dirty,true);
+     page.scrolling=false;page.hint(true);
+    }
+    if(page.liveTimer!==-1)await new Promise(resolve=>setTimeout(resolve,160));
+    const retry=['failed','partial','scroll'].includes(outcome);
+    assert.equal(calls.length,retry?2:1,outcome);
+    if(retry){
+     assert.equal(calls[1].proof,outcome==='partial'?fresh:root);
+     calls[1].resolve(null);await new Promise(setImmediate);
+     assert.equal(page.liveTimer,-1);assert.equal(page.source.getData(1).text,'A');
+     assert.equal(page.source.getData(1).truncated,true);assert(!page.scroll.bottom);
+    }
+   }finally{if(!page.detached)page.aboutToDisappear();}
+  }
+ }finally{f.close();}
+});
+
+test('A07 a body tap consumes the pending hint, repeated taps during the same manual read do not start another',async()=>{
+ const f=await fixture();
+ try{
+  const {reader,target}=snapshotFixture(f),root=await reader.recent(target());
+  root.page.rows[1].truncated=true;
+  const page=nativeLivePage(f,reader,root),item=page.source.getData(1),calls=[];
+  page.liveRead.refresh=()=>new Promise(done=>calls.push(done));
+  try{
+   page.signal(true);
+   for(let i=0;i<10;i++)page.open(item);
+   assert.equal(calls.length,1);
+   calls[0](null);await new Promise(setImmediate);
+   await new Promise(resolve=>setTimeout(resolve,160));assert.equal(calls.length,1);
+   page.open(item);assert.equal(calls.length,2);
+   calls[1](null);await new Promise(setImmediate);
+  }finally{page.aboutToDisappear();}
+ }finally{f.close();}
+});
