@@ -99,7 +99,7 @@ class Handler(BaseHTTPRequestHandler):
         self.do_GET()
 
 servers = []
-for _ in range(3):
+for _ in range(2):
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     server.state = {'cursor': 200, 'status': 200, 'streamStatus': 200, 'stream': 'fixture-stream', 'requests': [], 'hold': False,
                     'release': threading.Event(), 'changed': threading.Condition(), 'revision': 0, 'stopped': False}
@@ -115,6 +115,12 @@ redirect = section('final class NoRedirect:', '// Foreground-only')
 # lifecycle and shared URLSession setup remain intact.
 platform = r'''
 import Foundation
+// Only the two process-local servers can be selected by this fixture.
+final class Tailnet {
+    static let shared = Tailnet()
+    var active = "", busy = false
+    static func configuration() -> URLSessionConfiguration { .ephemeral }
+}
 enum MobileClientIdentity { static let userAgent = "BridgeMobile/2.2.3-preview.4-iOS" }
 enum CloudDiagnostics { static func record(_ stage: String, _ state: String, started: Date? = nil) {} }
 final class UIApplication { enum State { case active, background }; static let shared = UIApplication(); var applicationState = State.active }
@@ -158,11 +164,8 @@ enum DeviceBinding {
 }
 final class LiveActivityController { static let shared = LiveActivityController(); func pause() async {} }
 enum MobileCloud {
-    static var sources: [[String: Any]] = []
-    static var offline = false, calls = 0
     static func run(_ command: [String: Any], _ done: @escaping (Result<[String: Any], Error>) -> Void) {
-        calls += 1
-        DispatchQueue.main.async { if offline && command["active"] as? Bool != false { done(.failure(URLError(.notConnectedToInternet))) } else { done(.success(["sources": command["active"] as? Bool == false ? [] : sources])) } }
+        done(.failure(URLError(.unsupportedURL)))
     }
 }
 '''
@@ -191,6 +194,8 @@ var routeAttempted = false
     func openComputer(_ address: String, _ url: URL, userInitiated: Bool = true) { pendingEntry = nil }
     func rollbackPeer() {}
 
+    var privateProbe: ConnectionDiscovery?
+    func recoverPrivate() {}
     var channelMonitor: ConnectionDiscovery?
     var channelCatalogTimer: Timer?
     var lastChannelProbe: (key: String, time: TimeInterval)?
@@ -225,7 +230,12 @@ if 'private var pollGeneration' in source:
 fields += section('    private var cloudNotificationConnections:', '    private var cloudArchives:').replace('private func knownConnection(', 'func knownConnection(')
 fields += section('    private func channelRecord(', '    private var lastChannelProbe')
 fields += section('    private func preferenceKey(', '    private func addresses(')
-fields += section('    private let redirect = NoRedirect()', '    override func viewDidLoad()')
+fields += section('    private let redirect = NoRedirect()', '    private var saved: [String]')
+fields += '''
+    private var saved: [String] {
+        (defaults.stringArray(forKey: "origins") ?? []).filter { CommandLine.arguments.dropFirst().contains($0) }
+    }
+'''
 fields += section('    private func cookieName(', '    private let page = UIStackView()').replace('private func', 'func')
 fields += section('    private func binding(', '    private func loadWithRecovery(')
 methods = '''
@@ -234,9 +244,6 @@ methods = '''
     func registerNativePush() {}
     nonisolated func syncLiveActivity() {}
     func follow() { sync() }
-    func reloadCloudSources() { cancelSync(); sync() }
-    func retryCloudSources() { retryCloudNotificationSources() }
-    func clearCloud(_ data: [String: Any], address: String, done: @escaping () -> Void) { clearInbox(data, address: address, done: done) }
     func info(_ message: String) { preconditionFailure(message) }
     func foreground() { UIApplication.shared.applicationState = .active; active() }
     func background() { UIApplication.shared.applicationState = .background; inactive() }
@@ -250,8 +257,6 @@ methods = '''
 }
 '''
 runner = (ROOT / 'mobile/tests/MobileEventTests.swift').read_text()
-if os.environ.get('BRIDGE_IOS_CLOUD_ONLY') == '1':
-    runner = runner[:runner.index('controller.origin = first')] + runner[runner.index('// Cloud-only foreground reception'):]
 (WORK / 'main.swift').write_text(platform + redirect + fields + fetch + sync + section('    private func clearInbox(', '    @objc private func inbox()') + """
     private func updateComputerNotifications(_ data: [String: Any]?, address: String) {
         guard let data else { computerNotifications[address]?.isHidden = true; return }

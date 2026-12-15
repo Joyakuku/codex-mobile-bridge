@@ -14,7 +14,15 @@ if not java_home and local_jdks:
     java_home = str(local_jdks[0])
 def java_tool(name):
     return str(Path(java_home) / 'bin' / name) if java_home else shutil.which(name)
-subprocess.run([java_tool('javac'), '-encoding', 'UTF-8', '-d', str(work),
+# The real network adapter binds Android and JNI. The JVM fixtures use only
+# their own in-process handlers or isolated loopback servers.
+proxy = work / 'PrivateNetwork.java'
+proxy.write_text('''package io.github.try2love.codexbridge;
+final class PrivateNetwork {
+    static java.net.Proxy proxy() { return java.net.Proxy.NO_PROXY; }
+}
+''', encoding='utf-8')
+subprocess.run([java_tool('javac'), '-encoding', 'UTF-8', '-d', str(work), str(proxy),
                 str(root / 'mobile/android/src/io/github/try2love/codexbridge/GatewayURL.java'),
                 str(root / 'mobile/android/src/io/github/try2love/codexbridge/MobileRelease.java'),
                 str(root / 'mobile/android/src/io/github/try2love/codexbridge/ArtifactDownload.java'),

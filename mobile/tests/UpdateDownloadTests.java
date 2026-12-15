@@ -19,7 +19,10 @@ public class UpdateDownloadTests {
   public void setRequestProperty(String key,String value){check(!key.equalsIgnoreCase("Cookie"),"release request must not carry cookies");}
  }
  public static void main(String[] args)throws Exception {
-  URL.setURLStreamHandlerFactory(protocol->protocol.equals("https")?new URLStreamHandler(){protected URLConnection openConnection(URL url){return new Response(url);}}:null);
+  URL.setURLStreamHandlerFactory(protocol->protocol.equals("https")?new URLStreamHandler(){
+   protected URLConnection openConnection(URL url){return new Response(url);}
+   protected URLConnection openConnection(URL url,Proxy proxy){return openConnection(url);}
+  }:null);
   File dir=new File(args[0]);dir.mkdirs();StringBuilder digest=new StringBuilder();for(byte b:MessageDigest.getInstance("SHA-256").digest(payload))digest.append(String.format("%02x",b));
   for(String missing:new String[]{null,"sha256:invalid"}){
    MobileRelease release=new MobileRelease("2.0.3","",payload.length,missing);

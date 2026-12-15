@@ -132,6 +132,7 @@ start = app_source.index('            WKWebsiteDataStore.default().httpCookieSto
 end = app_source.index('            if self.origin == target', start)
 cookie_cleanup = app_source[start:end]
 fixture = r'''import Foundation
+enum Tailnet { static func configuration() -> URLSessionConfiguration { .ephemeral } }
 enum MobileClientIdentity { static let userAgent = "BridgeMobile/2.2.3-preview.4-iOS" }
 CLOUD_TYPE
 final class Document { var url: URL? }

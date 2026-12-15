@@ -18,15 +18,14 @@ public class ArtifactDownloadTests {
   com.sun.net.httpserver.HttpHandler attachment=e->{
    String query=e.getRequestURI().getQuery();
    if("redirect".equals(query)){e.getResponseHeaders().set("Location",base+"/redirect-target");e.sendResponseHeaders(302,-1);e.close();return;}
-   String expectedCookie=e.getRequestURI().getPath().startsWith("/d/")?"bridge_dev_web_client=fixture":"fixture=session";
-   if(e.getRequestURI().getPath().startsWith("/d/")&&!base.equals(e.getRequestHeaders().getFirst("Origin"))){e.sendResponseHeaders(403,-1);e.close();return;}
+   String expectedCookie="fixture=session";
    if("unauthorized".equals(query)||!expectedCookie.equals(e.getRequestHeaders().getFirst("Cookie"))){e.sendResponseHeaders(401,-1);e.close();return;}
    if("oversize".equals(query)){e.sendResponseHeaders(200,9007199254740992L);e.close();return;}
    e.getResponseHeaders().set("Content-Disposition","attachment; filename*=UTF-8''Bridge%20Preview.apk");
    e.sendResponseHeaders(200,payload.length);e.getResponseBody().write(payload);e.close();
   };
   server.createContext(path,attachment);
-  server.createContext(cloud.substring(base.length())+path,attachment);
+  server.createContext(cloud.substring(base.length())+path,e->{leaked.incrementAndGet();e.sendResponseHeaders(403,-1);e.close();});
   byte[] diagnostics="{\"hosts\":[],\"phase\":\"discovery\"}".getBytes("UTF-8");
   server.createContext("/api/sessions/diagnostics",e->{
    if(!"fixture=session".equals(e.getRequestHeaders().getFirst("Cookie"))){e.sendResponseHeaders(401,-1);e.close();return;}
@@ -56,13 +55,8 @@ public class ArtifactDownloadTests {
    ArtifactDownload.Task cloudTask=new ArtifactDownload.Task(cloud+path,base,cloudScope,directory.toFile());
    check(cloudTask.origin.equals(base)&&cloudTask.scope.equals(cloud),"saved connection owner is independent of the computer scope");
    cloudTask.run(()->"codex_mobile_session=paired; bridge_dev_web_client_guest=guest; bridge_dev_web_client=fixture",null);
-   check(cloudTask.state==ArtifactDownload.State.COMPLETE,"cloud attachment completes");
-   check(Arrays.equals(Files.readAllBytes(cloudTask.result().file.toPath()),payload),"cloud download exact bytes");cloudTask.cancel();
-   for(String query:new String[]{"redirect","unauthorized"}) {
-    ArtifactDownload.Task rejected=new ArtifactDownload.Task(cloud+path+"?"+query,base,cloudScope,directory.toFile());
-    rejected.run(()->"bridge_dev_web_client=fixture",null);
-    check(rejected.state==ArtifactDownload.State.FAILED&&rejected.downloaded==0,"cloud "+query+" rejected");rejected.cancel();
-   }
+   check(cloudTask.state==ArtifactDownload.State.FAILED&&cloudTask.downloaded==0&&leaked.get()==0,"legacy credentials rejected before network access");
+   cloudTask.cancel();
    ArtifactDownload.Result r=ArtifactDownload.fetch(base+path+"?host=local",base,"fixture=session",directory.toFile());
    check(Arrays.equals(Files.readAllBytes(r.file.toPath()),payload),"download exact bytes");
    check(r.name.equals("Bridge Preview.apk"),"UTF-8 suggested filename");r.file.delete();

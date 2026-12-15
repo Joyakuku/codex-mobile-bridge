@@ -1,3 +1,6 @@
+from contextlib import redirect_stdout
+from io import StringIO
+import os
 import unittest
 import uuid
 from types import SimpleNamespace
@@ -34,9 +37,11 @@ class WslTerminalTests(unittest.TestCase):
         with patch('bridge.features.endpoints.wsl_terminal.wsl.command', return_value=['wsl.exe', 'python3']) as command:
             argv = kwargs['transport']('print("UTF8 中文")')
             self.assertEqual(argv[:4], ['wsl.exe', 'python3', '-u', '-c'])
-            import os
             with patch.dict(os.environ, {'HOME': '/home/fixture', 'CODEX_HOME': '/default'}, clear=True):
-                exec(argv[4], {})
+                output = StringIO()
+                with redirect_stdout(output):
+                    exec(argv[4], {})
+                self.assertEqual(output.getvalue(), 'UTF8 中文\n')
                 self.assertEqual(os.environ['CODEX_HOME'], '/home/fixture/独立配置')
                 self.assertEqual(os.environ['HOME'], '/home/fixture')
         command.assert_called_once_with('Ubuntu', 'fixture')
