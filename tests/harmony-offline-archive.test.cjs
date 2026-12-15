@@ -6222,3 +6222,21 @@ test('P0 interrupted response retains verified chunks, retries only the missing 
   assert.deepEqual(calls,[0]);
  } finally {f.close();}
 });
+
+test('P0 submit proof verifies live identity and current capability without fetching display chunks',async()=>{
+ const f=await fixture();
+ try {
+  const {reader,wire,target,requests,auth}=snapshotFixture(f);
+  const key='a'.repeat(24)+'-0',version='b'.repeat(24);
+  wire.sourceVersion='c'.repeat(24);
+  Object.assign(wire.rows[1],{key,version,detailCursor:key,truncated:true});
+  Object.assign(wire.index[1],wire.rows[1]);
+  const check=()=>reader.recent(target(),0,undefined,true);
+  const proof=await check();
+  assert(proof.page.rows[1].truncated);
+  assert.equal(requests.length,3);
+  assert(!requests.some(p=>p.includes('mode=body')));
+  auth.sessionSync.identity='other';
+  assert((await check()).denied);
+ } finally { f.close(); }
+});

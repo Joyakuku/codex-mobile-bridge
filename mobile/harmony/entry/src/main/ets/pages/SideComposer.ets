@@ -76,6 +76,7 @@ export struct SideComposer {
     this.activity();
   }
   @State busy: boolean = false;
+  @State submitStatus: string = '';
   @State unsaved: boolean = false;
   @State expanded: number = -1;
   private quoteVersion: number = 0;
@@ -197,12 +198,13 @@ export struct SideComposer {
     if (name) { this.chooseCommand(name, this.text); return; }
     if (this.text === '/') { return; }
     this.busy = true; this.generation++; this.notice = '';
+    this.submitStatus = mode === 'queue' ? '正在请求排队' : mode === 'steer' ? '正在提交补充' : '发送中，等待电脑确认';
     try {
       if (!await model.save()) { this.unsaved = true; this.notice = '尚未保存，请保留正文并核对原侧聊'; return; }
       this.unsaved = false;
       if (!this.active || !this.visible()) { return; }
       const answer = await model.submit(mode);
-      if (!this.active) { return; }
+      if (!this.active || model !== this.model) { return; }
       if (answer === 'blocked') { this.notice = '未能核实发送条件，输入已保留'; this.refresh(); return; }
       // The parent can re-open a draft within the same UI frame. Discard
       // this input's presentation only after the matching receipt was settled.
@@ -212,7 +214,7 @@ export struct SideComposer {
       }
       this.done(answer === 'confirmed' ? (mode === 'queue' ? '已排队' : mode === 'steer' ? '已补充' : '已发送') :
         answer === 'review' ? '未发出，请核对原侧聊' : '发送结果待确认，请在原侧聊的消息管理中核对');
-    } finally { if (this.active) { this.busy = false; } }
+    } finally { if (this.active) { this.submitStatus = ''; this.busy = false; } }
   }
   @Builder
   private composerSheet() {
@@ -261,6 +263,10 @@ export struct SideComposer {
   build() {
     Scroll() {
       Column({ space: PageMetrics.pair }) {
+        if (this.submitStatus) {
+          Text(this.submitStatus).width('100%').fontSize(TypeScale.note).fontColor($r('app.color.ink'))
+            .accessibilityText(this.submitStatus)
+        }
         if (this.notice) {
           Text(this.notice).fontSize(TypeScale.note).fontColor($r('app.color.danger')).wordBreak(WordBreak.BREAK_ALL)
         }

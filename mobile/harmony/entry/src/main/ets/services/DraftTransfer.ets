@@ -307,16 +307,12 @@ export class DraftTransfer {
         const page = new SkillPage(await this.catalog.skills(proof, '', 0, ids), 0, ids);
         if (page.selected.length !== ids.length || page.cached) { return 'blocked'; }
       }
-      const fresh = await this.reader.recent(proof.verifiedSession, proof.listOffset);
-      if (!this.active() || !fresh?.page || !sameWriter(proof, fresh) || !fresh.modes.includes(mode) ||
-          fresh.activeTurn !== proof.activeTurn || model.files !== files || model.plan !== plan || (plan && !fresh.canPlan) ||
-          JSON.stringify(ids) !== JSON.stringify(model.skillIds) || (ids.length && !fresh.canSelectSkills) ||
-          fresh.verifiedSession !== proof.verifiedSession ||
-          fresh.directory !== proof.directory || fresh.draftAccount !== proof.draftAccount ||
-          fresh.draftGateway !== proof.draftGateway || !await model.unchanged() || !this.active() || !model.allows(mode)) {
-        return 'blocked';
-      }
-      const id = util.generateRandomUUID(), target = new SessionTarget(fresh.verifiedSession);
+      // NativeCommands verifies this exact writer and turn inside its per-session
+      // guard. Keep the editor CAS checks here, without a second history read.
+      if (!this.active() || model.files !== files || model.plan !== plan ||
+          JSON.stringify(ids) !== JSON.stringify(model.skillIds) || !await model.unchanged() ||
+          !this.active() || !model.allows(mode)) { return 'blocked'; }
+      const id = util.generateRandomUUID(), target = new SessionTarget(proof.verifiedSession);
       const body: ArchiveObject = { 'text': model.fields.serialized(), 'mode': mode };
       if (target.provider === 'codex') {
         body['workMode'] = mode === 'steer' ? null : plan ? 'plan' : 'default';
@@ -326,7 +322,7 @@ export class DraftTransfer {
       }
       const payload = JSON.parse(JSON.stringify(body)) as ArchiveObject;
       payload['id'] = id;
-      const result = await commands.send(fresh, payload, async (): Promise<boolean> => {
+      const result = await commands.send(proof, payload, async (): Promise<boolean> => {
         if (!this.active() || !model.allows(mode) || model.files !== files || model.plan !== plan ||
             JSON.stringify(model.skillIds) !== JSON.stringify(ids) || JSON.stringify(model.fields.value()) !== fields) { return false; }
         attempted = await model.claim(id, body, revision, false);

@@ -264,16 +264,16 @@ export class SideTransfer {
       if (this.fields.text === '/' || (this.fields.text.startsWith('/') && !!commandName(this.fields.text))) { return 'blocked'; }
       const body = this.fields.serialized();
       if ((!body.trim() && !this.files.length) || body.length > 100000 || !await this.save()) { return 'blocked'; }
-      const saved = this.last, stamp = this.stamp, fresh = await this.verify();
+      const saved = this.last, stamp = this.stamp, original = this.proof;
       if (body !== this.fields.serialized() || saved !== JSON.stringify(this.fields.value()) || stamp !== this.stamp ||
-          fresh.sideTurn !== this.proof.sideTurn || !fresh.sideModes.includes(mode)) { return 'blocked'; }
+          this.closed || !this.current() || !original.sideModes.includes(mode)) { return 'blocked'; }
       const id = util.generateRandomUUID(), token = util.generateRandomUUID(), files = this.files;
       const payload: ArchiveObject = { 'id': id, 'mode': mode, 'text': body, 'skills': [],
         'workMode': mode === 'steer' ? null : 'default', 'uiLocale': 'zh-CN',
         'attachments': files.map((file: DraftFile) => file.id) };
       const pending: ArchiveObject = { 'id': id, 'token': token, 'source': 'v2',
-        'text': fresh.temporary ? '临时侧聊 · 待确认' : body };
-      const result = await this.commands(() => true).send(fresh, payload, async (): Promise<boolean> => {
+        'text': original.temporary ? '临时侧聊 · 待确认' : body };
+      const result = await this.commands(() => true).send(original, payload, async (): Promise<boolean> => {
         const claimed = await this.ledger.change((data: ArchiveObject): boolean => {
           const draft = data['sideDraft'] as ArchiveObject | null;
           if (!draft || draft['revision'] !== stamp || data['pending'] || this.closed || this.stamp !== stamp ||

@@ -58,7 +58,7 @@ async function fixture(t) {
   const current = () => data.active;
   const reader = {
     cancel() {}, projectReader() { return this; },
-    async recent() { return {...data.live}; },
+    async recent() { data.verifications=(data.verifications||0)+1; return {...data.live}; },
     async sideWriteProof() { return {...data.side}; },
     async sideDirectory() { return { items: data.items || [], denied: false, message: '' }; },
     async commandAccess(fresh, cookie) {
@@ -455,5 +455,16 @@ for(const temporary of [true,false])test('A11 accepted side send clears only the
   assert.equal(await editor.submit('send'),'blocked');
   await editor.release();
   const next=f.sideEditor();await next.open('','');assert.equal(next.fields.text,'');await next.release();
+  assert.equal(f.posts().length,1);
+});
+
+test('P0 ordinary submit verifies one current writer before receipt, CSRF and one CAS claim', async t => {
+  const f = await fixture(t), {draft,transfer} = await f.open();
+  draft.fields.text = 'test';
+  await draft.store();
+  f.verifications = 0;
+  assert.equal(await transfer.submit('send'),'submitted');
+  assert.equal(f.verifications,1);
+  assert.equal(f.calls.length,2);
   assert.equal(f.posts().length,1);
 });

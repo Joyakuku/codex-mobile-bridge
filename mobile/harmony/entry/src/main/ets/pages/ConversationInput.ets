@@ -47,6 +47,7 @@ export struct ConversationInput {
   @State openingDraft: boolean = false;
   @State choosingReference: boolean = false;
   @State fileProgress: string = '';
+  @State submitStatus: string = '';
   @State error: string = '';
   private referenceReader: OnlineReader | null = null;
   private referenceBack: () => void = () => {};
@@ -70,7 +71,7 @@ export struct ConversationInput {
     if (this.active && message) { this.getUIContext().getPromptAction().showToast({ message, duration: 2200 }); }
   }
   private reset(): void {
-    this.generation++; this.hideReferences(); this.fileProgress = '';
+    this.generation++; this.hideReferences(); this.fileProgress = ''; this.submitStatus = '';
     this.transferDraft?.release(); this.sideEditor?.release();
     this.transferDraft = null; this.editingDraft = null; this.sideEditor = null; this.openingDraft = false;
     this.quote = () => {}; this.back = () => false; this.flushEditor = async () => true; this.filesChanged = () => {};
@@ -241,6 +242,8 @@ export struct ConversationInput {
     const session = this.transferDraft;
     if (!session || this.openingDraft || !this.editingDraft || !this.workspaceCurrent()) { return; }
     this.openingDraft = true;
+    this.submitStatus = mode === 'check' ? '正在核对回执' : mode === 'queue' ? '正在请求排队' :
+      mode === 'steer' ? '正在提交补充' : '发送中，等待电脑确认';
     try {
       if (!await this.flushEditor() || session !== this.transferDraft || !this.workspaceCurrent()) { return; }
       const status = await session.submit(mode);
@@ -250,9 +253,10 @@ export struct ConversationInput {
           '未能核实发送条件，输入已保留');
         this.refresh(); return;
       }
-      this.completed(status === 'submitted' ? '' : status === 'unknown' ?
+      this.completed(status === 'submitted' ? (mode === 'queue' ? '已排队' : mode === 'steer' ? '已补充' :
+        mode === 'check' ? '已核对回执' : '电脑已受理') : status === 'unknown' ?
         '发送结果待确认，请查看会话记录' : '请核对待发消息');
-    } finally { if (session === this.transferDraft) { this.openingDraft = false; this.update(); } }
+    } finally { if (session === this.transferDraft) { this.submitStatus = ''; this.openingDraft = false; this.update(); } }
   }
   @Builder
   private projectPicker() {
@@ -289,6 +293,10 @@ export struct ConversationInput {
           ActionButton({ label: '重试', quiet: true, secondary: true,
             action: () => { this.error = ''; this.update(); } })
         }.width('100%')
+      }
+      if (this.submitStatus) {
+        Text(this.submitStatus).width('100%').fontSize(TypeScale.note).fontColor($r('app.color.ink'))
+          .accessibilityText(this.submitStatus)
       }
       if (this.fileProgress) {
         Text(this.fileProgress).width('100%').fontSize(TypeScale.note).fontColor($r('app.color.subtle'))

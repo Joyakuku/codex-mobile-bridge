@@ -1185,8 +1185,9 @@ export class OnlineReader {
       'syncedAt': synced, 'rows': projected, 'turns': [], 'before': next, 'next': next ? '>' + next : '' } as ArchiveObject);
     result.message = ''; return result;
   }
-  async recent(session: string, offset: number = 0, preview?: StartupPreview): Promise<ReaderSnapshot | null> {
-    return this.read(new ReadingRoute('recent', session), null, false, offset, null, preview);
+  async recent(session: string, offset: number = 0, preview?: StartupPreview,
+    forSend: boolean = false): Promise<ReaderSnapshot | null> {
+    return this.readVerified(new ReadingRoute('recent', session), null, false, offset, null, preview, -1, forSend);
   }
   // Return only the CSRF value for this immediate operation. It never enters
   // a snapshot, archive, script or log.
@@ -1469,7 +1470,7 @@ export class OnlineReader {
   }
   // Writes additionally require a current parent permission, not just an
   // earlier directory grant. A separate child reader owns this cancellation.
-  async sideWriteProof(original: ReaderSnapshot): Promise<ReaderSnapshot | null> {
+  async sideWriteProof(original: ReaderSnapshot, forSend: boolean = false): Promise<ReaderSnapshot | null> {
     const root = this.sideRoot, thread = this.side;
     if (!root || !thread || !this.permitsSide(root) || original.binding !== this.binding ||
         original.sideParent !== thread.parent || original.verifiedSession !== thread.session ||
@@ -1480,11 +1481,11 @@ export class OnlineReader {
     this.checkingParent = parent;
     const ticket = this.generation;
     try {
-      const grant = await parent.recent(root.verifiedSession, root.listOffset);
+      const grant = await parent.recent(root.verifiedSession, root.listOffset, undefined, forSend);
       if (!grant || ticket !== this.generation || !this.permitsSide(grant) ||
           grant.verifiedSession !== root.verifiedSession || grant.directory !== root.directory ||
           grant.draftAccount !== root.draftAccount || grant.draftGateway !== root.draftGateway) { return null; }
-      return await this.recent(original.verifiedSession, original.listOffset);
+      return await this.recent(original.verifiedSession, original.listOffset, undefined, forSend);
     } finally { if (this.checkingParent === parent) { this.checkingParent = null; } }
   }
   async sideModels(proof: ReaderSnapshot, refresh: boolean): Promise<ArchiveObject> {
@@ -1818,7 +1819,7 @@ export class OnlineReader {
     return this.readVerified(route, parent, startup, offset, prior, preview);
   }
   private async readVerified(route: ReadingRoute, parent: ReaderSnapshot | null, startup: boolean,
-    offset: number, prior: ReaderSnapshot | null, preview?: StartupPreview, fileIndex: number = -1): Promise<ReaderSnapshot | null> {
+    offset: number, prior: ReaderSnapshot | null, preview?: StartupPreview, fileIndex: number = -1, forSend: boolean = false): Promise<ReaderSnapshot | null> {
     const session = route.session;
     this.cancel();
     const ticket = this.generation, result = new ReaderSnapshot();
@@ -1927,7 +1928,7 @@ export class OnlineReader {
       }
       const snapshot = this.page(route, target, wire, result, parent?.page?.synced || Date.now());
       const meta = (wire['session'] || wire['meta']) as ArchiveObject;
-      if (snapshot.page && !snapshot.denied && (route.mode === 'recent' || route.mode === 'process')) {
+      if (!forSend && snapshot.page && !snapshot.denied && (route.mode === 'recent' || route.mode === 'process')) {
         let fetched = false;
         for (const row of snapshot.page.rows) {
           if (!row.truncated || !['assistant', 'user', 'error'].includes(row.role)) { continue; }

@@ -112,10 +112,10 @@ export class NativeCommands {
     return this.current() && !proof.denied && !!proof.binding && proof.page?.session === proof.verifiedSession &&
       (proof.sideParent ? proof.sideEditable : proof.canCompose) && this.account.status === 'valid';
   }
-  private async verify(proof: ReaderSnapshot): Promise<ReaderSnapshot> {
+  private async verify(proof: ReaderSnapshot, forSend: boolean = false): Promise<ReaderSnapshot> {
     if (!this.valid(proof)) { throw new Error('当前会话不可写'); }
-    const fresh = proof.sideParent ? await this.reader.sideWriteProof(proof) :
-      await this.reader.recent(proof.verifiedSession, proof.listOffset);
+    const fresh = proof.sideParent ? await this.reader.sideWriteProof(proof, forSend) :
+      await this.reader.recent(proof.verifiedSession, proof.listOffset, undefined, forSend);
     if (!fresh || !this.valid(proof) || !sameWriter(proof, fresh)) { throw new Error('当前会话已变化'); }
     return fresh;
   }
@@ -337,7 +337,7 @@ export class NativeCommands {
     if (!childId.test(id) || !['send', 'queue', 'steer'].includes(mode) ||
         typeof payload['text'] !== 'string' || (payload['text'] as string).length > 100000) { return 'blocked'; }
     return this.once(proof, async (): Promise<string> => {
-      const fresh = await this.verify(proof), target = new SessionTarget(fresh.verifiedSession);
+      const fresh = await this.verify(proof, true), target = new SessionTarget(fresh.verifiedSession);
       const side = !!fresh.sideParent;
       if (!check && (side ? fresh.sideTurn !== proof.sideTurn || !fresh.sideModes.includes(mode) :
           fresh.activeTurn !== proof.activeTurn || !fresh.modes.includes(mode) ||
