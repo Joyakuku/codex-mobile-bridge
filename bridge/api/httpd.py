@@ -2054,18 +2054,33 @@ class Handler(BaseHTTPRequestHandler):
                 limit=50 * 1024 * 1024 if artifact['image'] else policy['clickDownloadMiB'] * 1024 * 1024, **self.download_request()) as (metadata, stream):
             mime = mimetypes.guess_type(artifact['name'])[0] if artifact['image'] else media_type(artifact['name']) if preview else None
             return self.download_response(metadata, stream, mime or 'application/octet-stream',
-                                          'inline' if artifact['image'] or mime else 'attachment')
+                                          'inline' if artifact['image'] or mime else 'attachment',
+                                          validate_image=artifact['image'] and not getattr(bridge, 'temporary', False)
+                                          and mime in ('image/png', 'image/jpeg', 'image/webp')
+                                          and self.headers.get('X-Bridge-Preview') == 'revalidate'
+                                          and not self.headers.get_all('Range'))
 
     def download_request(self):
         # Duplicate Range fields are an unsupported multi-range request.
         return {'range_header': ','.join(self.headers.get_all('Range', [])),
                 'if_range': ','.join(self.headers.get_all('If-Range', []))}
 
-    def download_response(self, metadata, stream, mime='application/octet-stream', disposition='attachment'):
+    def download_response(self, metadata, stream, mime='application/octet-stream', disposition='attachment', *,
+                          validate_image=False):
         if not self.session_transfer_allowed():
             return
-        self.send_response(metadata['status'])
-        self.headers_common()
+        # Only an explicitly requested, authenticated inline image snapshot can be revalidated.
+        # A file id alone proves neither current access nor byte identity.
+        validate_image = validate_image and metadata['status'] == 200
+        unchanged = validate_image and self.headers.get_all('If-None-Match') == [metadata['etag']]
+        self.send_response(304 if unchanged else metadata['status'])
+        self.headers_common('private, no-cache, must-revalidate' if validate_image else 'no-store')
+        if validate_image:
+            self.send_header('Vary', 'X-Bridge-Preview, Cookie')
+            if unchanged:
+                self.send_header('ETag', metadata['etag'])
+                self.end_headers()
+                return
         self.send_header('Content-Type', mime)
         self.send_header('Content-Length', str(metadata['length']))
         self.send_header('Accept-Ranges', 'bytes')

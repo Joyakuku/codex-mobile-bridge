@@ -6240,3 +6240,31 @@ test('P0 submit proof verifies live identity and current capability without fetc
   assert((await check()).denied);
  } finally { f.close(); }
 });
+
+test('A12 revalidate authorized image bytes across ten project readers, reject changed or revoked evidence',async()=>{
+ const f=await fixture();
+ try {
+  const {reader,wire,respond,target,auth}=snapshotFixture(f);
+  wire.sourceVersion='a'.repeat(24);
+  wire.rows[0].attachments=[{type:'toolImage',desktopId:'d'.repeat(64),name:'fixture.png'}];
+  const proof=await reader.recent(target()),row=proof.page.rows[0];
+  let downloads=0,hits=0,tag='"'+'b'.repeat(64)+'"',policy='private, max-age=31536000, immutable';
+  const show=async()=>{
+   const child=reader.projectReader();
+   child.http.json=async(...args)=>args[1].includes('mode=watch')?{version:wire.sourceVersion}:respond(...args);
+   child.http.request=async(_base,_path,_cookie,_limit,_consume,_body,headers)=>{
+    const hit=headers?.['If-None-Match']===tag;
+    if(hit)hits++;else downloads++;
+    return {status:hit?304:200,headers:{'Content-Type':'image/png',ETag:tag,'Cache-Control':policy},data:hit?new Uint8Array():new Uint8Array([downloads,2])};
+   };
+   return child.previewImage(proof,row,0);
+  };
+  for(let i=0;i<10;i++){const data=await show();assert.equal(data[0],1);data[0]=255;}
+  assert.deepEqual([downloads,hits],[1,9]);
+  tag='"'+'e'.repeat(64)+'"';assert.equal((await show())[0],2);
+  wire.sourceVersion='9'.repeat(24);assert.equal(await show(),null);
+  wire.sourceVersion=proof.sourceVersion;policy='private, no-store';tag='"'+'f'.repeat(64)+'"';
+  await show();await show();assert.equal(downloads,4);
+  auth.sessionSync.identity='gone';assert.equal(await show(),null);assert.equal(downloads,4);
+ } finally {f.close();}
+});

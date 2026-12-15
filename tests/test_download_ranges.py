@@ -97,6 +97,32 @@ class DownloadHttpTests(unittest.TestCase):
         connection.close()
         return result
 
+    def test_image_revalidation_requires_live_grant_and_exact_snapshot(self):
+        path = self.root / 'sample.png'
+        path.write_bytes(self.data)
+        artifact = {'path': path, 'name': path.name, 'image': True}
+        self.server.bridge.artifact = lambda *_: artifact
+        url = '/api/sessions/' + support.THREAD + '/files/' + 'a' * 64
+        auth = self.login()
+        self.assertEqual(self.get(auth, url)[1]['Cache-Control'], 'no-store')
+        headers = {**auth, 'X-Bridge-Preview': 'revalidate'}
+        status, response, data = self.get(headers, url)
+        self.assertEqual((status, len(data)), (200, len(self.data)))
+        self.assertIn('must-revalidate', response['Cache-Control'])
+        headers['If-None-Match'] = response['ETag']
+        for _ in range(9):
+            status, response, data = self.get(headers, url)
+            self.assertEqual((status, response['ETag'], data), (304, headers['If-None-Match'], b''))
+        self.assertEqual(self.get({**headers, 'Range': 'bytes=1-4'}, url)[0], 206)
+        self.assertEqual(self.get({'X-Bridge-Preview': 'revalidate',
+                                   'If-None-Match': headers['If-None-Match']}, url)[0], 401)
+        path.write_bytes(b'new')
+        status, response, data = self.get(headers, url)
+        self.assertEqual((status, data), (200, b'new'))
+        self.assertNotEqual(response['ETag'], headers['If-None-Match'])
+        with patch.object(self.server.bridge, 'artifact', side_effect=KeyError('missing')):
+            self.assertEqual(self.get(headers, url)[0], 404)
+
     def test_trusted_artifact_outside_project_can_be_located_with_an_absolute_path(self):
         import json
         project = self.root/'project'; project.mkdir()

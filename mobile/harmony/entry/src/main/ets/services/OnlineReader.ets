@@ -536,7 +536,14 @@ export interface StartupPreview {
     current: () => boolean): void;
 }
 
+interface PreviewBytes {
+  mime: string;
+  tag: string;
+  data: Uint8Array;
+}
+
 export class OnlineReader {
+  private previews: Map<string, PreviewBytes> = new Map();
   private http: GatewayHttp = new GatewayHttp(10000);
   private generation: number = 0;
   private archive: OfflineArchive;
@@ -1466,6 +1473,7 @@ export class OnlineReader {
     const child = new OnlineReader(this.archive, this.account, this.base, this.selected,
       this.deltaEnabled, this.composeEnabled, this.isolatedDrafts);
     child.binding = this.binding; child.side = this.side; child.sideRoot = this.sideRoot;
+    child.previews = this.previews;
     return child;
   }
   // Writes additionally require a current parent permission, not just an
@@ -1652,27 +1660,72 @@ export class OnlineReader {
         result.project = new ProjectView(project, data);
         if (data['kind'] === 'image' && !result.project.imageData) { return null; }
         result.text = result.project.source;
+      } else if (file.image) {
+        const image = await this.imageBytes(proof, artifact, cookie, true, current, matches);
+        if (!image || !current()) { return null; }
+        result.bytes = image.data; result.mime = image.mime;
+        this.referenceIssue = '';
+        return result;
       } else {
-        const limit = file.image ? 8 * 1024 * 1024 : 512 * 1024;
+        const limit = 512 * 1024;
         const reply = await this.http.request(this.base, artifact, cookie, limit);
         if (!current() || reply.status !== 200 || reply.data.length > limit) { return null; }
         const key = Object.keys(reply.headers).find((name: string) => name.toLowerCase() === 'content-type');
-        const mime = key ? String(reply.headers[key]).toLowerCase() : '';
-        if (file.image) {
-          if (!reply.data.length || !['image/png', 'image/jpeg', 'image/webp'].includes(mime)) { return null; }
-          result.bytes = reply.data; result.mime = mime;
-        } else {
-          this.referenceIssue = '此文件无法作为 UTF-8 文本预览。';
-          if (mime !== 'application/octet-stream') { return null; }
-          result.text = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(reply.data);
-          if (result.text.includes('\x00')) { return null; }
-        }
+        this.referenceIssue = '此文件无法作为 UTF-8 文本预览。';
+        if (!key || String(reply.headers[key]).toLowerCase() !== 'application/octet-stream') { return null; }
+        result.text = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(reply.data);
+        if (result.text.includes('\x00')) { return null; }
       }
       this.referenceIssue = '无法核对最新文件状态，请重新打开文件。';
       if (!await matches() || !await this.bound() || !current()) { return null; }
       this.referenceIssue = '';
       return result;
     } catch { return null; }
+  }
+  private async imageBytes(proof: ReaderSnapshot, path: string, cookie: string, artifact: boolean,
+    current: () => boolean, matches: () => Promise<boolean>): Promise<PreviewBytes | null> {
+    const limit = 8 * 1024 * 1024;
+    const cacheKey = JSON.stringify([this.account.epoch, this.account.revision, proof.draftGateway,
+      proof.draftAccount, proof.sideParent, proof.parentAccount, proof.verifiedSession, proof.directory, path]);
+    const stored = proof.temporary ? undefined : this.previews.get(cacheKey);
+    // Revalidate the actual resource, including access, even when the chat version is unchanged.
+    const extra: Record<string, string> = {};
+    if (artifact && !proof.temporary) { extra['X-Bridge-Preview'] = 'revalidate'; }
+    if (stored) { extra['If-None-Match'] = stored.tag; }
+    const response = Object.keys(extra).length ? await this.http.request(this.base, path, cookie, limit,
+      undefined, undefined, extra) : await this.http.request(this.base, path, cookie, limit);
+    if (!current()) { return null; }
+    const header = (name: string): string => {
+      const key = Object.keys(response.headers).find((field: string) => field.toLowerCase() === name);
+      return key ? String(response.headers[key]) : '';
+    };
+    const tag = header('etag'), policy = header('cache-control').toLowerCase();
+    const allowed = !proof.temporary && (artifact ? /^"sha256-[a-f0-9]{64}"$/.test(tag) : /^"[a-f0-9]{64}"$/.test(tag)) &&
+      /(?:^|,)\s*private\s*(?:,|$)/.test(policy) && !policy.includes('no-store');
+    let data = response.data, mime = header('content-type').toLowerCase();
+    if (response.status === 304) {
+      if (!allowed || !stored || tag !== stored.tag || data.length || this.previews.get(cacheKey) !== stored) {
+        this.previews.delete(cacheKey); return null;
+      }
+      data = stored.data; mime = stored.mime;
+    } else {
+      this.previews.delete(cacheKey);
+      if (response.status !== 200 || !data.length || data.length > limit ||
+          !['image/png', 'image/jpeg', 'image/webp'].includes(mime)) { return null; }
+    }
+    if (!await matches() || !await this.bound() || !current()) { return null; }
+    if (allowed) {
+      this.previews.delete(cacheKey);
+      this.previews.set(cacheKey, { tag: tag, mime: mime, data: stored && response.status === 304 ? stored.data : data.slice() });
+      let used = 0;
+      this.previews.forEach((entry: PreviewBytes) => { used += entry.data.length; });
+      for (const key of this.previews.keys()) {
+        if (this.previews.size <= 12 && used <= limit) { break; }
+        used -= this.previews.get(key)!.data.length;
+        this.previews.delete(key);
+      }
+    }
+    return { tag: tag, mime: mime, data: response.status === 304 ? data.slice() : data };
   }
   async previewImage(proof: ReaderSnapshot, row: ReadingRow, index: number): Promise<Uint8Array | null> {
     this.cancel();
@@ -1698,16 +1751,11 @@ export class OnlineReader {
       if (!enabled?.includes(target.entry) || !await this.scope(target, check, get) ||
           check.draftGateway !== proof.draftGateway || (check.directory && check.directory !== proof.directory) ||
           !current()) { return null; }
-      const limit = 8 * 1024 * 1024;
-      const response = await this.http.request(this.base, path, cookie, limit);
-      if (!current() || response.status !== 200 || !response.data.length || response.data.length > limit) { return null; }
-      const header = Object.keys(response.headers).find((key: string) => key.toLowerCase() === 'content-type');
-      if (!header || !['image/png', 'image/jpeg', 'image/webp'].includes(String(response.headers[header]).toLowerCase())) {
-        return null;
-      }
-      const stamp = await get(target.sync('mode=watch&waitMs=0'));
-      if (stamp['version'] !== proof.sourceVersion || !await this.bound() || !current()) { return null; }
-      return response.data;
+      const result = await this.imageBytes(proof, path, cookie, false, current, async (): Promise<boolean> => {
+        const stamp = await get(target.sync('mode=watch&waitMs=0'));
+        return stamp['version'] === proof.sourceVersion;
+      });
+      return result?.data || null;
     } catch { return null; }
   }
   async project(proof: ReaderSnapshot, request: ProjectRequest): Promise<ProjectResponse | null> {

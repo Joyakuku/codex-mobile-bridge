@@ -66,7 +66,13 @@ export class GatewayHttp {
       };
       headers['Cookie'] = cookie;
       for (const key of Object.keys(extra)) {
-        if (!['Range', 'If-Range', 'X-CSRF-Token'].includes(key) || /[\r\n]/.test(extra[key])) { throw new Error('无效请求头'); }
+        const artifact = body === undefined && !consume && extra['X-Bridge-Preview'] === 'revalidate' &&
+          /^\/api\/sessions\/[a-f0-9-]{36}\/files\/[a-f0-9]{64}\?/.test(path) &&
+          (key === 'X-Bridge-Preview' || (key === 'If-None-Match' && /^"sha256-[a-f0-9]{64}"$/.test(extra[key])));
+        const preview = key === 'If-None-Match' && body === undefined && !consume &&
+          /^"[a-f0-9]{64}"$/.test(extra[key]) &&
+          /^\/api\/sessions\/[a-f0-9-]{36}\/(?:desktop-images\/[a-f0-9]{64}|uploads\/[a-f0-9-]{36}\/preview)\?/.test(path);
+        if ((!artifact && !preview && !['Range', 'If-Range', 'X-CSRF-Token'].includes(key)) || /[\r\n]/.test(extra[key])) { throw new Error('无效请求头'); }
         headers[key] = extra[key];
       }
       const request = new rcp.Request(base + path, body === undefined ? 'GET' : 'POST', headers);

@@ -29,3 +29,11 @@ Status: implemented
 ## Verification
 
 [鸿蒙说明](../../../../mobile/harmony/README.md)列出运行方式。[定向测试](../../../../tests/harmony-live-reading.test.cjs)覆盖播放、目录与相对路径边界。[验收矩阵](../../../../docs/architecture/harmony-native-coverage.md)区分真机、合成测量和未覆盖条件。
+
+## 图片版本复核
+
+缩略图和大图共用同一在线阅读器派生的预览字节，图像解码对象仍由各自页面释放。内存合计至多 8 MiB、12 项，按绑定、账号、会话、主侧关系、工作目录和资源隔离。临时会话和 no-store 响应不入缓存。每次重新检查身份、文件和会话状态，只在对应资源返回相同强 ETag 的 304 时复用。Markdown 图片由显式请求头选择私有、每次重新验证的快照响应，其余文件和原有客户端维持 no-store。普通下载与 Range 不参与。
+
+沿用 [HTTP 缓存验证](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.3)，不以文件路径、会话版本或时间推断图片未变。常驻解码图可以节省解码，却增加大图峰值和销毁时的所有权冲突。磁盘副本可跨进程，但需另行证明撤权清理和损坏恢复。当前只复用受限内存，依然消耗授权往返、文件快照散列和解码时间。进程退出无需迁移或回滚数据。
+
+[网关验证](../../../../tests/test_download_ranges.py)在隔离 HTTP 中检查十次打开、Range、文件变化、撤权和旧请求。[原生验证](../../../../tests/harmony-offline-archive.test.cjs)检查派生阅读器取回字节的次数、修改后的副本和临时策略。设备下载次数须独立测量。
