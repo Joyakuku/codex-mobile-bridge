@@ -1,0 +1,73 @@
+# Linux 与鸿蒙私网工作台的隔离性能验证
+
+所有命令从仓库根目录执行。使用已有后端测试环境、Node 24 和支持用户命名空间的 Linux。报告工具处理本目录脚本产生的数字记录。不要把任意请求日志、用户文件、截图或真实聊天导入工具。该报告模板专用于 2026-12-16 无真机的隔离实验，静态走查与缺口见 [review.html](review.html)。设备到位后须另建实机记录。
+
+## 重放正文与网关响应
+
+使用私有目录存放结果。先把两个源码版本的 bridge 和 mobile/harmony/entry/src/main/ets 分别解压进空目录。示例中基线为本轮最初提交，候选为当前工作区。Python 夹具通过管道传递合成文本，不直接重定向夹具输出。
+
+```bash
+umask 077
+d=$(mktemp -d .local/perf.XXXXXX)
+origin=$(mktemp -d .tmp/perf-base.XXXXXX)
+git archive 37e04f1b bridge mobile/harmony/entry/src/main/ets | tar -xf - -C "$origin"
+driver="$PWD/scripts/perf/replay.cjs"
+(cd "$origin" && node "$driver") > "$d/before.jsonl"
+(cd "$origin" && node "$driver" --growth) > "$d/growth-base.jsonl"
+node "$driver" --check > "$d/final.jsonl"
+node "$driver" --growth > "$d/growth-final.jsonl"
+python3 -B scripts/perf/overhead.py > "$d/overhead.jsonl"
+node --expose-gc scripts/perf/soak.cjs > "$d/soak.jsonl"
+```
+
+固定样本从 1024 到 1048576 码点，包含合成 Unicode、代码、表格、公式、图示和末尾标记。常规和丢一次末片各 10 次，最大样本各 2 次。首条未分块只跑常规。随机操作号与请求序列随样本输出。静态样本 elapsed 截止读取模型返回，后续单独检查块和可复制正文。增长样本经 sync.parse_query 和 sync.read，35 步包含追加、修订、缩短、不变。该序列关闭模型生成等待，不能代表首字延迟。正文与请求数对照独立于 CPU 时延。
+
+overhead 使用后端测试套件的临时 Unix 套接字和合成身份，每次 GET 新建连接，不访问运行中网关。soak 使用模拟 RCP、实际 GatewayHttp 和 SessionFrames，对每帧变换分割位置，每批检查会话关闭和记录上限。测试进程的 GC、RSS、FD 和线程数据只适用该进程。
+
+## 隔离网络
+
+```bash
+python3 -B scripts/perf/netem.py --samples 10 --compare "$d/before.jsonl" "$d/final.jsonl" > "$d/paired.jsonl"
+for p in S1 S2 S3 S4 S5 S6; do
+  python3 -B scripts/perf/netem.py "$p" --samples 20 --compare "$d/before.jsonl" "$d/final.jsonl" > "$d/pair-$p.jsonl"
+done
+for p in S2 S3; do
+  python3 -B scripts/perf/netem.py "$p" --samples 30 --compare "$d/before.jsonl" "$d/final.jsonl" > "$d/loss-$p.jsonl"
+done
+python3 -B scripts/perf/check-isolation.py > "$d/isolation.jsonl"
+```
+
+工具强制创建新 user/net 命名空间，检查仅有 lo，固定端口、MTU 1500 和种子 1216 加方向编号，无法隔离即退出。仅生成合成 TCP，不接入 HDC、外部主机或线上网关。flower 按源或目的端口分离两个方向，独立加入丢包和限速。延迟设为目标减原始中位值的一半，S7 走三段固定轨迹，双向各加 5 ms 抖动。每档测暖连接回显、新建、512 KiB 上传下载，S1/S4 另有三连接并行。100% 丢包后重连并删除队列。check-isolation 只终止自己创建的模拟进程。
+
+前后各自新建连接，预热一个回显，计时只含串行发送 8 字节长度头、1 字节请求体和接收指定长度响应的过程。使用 10 万码点单次正常读取的响应长度，未重放任何 URL、授权或正文。每轮互换先后顺序。首批和补测为两次命名空间，重复种子限制独立性。报告 P50 为中位数，P95 为最近秩，成功数不足 20 不列 P95。丢包专项另列，不混入主对照。serial_drops 计数包围建连、预热、传输和关闭，时间窗口比 serial_ms 宽。计数相关性无法证明特定数据包的重传时间，不能用它断言实际线路拥塞。
+
+## 真实请求的本机诊断
+
+在鸿蒙设置中打开「本次运行耗时」。轻量记录请求类型、状态、接收体字节和单调耗时。详细额外生成随机请求编号，记录 RCP 提供的 DNS、连接、TLS、首字节、总计时间点。标识由网关随成功的普通响应返回。网关无需额外端口、日志、环境或文件。重新进入或刷新可读最近 96 条。关闭并清空会立即换代，未完请求的记录随后丢弃。原有的启动节点记录独立。详细档只在专用测试期间短时使用。退出进程后不持久保留网络记录。
+
+- at 是设备单调毫秒。rcp_ms 是请求开始后的累计时间，不能直接相加。status 0 表示没有可用的已核验响应。
+- gw_us 依次给出 Linux 单调接收微秒、身份检查用时、检查完成到准备响应头用时。后者含处理和编码，不能等价为模型用时或客户端真正受理时刻。B 为压缩前后实体字节。流式、文件旁路、失败、旧网关可能缺少该部分。
+- 设备开始和结束分别为 d0、d1，网关接收和准备响应分别为 g0、g1，统一成毫秒。网关减设备的时钟偏移受限于 [g1−d1, g0−d0]，另计设备时间量化误差。短时间取多次成功请求的区间交集，跨休眠、重连或不相交时重新校准。没有样本不能报告单向耗时。实际可见和可交互仍需 SmartPerf 与帧证据。
+- 只允许选定 Serve 电脑 443。隔离 Linux 模拟不代理平板。不得把整形挂到宿主网卡、HDC、tailscale0 或共享业务端口。真机完成专用流量隔离和签名、任务、数据核对后再运行 W0、七档模拟和对照。真实业务直连或 DERP 还需对应连接证据。
+- 本机合成数据保留在本轮私有目录。按需删除自己创建且核对过的独立测试目录，保留恢复快照与必要结果。切勿清除设备数据。
+
+## 汇报与回退
+
+```bash
+python3 -B scripts/perf/report.py "$d" --date 2026-12-16 --base 37e04f1b --candidate b3e70fdf
+```
+
+可传入 --base-hap 和 --hap，工具只读文件并生成 SHA-256。输出为 report.html，离线打开。未提供同名测试输出及退出码 .rc 的门禁均标未测。主报告配套说明以这轮同名数据集为准。若版本不同，须同步替换固定审查文字和运行清单。检查 [测试入口](../../tests/README.md) 和 [鸿蒙构建说明](../../mobile/harmony/README.md)。
+
+恢复前查看 git status 与 git log，单独保存后来修改。在当前代码上按逆序撤回相关变更。下一条编辑 88625d6d 依赖发送 cd708b0f。诊断 d134c219，正文增量 e7f9fbf0，图片 289e0d02，侧聊断言 0d194d2b 与发送实现配套，正文恢复 b8c85780。脚本验证依赖对应的运行实现，先撤回后续脚本提交再回退功能。逐次用 git revert 保留历史，遇冲突先核对原有改动。撤回后复跑后端、鸿蒙、Go、边界、笔记检查和签名验证。无数据库升级，无真实安装或服务变更。涉及实际运行版本切换时重新检查任务和签名，保留原应用数据。
+
+## 选型依据
+
+| 决策 | 比较与证据 |
+|---|---|
+| 模拟 | [netem](https://man7.org/linux/man-pages/man8/tc-netem.8.html) 与 [网络命名空间](https://man7.org/linux/man-pages/man7/network_namespaces.7.html) 支持合成 TCP 双向分组实验，代价是 Linux 权限和路径失真。[Toxiproxy](https://github.com/Shopify/toxiproxy) 或 Go 流代理可控断连，但应用层丢字节不代表 IP 丢包。 |
+| 连接 | [Tailscale 连接类型](https://tailscale.com/docs/reference/connection-types) 和 [锁定 tsnet v1.106.5](https://github.com/tailscale/tailscale/blob/v1.106.5/tsnet/tsnet.go) 区分节点就绪和业务拨号。[Go HTTP](https://go.dev/pkg/net/http/) 与 [HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html) 的池化和多路复用不能直接套到 RCP。现有 RCP 逐请求关闭，切换代理前可明确取消。在取得 RCP 重用率及回调归属证据前保留隔离，存在重复握手风险。 |
+| 正文与事件 | [SSE](https://html.spec.whatwg.org/multipage/server-sent-events.html) 的事件编号需跨连接稳定，本项目 POST 订阅只有局部索引。继续重查权威版本，比盲用旧索引或改 [WebSocket](https://www.rfc-editor.org/rfc/rfc6455.html) 更容易保证兼容。前缀 SHA-256 比猜测追加多一次有界扫描，改写时安全回退，详见正文决策。 |
+| 资源 | [HTTP 语义](https://www.rfc-editor.org/rfc/rfc9110.html) 与 [缓存重验证](https://www.rfc-editor.org/rfc/rfc9111.html) 支持以强版本核验原字节。磁盘缓存可跨重启，但额外涉及撤权、加密和原子提交。当前只在内存缓存并重新核验。保留原 [SQLite 原子提交](https://sqlite.org/atomiccommit.html) 和离线归档。 |
+| 受理 | 参考 [Matrix 事务标识](https://spec.matrix.org/latest/client-server-api/)，沿用已有提交编号、原子登记和查询。未知时重发存在重复受理风险。选择临时输入与原稿分离，不引入第二个发件箱。 |
+| 观测与绘制 | [Python 单调时钟](https://docs.python.org/3/library/time.html)、[W3C](https://www.w3.org/TR/trace-context/) 和 [采样](https://opentelemetry.io/docs/concepts/sampling/) 提供时间及关联设计参考。短编号和内存记录开销可测，缺少全程分布式关联。[OpenHarmony 性能建议](https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/performance/arkts-performance-improvement-recommendation.md) 用于核对列表。RCP 以本地 SDK 的 TimeInfo 和 systemDateTime 声明为准。华为动态站点未取得完整正文。 |

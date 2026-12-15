@@ -108,10 +108,14 @@ def serial_probe(sizes):
 
 def compare(groups, count):
     samples = [[], []]
+    drops = [[], []]
     for iteration in range(count):
         for index in (iteration % 2, 1 - iteration % 2):
+            before = counters()
             samples[index].append(serial_probe(groups[index]))
-    return {'sizes': groups, 'serial_ms': samples}
+            after = counters()
+            drops[index].append([a['drops'] - b['drops'] for a, b in zip(after, before)])
+    return {'sizes': groups, 'serial_ms': samples, 'serial_drops': drops}
 
 
 def calibrate(names, count, groups):

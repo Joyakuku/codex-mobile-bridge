@@ -1,6 +1,7 @@
 # 验证入口
 
 部署遵循[个人私网说明](../docs/tailscale.md)。保留的旧协议校验仅覆盖兼容数据。鸿蒙原生界面按[验收矩阵](../docs/architecture/harmony-native-coverage.md)单独核验。
+Linux 与鸿蒙的合成正文、隔离 TCP、诊断开销和本地报告见[性能验证](../scripts/perf/README.md)。
 
 测试应匹配改动的功能和平台。源码测试不等于已经编译、安装或在三个系统上完成真实客户端联调。
 
