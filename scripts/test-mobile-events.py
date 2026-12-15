@@ -29,7 +29,7 @@ import java.util.*;
 public interface SharedPreferences {boolean getBoolean(String k,boolean d);String getString(String k,String d);long getLong(String k,long d);Set<String> getStringSet(String k,Set<String> d);Editor edit();interface Editor{Editor putString(String k,String v);Editor putBoolean(String k,boolean v);Editor putLong(String k,long v);boolean commit();void apply();}}''',
 'io/github/try2love/codexbridge/MobileStrings.java': 'package io.github.try2love.codexbridge;final class MobileStrings {static String text(android.content.Context c,String s){return s;}}',
 'io/github/try2love/codexbridge/GatewayChannels.java': 'package io.github.try2love.codexbridge;final class GatewayChannels {static boolean enabled(android.content.SharedPreferences p,String origin,String route){return true;}}',
-'io/github/try2love/codexbridge/CloudNative.java': 'package io.github.try2love.codexbridge;final class CloudNative {static org.json.JSONObject response;static boolean offline;static int calls;static void call(android.content.Context c,org.json.JSONObject command,java.util.function.Consumer<org.json.JSONObject> done,java.util.function.Consumer<String> failed){calls++;if(offline)failed.accept("offline fixture");else if(response!=null)done.accept(response);else throw new AssertionError("Native credential storage is outside this fixture");}}',
+'io/github/try2love/codexbridge/CloudNative.java': 'package io.github.try2love.codexbridge;final class CloudNative {static void call(android.content.Context c,org.json.JSONObject command,java.util.function.Consumer<org.json.JSONObject> done,java.util.function.Consumer<String> failed){failed.accept("retired");}}',
 'io/github/try2love/codexbridge/MonitorService.java': 'package io.github.try2love.codexbridge;final class MonitorService {static void bindingsChanged(){}}',
 'io/github/try2love/codexbridge/MobileIdentity.java': 'package io.github.try2love.codexbridge;final class MobileIdentity {static String userAgent(android.content.Context c){return "BridgeMobile/2.2.3-preview.4-Android BridgeBuild/137";}}',
 'io/github/try2love/codexbridge/AppUpdateNotifications.java': 'package io.github.try2love.codexbridge;final class AppUpdateNotifications {static final String ENABLED="appUpdateNotifications";static final java.util.List<org.json.JSONObject> received=new java.util.concurrent.CopyOnWriteArrayList<>();static void receive(android.content.Context c,org.json.JSONObject value){if(value!=null)received.add(value);}}',
@@ -55,6 +55,7 @@ def java_tool(name):
 source = ROOT / 'mobile/android/src/io/github/try2love/codexbridge'
 subprocess.run([java_tool('javac'), '-encoding', 'UTF-8', '-cp', str(jar), '-d', str(WORK),
                *[str(WORK / name) for name in stubs],
+               str(ROOT / 'mobile/tests/fixtures/PrivateNetwork.java'),
                *[str(source / (name + '.java')) for name in
                  ('NotificationSources', 'CloudNotificationSources', 'NotificationReceiver', 'NotificationCheckpoint', 'GatewayURL', 'EventClient', 'ComputerNotifications')],
                str(ROOT / 'mobile/tests/MobileEventTests.java')], check=True)

@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class EventClientTests {
  public static void main(String[] args)throws Exception {
   HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
-  String origin="http://127.0.0.1:"+server.getAddress().getPort();
+  String origin=PrivateNetwork.register(server.getAddress().getPort());
   AtomicReference<String> agent=new AtomicReference<>(""),mode=new AtomicReference<>("");
   CookieManager cookies=CookieManager.getInstance();
   server.createContext("/api/",exchange->{

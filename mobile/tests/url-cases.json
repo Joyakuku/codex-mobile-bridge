@@ -1,52 +1,28 @@
 {
   "accepted": [
     [
-      "https://codex.try2love.com/#pair=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&transfer=local",
-      "https://codex.try2love.com/#pair=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&transfer=local"
+      "https://desktop.example.ts.net",
+      "https://desktop.example.ts.net/"
     ],
     [
-      "https://codex.try2love.com",
-      "https://codex.try2love.com/"
+      "https://desktop.example.ts.net/",
+      "https://desktop.example.ts.net/"
     ],
     [
-      "https://codex.try2love.com/",
-      "https://codex.try2love.com/"
+      "https://desktop.example.ts.net:443/",
+      "https://desktop.example.ts.net/"
     ],
     [
-      "https://codex.try2love.com/#pair=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-      "https://codex.try2love.com/#pair=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-    ],
-    [
-      "http://192.168.1.20:8791",
-      "http://192.168.1.20:8791/"
-    ],
-    [
-      "http://127.0.0.1:8791",
-      "http://127.0.0.1:8791/"
-    ],
-    [
-      "http://[::1]:8791",
-      "http://[::1]:8791/"
-    ],
-    [
-      "http://10.0.0.1",
-      "http://10.0.0.1/"
-    ],
-    [
-      "http://172.31.0.1",
-      "http://172.31.0.1/"
-    ],
-    [
-      "https://relay.example.com/d/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "https://relay.example.com/d/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
-    ],
-    [
-      "https://relay.example.com/d/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/#pair=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-      "https://relay.example.com/d/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/#pair=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      "https://DESKTOP.example.ts.net",
+      "https://desktop.example.ts.net/"
     ]
   ],
   "desktopAccepted": [
-    ["scoped-session", "desktop:antigravity", "#scoped-session~desktop%3Aantigravity"],
+    [
+      "scoped-session",
+      "desktop:antigravity",
+      "#scoped-session~desktop%3Aantigravity"
+    ],
     [
       "claude-chat",
       "desktop:claude",
@@ -96,7 +72,7 @@
       "desktop:deepseek"
     ],
     [
-      "control",
+      "control\u007f",
       "desktop:claude"
     ],
     [
@@ -109,6 +85,26 @@
     ]
   ],
   "rejected": [
+    "https://codex.try2love.com/#pair=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&transfer=local",
+    "https://codex.try2love.com",
+    "https://codex.try2love.com/",
+    "https://codex.try2love.com/#pair=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "http://192.168.1.20:8791",
+    "http://127.0.0.1:8791",
+    "http://[::1]:8791",
+    "http://10.0.0.1",
+    "http://172.31.0.1",
+    "https://relay.example.com/d/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "https://relay.example.com/d/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/#pair=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "https://desktop.example.ts.net:8443",
+    "https://desktop.example.ts.net/files",
+    "https://desktop.example.ts.net/?client=claude",
+    "https://desktop.example.ts.net/#pair=old",
+    "https://desktop.example.ts.net.other.example",
+    "https://desktop.example.ts.net/d/legacy",
+    "http://desktop.example.ts.net",
+    "https://user@desktop.example.ts.net",
+    "https://example.ts.net",
     "https://codex.try2love.com/#pair=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&transfer=local&transfer=local",
     "https://codex.try2love.com/#pair=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&transfer=remote",
     "https://codex.try2love.com/#transfer=local",

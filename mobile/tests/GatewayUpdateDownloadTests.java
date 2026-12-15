@@ -13,14 +13,7 @@ public class GatewayUpdateDownloadTests {
   new Random(4).nextBytes(payload);StringBuilder digest=new StringBuilder();for(byte b:MessageDigest.getInstance("SHA-256").digest(payload))digest.append(String.format("%02x",b));
   File dir=new File(args[0]);dir.mkdirs();MobileRelease release=new MobileRelease("2.0.3","",payload.length,digest.toString());String identifier=String.join("",Collections.nCopies(64,"a"));
   HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
-  String base="https://desktop.example.ts.net";
-  URL.setURLStreamHandlerFactory(protocol->protocol.equals("https")?new URLStreamHandler(){
-   protected URLConnection openConnection(URL target)throws IOException{
-    if(!target.getHost().equals("desktop.example.ts.net"))throw new IOException("unexpected fixture origin");
-    return new URL("http","127.0.0.1",server.getAddress().getPort(),target.getFile()).openConnection(Proxy.NO_PROXY);
-   }
-   protected URLConnection openConnection(URL target,Proxy proxy)throws IOException{return openConnection(target);}
-  }:null);
+  String base=PrivateNetwork.register(server.getAddress().getPort());
   server.createContext("/redirect",exchange->{redirects++;exchange.sendResponseHeaders(500,-1);exchange.close();});
   server.createContext("/api/",exchange->{try{
    requests++;check("fixture=session".equals(exchange.getRequestHeaders().getFirst("Cookie")),"gateway request authenticated");

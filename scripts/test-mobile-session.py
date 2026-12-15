@@ -8,9 +8,10 @@ import subprocess
 root = Path(__file__).resolve().parents[1]
 work = Path(os.environ.get('BRIDGE_MOBILE_TEST_WORK', root / '.tmp/mobile-session-tests'))
 work.mkdir(parents=True, exist_ok=True)
-# Only Android platform storage/context and JSON parsing are replaced; the
+# Replace Android platform services, diagnostics, JNI and JSON parsing; the
 # production EventClient performs real HTTP against an isolated loopback server.
 stubs = {
+    'io/github/try2love/codexbridge/CloudDiagnostics.java': 'package io.github.try2love.codexbridge;final class CloudDiagnostics {static void record(String stage,String state,long elapsed){}}',
     'android/webkit/CookieManager.java': '''package android.webkit;
 public class CookieManager {
  private static final CookieManager instance=new CookieManager();
@@ -34,6 +35,7 @@ def java_tool(name):
     return str(Path(java_home) / 'bin' / name) if java_home else shutil.which(name)
 subprocess.run([java_tool('javac'), '-encoding', 'UTF-8', '-d', str(work),
                 *[str(work / name) for name in stubs],
+                str(root / 'mobile/tests/fixtures/PrivateNetwork.java'),
                 str(root / 'mobile/android/src/io/github/try2love/codexbridge/GatewayURL.java'),
                 str(root / 'mobile/android/src/io/github/try2love/codexbridge/EventClient.java'),
                 str(root / 'mobile/tests/EventClientTests.java')], check=True)

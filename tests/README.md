@@ -89,7 +89,9 @@ macOS 普通启动的源码回归为 `test_codex_ordinary_launch.py`。原生分
 
 PR 的 `change-scope` 使用 `scripts/ci-test-scope.py` 分别选择后端、UI 资源、Node、浏览器、Android、iOS 和移动更新检查；纯 CSS 不运行后端、桌面逻辑或原生编译。未知路径、依赖、工作流与公共清单保守全量。`desktop-tests` 只负责显式汇总所选结果，不将失败、取消或意外跳过当作通过。主分支推送、版本标签与手动触发保持完整检查；普通分支推送由 PR 事件覆盖，避免重复全量。Android 可选 FCM 配置及通知真机行为仍单独验收。
 
-Android 后台通知定向验证：`python scripts/test-mobile-events.py` 通过真实 JSON 和回环 HTTP 覆盖增量读取、服务重建续收、事件去重、流重置、登录/删除竞态、多电脑隔离与暂停，以及四地址来源选择、禁用时在途响应、重新开启的历史基线；首次运行下载并校验固定版本的 JVM JSON 测试依赖。`python scripts/test-mobile-notification-permissions.py --android-only` 验证 Android 通知权限、手动后台开关与启动失败回退。两者读取 `JAVA_HOME`。系统服务、锁屏通知、点击跳转与电池行为在 Android 设备或模拟器上另行验收。
+Android 通知、会话续期、下载与探测共用 JVM 测试适配器。私网主机只映射至当前进程登记的回环服务器。运行 `python scripts/test-mobile-session.py`、`python scripts/test-mobile-downloads.py` 和 `python scripts/test-android-reachability.py` 可分别核对续期、下载、超时与取消。测试不需要实际私网节点。
+
+Android 后台通知定向验证中，`python scripts/test-mobile-events.py` 通过真实 JSON 和回环 HTTP 覆盖增量读取、服务重建续收、事件去重、流重置、登录/删除竞态、选中电脑切换、断开与暂停，以及模拟四地址来源选择、禁用时在途响应、重新开启的历史基线；首次运行下载并校验固定版本的 JVM JSON 测试依赖。`python scripts/test-mobile-notification-permissions.py --android-only` 验证 Android 通知权限、手动后台开关与启动失败回退。两者读取 `JAVA_HOME`。系统服务、锁屏通知、点击跳转与电池行为在 Android 设备或模拟器上另行验收。
 
 Android 更新提醒原生验收：`python scripts/test-android-app-updates.py --device <已启动设备> --keystore <已有签名文件>`，签名密码由 `CMB_ANDROID_STORE_PASSWORD` 传入。使用独立 `updatenotificationtest` 应用验证首次提醒、跳过/去重、重启、通知权限/频道关闭、聊天不被打断及横向按钮；只清理自己的夹具，不清空现有 Test。省略 `--device` 仅编译夹具。后端配套用例是 `test_release_announcements.py` 和 `test_mobile_updates.py`。
 
@@ -97,7 +99,7 @@ Android 更新提醒原生验收：`python scripts/test-android-app-updates.py -
 
 `python scripts/test-mobile-urls.py --android-only` 编译并执行 Android URL 与通知页面复用的边界验证；完整双平台入口还需 macOS 的 Swift 工具链。
 
-iOS 通知回归在 macOS 上运行 `scripts/test-ios-events.py`、`scripts/test-ios-notification-routing.py`、`scripts/test-ios-notification-source.py` 和 `scripts/test-ios-notification-sources.py`，并进入现有移动端 CI 作业。分别覆盖真实 HTTP 的多电脑隔离与生命周期、场景与通知点击去重、来源图标文件在提交通知时仍可读，以及按地址选择提醒、在途回调失效和重新开启的基线。后两项的通知系统类型使用替身，系统授权与实际送达仍需 iPhone 验收。
+iOS 通知回归在 macOS 上运行 `scripts/test-ios-events.py`、`scripts/test-ios-notification-routing.py`、`scripts/test-ios-notification-source.py` 和 `scripts/test-ios-notification-sources.py`，并进入现有移动端 CI 作业。分别覆盖真实 HTTP 的私网电脑切换、断开与生命周期、场景与通知点击去重、来源图标文件在提交通知时仍可读，以及按地址选择提醒、在途回调失效和重新开启的基线。后两项的通知系统类型使用替身，系统授权与实际送达仍需 iPhone 验收。
 
 Android 设置页资源合约：`node --test mobile/tests/settings.test.cjs mobile/tests/resources.test.cjs` 检查浅深色资源对齐、文字对比度及两种宿主的配置声明。原生交互另外验收整行与开关点击、后台服务启停、权限返回刷新、设置页主题作用域、主题持久化与跟随系统、提示吐司、翻译、返回原聊天，以及窄屏和大字体布局。
 
