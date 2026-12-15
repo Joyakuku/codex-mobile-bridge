@@ -128,7 +128,8 @@ test('mobile Intel build and supplement keep the same archive and regression che
   assert.equal(mobile.on.workflow_dispatch.inputs.intel_fallback.default,false);
   assert.equal(mobile.on.workflow_dispatch.inputs.checks_only.default,false);
   assert.equal(mobile.jobs.ios.if,'inputs.checks_only != true');
-  assert.equal(mobile.jobs.ios['runs-on'],'macos-15-intel');
+  assert.equal(mobile.jobs.ios['runs-on'],"${{ inputs.intel_fallback == true && 'macos-15-intel' || 'macos-15' }}");
+  assert.equal(ci.jobs['mobile-update-tests']['runs-on'],'macos-15');
   const supplement=mobile.jobs['mobile-update-tests'];
   assert.equal(supplement.if,'inputs.intel_fallback == true || inputs.checks_only == true');assert.equal(supplement['runs-on'],'macos-15-intel');
   assert.deepEqual(supplement.steps.filter(step=>step.uses==='actions/setup-java@v4'||step.run?.startsWith('python3 scripts/')),
