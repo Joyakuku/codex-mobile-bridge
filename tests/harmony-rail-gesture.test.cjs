@@ -14,7 +14,7 @@ const workspace = read('pages/WorkspacePage');
 const program = [
   online.slice(online.indexOf('function value('), online.indexOf('const pageRows')),
   tools.slice(tools.indexOf('export class ProjectLayout')),
-  read('services/RailGesture'), read('services/WorkspaceCatalog'),
+  read('services/GatewayHttp'), read('services/RailGesture'), read('services/WorkspaceCatalog'),
   workspace.split('  @Builder')[0].replace('@Component','').replace('export struct WorkspacePage','class WorkspacePage').replace(/@Watch[(]'(?:connectionChanged|syncRail)'[)] /g,'')
     .replace(/@(State|Prop) /g, '') + '}'
 ].join('\n').replace(/^import .*;$/gm, '').replaceAll('export ', '');

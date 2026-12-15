@@ -1,3 +1,4 @@
+import { GatewayHttp } from '../services/GatewayHttp';
 import { CommandMenu } from './CommandMenu';
 import { commandName, commandArgument, commandMatches } from '../services/ComposerCommands';
 import { LengthMetrics } from '@kit.ArkUI';
@@ -198,15 +199,20 @@ export struct SideComposer {
     const name = this.text.startsWith('/') ? commandName(this.text) : '';
     if (name) { this.chooseCommand(name, this.text); return; }
     if (this.text === '/') { return; }
+    const operation = GatewayHttp.begin('side');
     this.busy = true; this.generation++; this.notice = '';
     this.submitStatus = mode === 'queue' ? '正在请求排队' : mode === 'steer' ? '正在提交补充' : '发送中，等待电脑确认';
+    operation?.mark('feedback');
     try {
       if (!await model.save()) { this.unsaved = true; this.notice = '尚未保存，请保留正文并核对原侧聊'; return; }
       this.unsaved = false;
       if (!this.active || !this.visible()) { return; }
+      operation?.mark('saved');
       const answer = await model.submit(mode, (preview, count) => {
+        operation?.mark('claimed');
         if (this.active && this.visible() && model === this.model) { this.claimed(model, preview, count); }
-      });
+      }, operation);
+      operation?.mark(answer);
       if (!this.active || model !== this.model) { return; }
       if (answer === 'blocked') { this.notice = '未能核实发送条件，输入已保留'; this.refresh(); return; }
       // The parent can re-open a draft within the same UI frame. Discard

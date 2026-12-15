@@ -5,6 +5,12 @@ import { util } from '@kit.ArkTS';
 import { GatewayUrl } from './GatewayUrl';
 import { MobileIdentity } from './MobileIdentity';
 
+export interface GatewayOperation {
+  epoch: number;
+  id: string;
+  mark: (stage: string) => void;
+}
+
 export interface GatewayResponse {
   status: number;
   headers: rcp.ResponseHeaders;
@@ -47,8 +53,29 @@ export class GatewayHttp {
         }
       }
     }
+    GatewayHttp.append(line);
+  }
+  private static append(line: string): void {
     GatewayHttp.samples.push(line);
     if (GatewayHttp.samples.length > 96) { GatewayHttp.samples.shift(); }
+  }
+  // One token per interaction, passed explicitly across awaits. Never use
+  // a global "current operation" shared by the root and side composers.
+  static begin(kind: string): GatewayOperation | undefined {
+    if (GatewayHttp.level !== 2 || !['main', 'side', 'check', 'open', 'stream'].includes(kind)) { return undefined; }
+    try {
+      const epoch = GatewayHttp.epoch, id = util.generateRandomUUID().replace(/-/g, '').slice(0, 16);
+      if (!/^[a-f0-9]{16}$/.test(id)) { return undefined; }
+      const mark = (stage: string): void => {
+        if (epoch !== GatewayHttp.epoch || !['begin', 'feedback', 'saved', 'verify', 'verified', 'claimed',
+          'dispatch', 'receipt', 'settled', 'unknown', 'blocked', 'waiting', 'review', 'confirmed', 'submitted',
+          'preview', 'ready', 'closed', 'subscribeStart', 'firstBytes'].includes(stage)) { return; }
+        try { GatewayHttp.append('OP ' + kind + ' ' + stage + ' op=' + id + ' at=' + GatewayHttp.now()); }
+        catch { /* Timing cannot change a draft or abort a network operation. */ }
+      };
+      mark('begin');
+      return { epoch: epoch, id: id, mark: mark };
+    } catch { return undefined; }
   }
   private sessions: Set<rcp.Session> = new Set();
   private timeout: number;
@@ -70,7 +97,8 @@ export class GatewayHttp {
   }
 
   async request(base: string, path: string, cookie: string, limit: number,
-    consume?: (data: ArrayBuffer) => void, body?: string | ArrayBuffer, extra: Record<string, string> = {}): Promise<GatewayResponse> {
+    consume?: (data: ArrayBuffer) => void, body?: string | ArrayBuffer, extra: Record<string, string> = {},
+    operation?: GatewayOperation): Promise<GatewayResponse> {
     if (GatewayUrl.origin(base) !== base || !path.startsWith('/api/') ||
       /[%\\]|(?:^|\/)\.{1,2}(?:\/|$)/.test(path.split('?')[0]) || /[\r\n]/.test(cookie)) {
       throw new Error('无效网关请求');
@@ -91,12 +119,15 @@ export class GatewayHttp {
         if (detail) { id = util.generateRandomUUID().replace(/-/g, '').slice(0, 16); }
       } catch { start = 0; }
     }
+    const correlation = id && operation && operation.epoch === epoch && /^[a-f0-9]{16}$/.test(operation.id) ?
+      ' op=' + operation.id : '';
     const chunks: Uint8Array[] = []; let bytes = 0, overflow = false, failed = false;
     let client: rcp.Session | undefined = undefined;
     client = rcp.createSession({ requestConfiguration: {
       proxy: { url: PrivateNetwork.endpoint(base), createTunnel: 'always' },
       transfer: { autoRedirect: false, timeout: { connectMs: Math.min(15000, this.timeout), transferMs: this.timeout } },
       tracing: { collectTimeInfo: detail, httpEventsHandler: { onDataReceive: (data: ArrayBuffer): number => {
+        if (correlation && !bytes && data.byteLength && consume) { operation?.mark('firstBytes'); }
         bytes += data.byteLength;
         if (bytes > limit) { overflow = true; if (client) { this.close(client); } return 0; }
         try { if (consume) { consume(data); } else { chunks.push(new Uint8Array(data)); } }
@@ -135,10 +166,14 @@ export class GatewayHttp {
         try {
           for (const key of Object.keys(response.headers)) {
             if (key.toLowerCase() === 'x-bridge-sample') { server = String(response.headers[key]); }
+            if (key.toLowerCase() === 'x-bridge-connection') {
+              const value = String(response.headers[key]);
+              if (/^[a-f0-9]{16},[1-9][0-9]{0,8}$/.test(value)) { phases += ' conn=' + value; }
+            }
           }
           const info = response.timeInfo;
           if (info) {
-            phases = ' rcp_ms=' + [info.nameLookupTimeMs, info.connectTimeMs, info.tlsHandshakeTimeMs,
+            phases += ' rcp_ms=' + [info.nameLookupTimeMs, info.connectTimeMs, info.tlsHandshakeTimeMs,
               info.startTransferTimeMs, info.totalTimeMs].map((n: number) => Number.isFinite(n) ? Math.round(n) : -1).join(',');
           }
         } catch { /* Diagnostics cannot change a delivery result. */ }
@@ -149,14 +184,15 @@ export class GatewayHttp {
     } finally {
       this.close(session);
       if (start) {
-        try { this.record(epoch, id, start, path, body !== undefined, status, bytes, server, phases); }
+        try { this.record(epoch, id, start, path, body !== undefined, status, bytes, server, correlation + phases); }
         catch { /* A missing timing never retries a write. */ }
       }
     }
   }
 
-  async json(base: string, path: string, cookie: string, body?: string, extra: Record<string, string> = {}): Promise<Object> {
-    const response = await this.request(base, path, cookie, 2 * 1024 * 1024, undefined, body, extra);
+  async json(base: string, path: string, cookie: string, body?: string, extra: Record<string, string> = {},
+    operation?: GatewayOperation): Promise<Object> {
+    const response = await this.request(base, path, cookie, 2 * 1024 * 1024, undefined, body, extra, operation);
     if (response.status !== 200) { throw new Error('网关请求失败 ' + response.status); }
     return JSON.parse(util.TextDecoder.create('utf-8', { ignoreBOM: true }).decodeToString(response.data)) as Object;
   }

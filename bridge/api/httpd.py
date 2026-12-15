@@ -375,6 +375,14 @@ class Handler(BaseHTTPRequestHandler):
         if getattr(self, '_sample_verified', 0) and 200 <= status < 300:
             # Timestamps stay in the requesting native client's bounded journal.
             # Do not log, store, or echo arbitrary caller-provided strings.
+            # This is the Serve-to-handler hop only. A handler instance
+            # processes one persistent connection. Count sampled replies
+            # without exposing a socket address or other requests on it.
+            if not hasattr(self, '_sample_connection'):
+                self._sample_connection = secrets.token_hex(8)
+                self._sample_responses = 0
+            self._sample_responses += 1
+            self.send_header('X-Bridge-Connection', f'{self._sample_connection},{self._sample_responses}')
             self.send_header('X-Bridge-Sample', ','.join(map(str, (
                 self._sample_id, self._sample_start, self._sample_verified,
                 time.monotonic_ns() // 1000, raw_size, len(body)))))

@@ -3,7 +3,7 @@ import { util } from '@kit.ArkTS';
 import { PermissionCatalog } from './NativeDraft';
 import { Approval } from './Approval';
 import { DeviceBinding } from './DeviceBinding';
-import { GatewayHttp } from './GatewayHttp';
+import { GatewayHttp, GatewayOperation } from './GatewayHttp';
 import { ArchiveAccount, ArchiveObject, OfflineArchive } from './OfflineArchive';
 import { OnlineReader, ReaderSnapshot, SessionTarget, SideThread } from './OnlineReader';
 import { childId } from './ProjectTools';
@@ -112,10 +112,10 @@ export class NativeCommands {
     return this.current() && !proof.denied && !!proof.binding && proof.page?.session === proof.verifiedSession &&
       (proof.sideParent ? proof.sideEditable : proof.canCompose) && this.account.status === 'valid';
   }
-  private async verify(proof: ReaderSnapshot, forSend: boolean = false): Promise<ReaderSnapshot> {
+  private async verify(proof: ReaderSnapshot, forSend: boolean = false, operation?: GatewayOperation): Promise<ReaderSnapshot> {
     if (!this.valid(proof)) { throw new Error('当前会话不可写'); }
-    const fresh = proof.sideParent ? await this.reader.sideWriteProof(proof, forSend) :
-      await this.reader.recent(proof.verifiedSession, proof.listOffset, undefined, forSend);
+    const fresh = proof.sideParent ? await this.reader.sideWriteProof(proof, forSend, operation) :
+      await this.reader.recent(proof.verifiedSession, proof.listOffset, undefined, forSend, undefined, operation);
     if (!fresh || !this.valid(proof) || !sameWriter(proof, fresh)) { throw new Error('当前会话已变化'); }
     return fresh;
   }
@@ -135,14 +135,16 @@ export class NativeCommands {
     finally { NativeCommands.busy.delete(key); }
   }
   private async dispatch(proof: ReaderSnapshot, path: string, body: ArchiveObject,
-    enter: () => Promise<boolean>, receipt: (wire: ArchiveObject) => Promise<string>): Promise<string> {
+    enter: () => Promise<boolean>, receipt: (wire: ArchiveObject) => Promise<string>, operation?: GatewayOperation): Promise<string> {
     const cookie = DeviceBinding.cookies(this.base);
-    const csrf = await this.reader.commandAccess(proof, cookie);
+    const csrf = await this.reader.commandAccess(proof, cookie, operation);
     const active = (): boolean => this.valid(proof) && !!cookie && DeviceBinding.cookies(this.base) === cookie;
     if (!active() || !await enter()) { return 'blocked'; }
     try {
       if (!active()) { return 'unknown'; }
-      const result = await this.http.json(this.base, path, cookie, JSON.stringify(body), { 'X-CSRF-Token': csrf }) as ArchiveObject;
+      operation?.mark('dispatch');
+      const result = await this.http.json(this.base, path, cookie, JSON.stringify(body), { 'X-CSRF-Token': csrf }, operation) as ArchiveObject;
+      operation?.mark('receipt');
       if (!active() || !result) { return 'unknown'; }
       return await receipt(result);
     } catch { return 'unknown'; }
@@ -332,12 +334,15 @@ export class NativeCommands {
   // A side submission has its own receipt namespace. A root submission
   // moves its exact saved input to 'checking' in the same CAS as the claim.
   async send(proof: ReaderSnapshot, body: ArchiveObject, claim: () => Promise<boolean>,
-    settle: (status: string) => Promise<boolean>, queued: boolean = false, check: boolean = false): Promise<string> {
+    settle: (status: string) => Promise<boolean>, queued: boolean = false, check: boolean = false,
+    operation?: GatewayOperation): Promise<string> {
     const payload = commandCopy(body), id = payload['id'] as string, mode = payload['mode'] as string;
     if (!childId.test(id) || !['send', 'queue', 'steer'].includes(mode) ||
         typeof payload['text'] !== 'string' || (payload['text'] as string).length > 100000) { return 'blocked'; }
     return this.once(proof, async (): Promise<string> => {
-      const fresh = await this.verify(proof, true), target = new SessionTarget(fresh.verifiedSession);
+      operation?.mark('verify');
+      const fresh = await this.verify(proof, true, operation), target = new SessionTarget(fresh.verifiedSession);
+      operation?.mark('verified');
       const side = !!fresh.sideParent;
       if (!check && (side ? fresh.sideTurn !== proof.sideTurn || !fresh.sideModes.includes(mode) :
           fresh.activeTurn !== proof.activeTurn || !fresh.modes.includes(mode) ||
@@ -349,6 +354,7 @@ export class NativeCommands {
         const accepted = ['accepted', 'queued', 'sent', 'delivered', 'ready'].includes(status);
         if (!accepted && !['rejected', 'failed', 'withdrawn', 'cancelled'].includes(status)) { return 'unknown'; }
         if (!await settle(accepted ? 'confirmed' : 'failed')) { return 'unknown'; }
+        operation?.mark('settled');
         return accepted ? 'submitted' : 'review';
       };
       if (!side && mode === 'send') {
@@ -358,7 +364,7 @@ export class NativeCommands {
         path = this.route(target, 'delivery') + '&id=' + id + '&account=' + fresh.draftAccount +
           '&gatewayId=' + encodeURIComponent(this.account.gateway);
         const cookie = DeviceBinding.cookies(this.base);
-        const receipt = await this.http.json(this.base, path, cookie) as ArchiveObject;
+        const receipt = await this.http.json(this.base, path, cookie, undefined, {}, operation) as ArchiveObject;
         if (!this.valid(fresh) || !cookie || cookie !== DeviceBinding.cookies(this.base) ||
             receipt['deliveryVersion'] !== 1 || receipt['account'] !== fresh.draftAccount) { return 'blocked'; }
         if (check || receipt['status'] !== 'notFound') {
@@ -380,7 +386,7 @@ export class NativeCommands {
           verified(rows[0]['status'] as string) : 'unknown';
       }
       return this.dispatch(fresh, path, payload, claim, async (wire: ArchiveObject): Promise<string> =>
-        wire['id'] === id ? verified(wire['status'] as string) : 'unknown');
+        wire['id'] === id ? verified(wire['status'] as string) : 'unknown', operation);
     });
   }
 }

@@ -29,7 +29,8 @@ async function fixture(t) {
   const data = { active: true, calls: [], cookie: 'test-cookie', sql, origin, access: true };
   class GatewayHttp {
     cancel() {}
-    async json(base, path, cookie, body, headers) {
+    async json(base, path, cookie, body, headers, operation) {
+      if (data.samples) data.samples.push(operation);
       assert.equal(base, origin);
       assert.equal(cookie, data.cookie);
       if (body) assert.deepEqual({...headers}, { 'X-CSRF-Token': 'fixture-csrf' });
@@ -500,5 +501,29 @@ test('A08 A09 typed follow-up is scoped to a claimed send and survives accepted 
   panel.following='private';panel.followingOwner=proof;
   next.fields.text='';assert(!panel.takeFollowing({...proof,draftAccount:digest('f')},next));assert.equal(next.fields.text,'');
   await transfer.release();
+ }
+});
+
+test('A08 A09 a send sample covers the preflight and unique write, receipt loss cannot produce a settlement',async t=>{
+ for(const side of [false,true])for(const lost of [false,true]){
+  const f=await fixture(t),events=[];
+  const transfer=side?f.sideEditor():(await f.open()).transfer;
+  if(side)await transfer.open('','');
+  const editor=side?transfer:transfer.input();
+  editor.fields.text='sample';
+  if(side)await transfer.save();else await editor.store();
+  const op={mark:event=>events.push(event)};
+  f.samples=[];
+  f.respond=async({body})=>{
+   if(!body)return {deliveryVersion:1,account:f.proof.draftAccount,status:'notFound',ready:true};
+   if(lost)throw Error('lost receipt');
+   return {id:body.id,status:'accepted'};
+  };
+  const result=await transfer.submit('send',()=>op.mark('claimed'),op);
+  assert.equal(result,lost?'unknown':side?'confirmed':'submitted');
+  assert.deepEqual(events,['verify','verified','claimed','dispatch',...(lost?[]:['receipt','settled'])]);
+  assert.equal(f.samples.length,side?1:2);
+  assert(f.samples.every(sample=>sample===op));
+  assert.equal(f.posts().length,1);await transfer.release();
  }
 });

@@ -1,5 +1,5 @@
 import { util } from '@kit.ArkTS';
-import { GatewayHttp } from './GatewayHttp';
+import { GatewayHttp, GatewayOperation } from './GatewayHttp';
 import { DeviceBinding } from './DeviceBinding';
 import { NativeCommands, sameWriter } from './NativeCommands';
 import { Digest } from './Digest';
@@ -274,7 +274,8 @@ export class DraftTransfer {
       return await commands.composerAction(proof, action, objective);
     } finally { this.submitting = false; }
   }
-  async submit(mode: string, claimed?: (preview: string, count: number) => void): Promise<string> {
+  async submit(mode: string, claimed?: (preview: string, count: number) => void,
+    operation?: GatewayOperation): Promise<string> {
     const model = this.editor, proof = this.opened;
     const commands = this.commands, queued = mode === 'pending' || mode === 'check';
     if (!commands || !model || !proof || !this.active() || this.submitting || (!queued && !model.allows(mode))) {
@@ -293,7 +294,7 @@ export class DraftTransfer {
         payload['id'] = id;
         const result = await commands.send(proof, payload, async (): Promise<boolean> => {
           attempted = await model.claim(id, body, revision, true); return attempted;
-        }, (status: string) => model.settle(id, status), true, mode === 'check');
+        }, (status: string) => model.settle(id, status), true, mode === 'check', operation);
         if (result !== 'blocked') { await this.release(); }
         return result;
       }
@@ -331,7 +332,7 @@ export class DraftTransfer {
           catch { /* Presentation cannot affect the ledger. */ }
         }
         return attempted;
-      }, (status: string) => model.settle(id, status));
+      }, (status: string) => model.settle(id, status), false, false, operation);
       if (!attempted && (result === 'blocked' || result === 'waiting')) { return result; }
       await this.release();
       return result === 'blocked' || result === 'waiting' ? 'unknown' : result;

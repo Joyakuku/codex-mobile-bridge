@@ -5,7 +5,7 @@ import { DeliverySettings } from './DeliverySettings';
 import { Approval, liveApprovals } from './Approval';
 import { childId, ProjectDownload, ProjectRequest, ProjectResponse, ProjectView } from './ProjectTools';
 import { DeviceBinding } from './DeviceBinding';
-import { GatewayHttp } from './GatewayHttp';
+import { GatewayHttp, GatewayOperation } from './GatewayHttp';
 import { OfflineArchive, ArchiveAccount, ArchiveObject } from './OfflineArchive';
 import { completeReadingBody, eventSummary, readingDestination, readingPath, ReadingBlock, ReadingFile, ReadingPage, ReadingRoute, ReadingRow } from './ArchiveReader';
 
@@ -585,10 +585,12 @@ export class OnlineReader {
       !!cookie && DeviceBinding.cookies(this.base) === cookie && this.allowsStream(proof);
     if (!current()) { return 403; }
     const target = new SessionTarget(proof.verifiedSession), identity = new ReaderSnapshot();
+    const operation = GatewayHttp.begin('stream');
     let csrf = '', supported = false;
     const get = async (path: string): Promise<ArchiveObject> => {
       if (!current()) { throw new Error('已取消'); }
-      const data = await this.http.json(this.base, path, cookie) as ArchiveObject;
+      const data = await (operation ? this.http.json(this.base, path, cookie, undefined, {}, operation) :
+        this.http.json(this.base, path, cookie)) as ArchiveObject;
       if (!current()) { throw new Error('已取消'); }
       if (path === '/api/auth') {
         csrf = value(data, 'csrf');
@@ -619,11 +621,11 @@ export class OnlineReader {
       const family = target.provider.split(':')[0];
       const spec: ArchiveObject = { 'kind': 'session', 'provider': family,
         'entry': target.entry === family ? '' : target.entry, 'host': target.host, 'id': target.id };
-      ready();
+      ready(); operation?.mark('subscribeStart');
       const response = await stream.request(this.base, '/api/updates', cookie, 1024 * 1024, (data: ArrayBuffer) => {
         if (!current()) { throw new Error('会话已变化'); }
         consume(data);
-      }, JSON.stringify({ 'specs': [spec] } as ArchiveObject), { 'X-CSRF-Token': csrf });
+      }, JSON.stringify({ 'specs': [spec] } as ArchiveObject), { 'X-CSRF-Token': csrf }, operation);
       return current() ? response.status : 403;
     } catch (error) {
       if (!current()) { return 403; }
@@ -1217,8 +1219,8 @@ export class OnlineReader {
       'syncedAt': page.synced, 'rows': rows, 'turns': [] } as ArchiveObject));
   }
   async recent(session: string, offset: number = 0, preview?: StartupPreview,
-    forSend: boolean = false, showBody?: (page: ReadingPage) => void): Promise<ReaderSnapshot | null> {
-    return this.readVerified(new ReadingRoute('recent', session), null, false, offset, null, preview, -1, forSend, showBody);
+    forSend: boolean = false, showBody?: (page: ReadingPage) => void, operation?: GatewayOperation): Promise<ReaderSnapshot | null> {
+    return this.readVerified(new ReadingRoute('recent', session), null, false, offset, null, preview, -1, forSend, showBody, operation);
   }
   // Return only the CSRF value for this immediate operation. It never enters
   // a snapshot, archive, script or log.
@@ -1255,13 +1257,14 @@ export class OnlineReader {
       cookie, JSON.stringify({ 'activate': true }), { 'X-CSRF-Token': csrf }) as ArchiveObject;
     return current() && result['ok'] === true && result['connected'] === true;
   }
-  async commandAccess(proof: ReaderSnapshot, cookie: string): Promise<string> {
+  async commandAccess(proof: ReaderSnapshot, cookie: string, operation?: GatewayOperation): Promise<string> {
     const ticket = this.generation, identity = new ReaderSnapshot();
     const current = (): boolean => this.generation === ticket && this.selected() && DeviceBinding.cookies(this.base) === cookie;
     let csrf = '';
     const enabled = await this.authenticate(cookie, async (path: string): Promise<ArchiveObject> => {
       if (!current()) { throw new Error('已取消'); }
-      const auth = await this.http.json(this.base, path, cookie) as ArchiveObject;
+      const auth = await (operation ? this.http.json(this.base, path, cookie, undefined, {}, operation) :
+        this.http.json(this.base, path, cookie)) as ArchiveObject;
       csrf = value(auth, 'csrf');
       return auth;
     }, identity);
@@ -1502,7 +1505,7 @@ export class OnlineReader {
   }
   // Writes additionally require a current parent permission, not just an
   // earlier directory grant. A separate child reader owns this cancellation.
-  async sideWriteProof(original: ReaderSnapshot, forSend: boolean = false): Promise<ReaderSnapshot | null> {
+  async sideWriteProof(original: ReaderSnapshot, forSend: boolean = false, operation?: GatewayOperation): Promise<ReaderSnapshot | null> {
     const root = this.sideRoot, thread = this.side;
     if (!root || !thread || !this.permitsSide(root) || original.binding !== this.binding ||
         original.sideParent !== thread.parent || original.verifiedSession !== thread.session ||
@@ -1513,11 +1516,11 @@ export class OnlineReader {
     this.checkingParent = parent;
     const ticket = this.generation;
     try {
-      const grant = await parent.recent(root.verifiedSession, root.listOffset, undefined, forSend);
+      const grant = await parent.recent(root.verifiedSession, root.listOffset, undefined, forSend, undefined, operation);
       if (!grant || ticket !== this.generation || !this.permitsSide(grant) ||
           grant.verifiedSession !== root.verifiedSession || grant.directory !== root.directory ||
           grant.draftAccount !== root.draftAccount || grant.draftGateway !== root.draftGateway) { return null; }
-      return await this.recent(original.verifiedSession, original.listOffset, undefined, forSend);
+      return await this.recent(original.verifiedSession, original.listOffset, undefined, forSend, undefined, operation);
     } finally { if (this.checkingParent === parent) { this.checkingParent = null; } }
   }
   async sideModels(proof: ReaderSnapshot, refresh: boolean): Promise<ArchiveObject> {
@@ -1935,7 +1938,7 @@ export class OnlineReader {
   }
   private async readVerified(route: ReadingRoute, parent: ReaderSnapshot | null, startup: boolean,
     offset: number, prior: ReaderSnapshot | null, preview?: StartupPreview, fileIndex: number = -1, forSend: boolean = false,
-    showBody?: (page: ReadingPage) => void): Promise<ReaderSnapshot | null> {
+    showBody?: (page: ReadingPage) => void, operation?: GatewayOperation): Promise<ReaderSnapshot | null> {
     const session = route.session;
     this.cancel();
     const ticket = this.generation, result = new ReaderSnapshot();
@@ -1944,7 +1947,8 @@ export class OnlineReader {
     const current = (): boolean => ticket === this.generation && this.selected() && DeviceBinding.cookies(this.base) === cookie;
     const get = async (path: string): Promise<ArchiveObject> => {
       if (!current()) { throw new Error('已取消'); }
-      const response = await this.http.json(this.base, path, cookie) as ArchiveObject;
+      const response = await (operation ? this.http.json(this.base, path, cookie, undefined, {}, operation) :
+        this.http.json(this.base, path, cookie)) as ArchiveObject;
       if (!current()) { throw new Error('已取消'); }
       return response;
     };

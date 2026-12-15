@@ -113,6 +113,27 @@ class DownloadHttpTests(unittest.TestCase):
         self.assertEqual((raw, sent), (len(data), len(data)))
         self.assertNotIn('X-Bridge-Sample', self.get(auth, path)[1])
 
+    def test_sample_connection_is_per_handler_and_only_counts_authorized_samples(self):
+        auth = self.login()
+        sample = {'X-Bridge-Sample': 'd' * 16}
+        path = '/api/display-preferences'
+        self.assertNotIn('X-Bridge-Connection', self.get(sample, path)[1])
+        from contextlib import closing
+        with closing(self.private_connection(10)) as connection:
+            values = []
+            for headers in ({**auth, **sample}, auth, {**auth, **sample}):
+                connection.request('GET', path, headers=headers)
+                response = connection.getresponse()
+                response.read()
+                self.assertEqual(response.status, 200)
+                values.append(response.getheader('X-Bridge-Connection'))
+        self.assertRegex(values[0], r'^[a-f0-9]{16},1$')
+        self.assertIsNone(values[1])
+        self.assertEqual(values[2], values[0][:-1] + '2')
+        other = self.get({**auth, **sample}, path)[1]['X-Bridge-Connection']
+        self.assertRegex(other, r'^[a-f0-9]{16},1$')
+        self.assertNotEqual(other, values[0])
+
     def test_image_revalidation_requires_live_grant_and_exact_snapshot(self):
         path = self.root / 'sample.png'
         path.write_bytes(self.data)

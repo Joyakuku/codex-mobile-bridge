@@ -3,7 +3,7 @@ import { util } from '@kit.ArkTS';
 import { Approval } from './Approval';
 import { Digest } from './Digest';
 import { DeviceBinding } from './DeviceBinding';
-import { GatewayHttp } from './GatewayHttp';
+import { GatewayHttp, GatewayOperation } from './GatewayHttp';
 import { DraftFile, DraftFields, ModelCatalog, ModelOption } from './NativeDraft';
 import { CommandLedger, NativeCommands, sameWriter } from './NativeCommands';
 import { ArchiveAccount, ArchiveObject, OfflineArchive } from './OfflineArchive';
@@ -257,7 +257,8 @@ export class SideTransfer {
     this.saving = this.flush();
     try { return await this.saving; } finally { this.saving = null; }
   }
-  async submit(mode: string, claimed?: (preview: string, count: number) => void): Promise<string> {
+  async submit(mode: string, claimed?: (preview: string, count: number) => void,
+    operation?: GatewayOperation): Promise<string> {
     if (this.closed || this.submitting || this.attempted || this.checking() || !this.modes.includes(mode)) { return 'blocked'; }
     this.submitting = true;
     try {
@@ -295,7 +296,7 @@ export class SideTransfer {
           if (status === 'confirmed' && draft?.['revision'] === stamp) { data['sideDraft'] = null; }
           return true;
         });
-      });
+      }, false, false, operation);
       return result === 'submitted' ? 'confirmed' : result;
     } catch { return this.attempted ? 'unknown' : 'blocked'; }
     finally { this.submitting = false; }

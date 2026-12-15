@@ -674,6 +674,7 @@ export struct WorkspacePage {
   private async read(key: string, opening: boolean = false): Promise<void> {
     if (!this.canNavigate() || this.directoryBusy || !this.model.contains(key)) { return; }
     this.directoryEpoch++;
+    const operation = GatewayHttp.begin('open');
     const cached = opening && this.startupPage?.session === key ? this.startupPage : null;
     this.dismiss();
     if (cached) { this.startupPage = cached; }
@@ -696,8 +697,8 @@ export struct WorkspacePage {
         (page: ReadingPage) => {
           if (revision !== this.generation || !this.loading || this.selection !== key || page.session !== key ||
               this.proof || this.startupPage || this.awaitingConnection || !this.model.contains(key)) { return; }
-          this.bodyPreview = page;
-        });
+          this.bodyPreview = page; operation?.mark('preview');
+        }, operation);
       if (revision !== this.generation || this.selection !== key) { return; }
       if (!response || response.denied) {
         if (response?.identityRejected) { this.reject(); } else { this.error = '无法确认当前会话，请重新选择'; }
@@ -711,7 +712,7 @@ export struct WorkspacePage {
         this.error = '会话已变化，请重新选择'; return;
       }
       else {
-        this.metrics?.mark('在线页已核对', this.attempt);
+        operation?.mark('ready'); this.metrics?.mark('在线页已核对', this.attempt);
         this.registerSelection(key);
         if (!opening) { this.unread(key); }
 
@@ -722,6 +723,7 @@ export struct WorkspacePage {
         this.error = '无法读取对话，请重试'; this.previewOffline = !!cached && this.startupPreview();
       }
     } finally {
+      operation?.mark('closed');
       if (revision === this.generation) {
         if (!this.previewOffline) { this.clearPreview(); }
         this.loading = false;

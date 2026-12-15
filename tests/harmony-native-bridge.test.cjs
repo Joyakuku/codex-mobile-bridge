@@ -217,3 +217,40 @@ test('Private network diagnostics bound the journal, validate timing and drop la
  const late=get();Http.diagnostics(0);await late;
  assert(!Http.report().includes('GET'));await get();assert(!requests.at(-1).headers['X-Bridge-Sample']);
 });
+
+test('Detailed operation samples preserve overlapping callers, hide arbitrary fields and expire on opt-out',async()=>{
+ const {http,context,requests}=httpFixture(),Http=context.GatewayHttp;
+ const base='https://gateway.example.ts.net',path='/api/sessions/private/sync?mode=recent&key=private';
+ let time=1,count=0;
+ context.systemDateTime={getUptime:()=>++time,TimeType:{STARTUP:0}};
+ context.util.generateRandomUUID=()=>String(++count).padStart(16,'0')+'b'.repeat(16);
+ for(const level of [0,1]){Http.diagnostics(level);assert.equal(Http.begin('open'),undefined);}
+ Http.diagnostics(2);
+ assert.equal(Http.begin('secret'),undefined);
+ const main=Http.begin('main'),side=Http.begin('side');
+ assert.notEqual(main.id,side.id);side.mark('private');main.mark('feedback');
+ const submit=op=>http.json(base,path,'s=fixture',undefined,{},op);
+ const create=context.rcp.createSession;
+ context.rcp.createSession=options=>{
+  const session=create(options),fetch=session.fetch;
+  session.fetch=async request=>{
+   const response=await fetch(request),id=request.headers['X-Bridge-Sample'];
+   response.headers={'x-bridge-sample':id+',1000,1020,1500,11,11','X-Bridge-Connection':'abcdef1234567890,3'};
+   return response;
+  };return session;
+ };
+ await Promise.all([submit(side),submit(main)]);
+ const report=Http.report(),lines=report.split('\n').filter(line=>line.startsWith('GET '));
+ assert.equal(lines.length,2);
+ for(const [n,op] of [side,main].entries()){
+  assert(lines[n].includes('op='+op.id+' conn=abcdef1234567890,3 gw_us=1000,20,480'));
+  assert(lines[n].includes('id='+requests[n].headers['X-Bridge-Sample']));
+  assert(!Object.values(requests[n].headers).includes(op.id));
+ }
+ assert.doesNotMatch(report,/secret|private|fixture|gateway|ts.net/);
+ Http.diagnostics(0);Http.diagnostics(2);
+ main.mark('receipt');await submit(side);
+ assert.doesNotMatch(Http.report(),/op=|OP /);
+ context.util.generateRandomUUID=()=>{throw Error('timing unavailable');};
+ assert.equal(Http.begin('main'),undefined);await submit(main);
+});

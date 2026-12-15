@@ -1,3 +1,4 @@
+import { GatewayHttp } from '../services/GatewayHttp';
 import { sameWriter } from '../services/NativeCommands';
 import { common } from '@kit.AbilityKit';
 import { DraftTransfer } from '../services/DraftTransfer';
@@ -279,15 +280,20 @@ export struct ConversationInput {
   private async submitEditor(mode: string): Promise<void> {
     const session = this.transferDraft;
     if (!session || this.openingDraft || !this.editingDraft || !this.workspaceCurrent()) { return; }
+    const operation = GatewayHttp.begin(mode === 'check' ? 'check' : 'main');
     this.openingDraft = true;
     this.submitStatus = mode === 'check' ? '正在核对回执' : mode === 'queue' ? '正在请求排队' :
       mode === 'steer' ? '正在提交补充' : '发送中，等待电脑确认';
+    operation?.mark('feedback');
     try {
       if (!await this.flushEditor() || session !== this.transferDraft || !this.workspaceCurrent()) { return; }
+      operation?.mark('saved');
       const proof = this.current();
       const status = await session.submit(mode, (preview, count) => {
+        operation?.mark('claimed');
         if (session === this.transferDraft) { this.showPending(proof, preview, count); }
-      });
+      }, operation);
+      operation?.mark(status);
       if (session !== this.transferDraft) { return; }
       if (status === 'blocked' || status === 'waiting') {
         this.toast(status === 'waiting' ? '会话暂时无法接收新消息。输入已保留，请稍后再发' :
