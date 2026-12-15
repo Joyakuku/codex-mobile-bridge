@@ -108,6 +108,26 @@ test('explicit open replaces only a typed missing cached PTY',async()=>{
   assert.equal(f.panel.running,true);
 });
 
+test('Harmony never replaces a missing PTY until a second gesture and discards old keystrokes',async()=>{
+  const {f}=cachedTerminal(),requests=[],p=f.panel;
+  f.context.window.AssistantSurface={enabled:true};
+  p.input.value='未提交的草稿';p.operations=[{id:'stale',data:'previous',sent:true}];
+  p.workbench.request=async(url,body)=>{
+    requests.push({url,body});
+    if(requests.length===1)throw Object.assign(Error('gone'),{status:404,code:'terminal_missing'});
+    return {mode:'pty',running:true,cursor:0};
+  };
+  await p.load();
+  assert.equal(p.id,'pty-id');assert.equal(p.running,false);assert.equal(p.send.disabled,true);
+  assert.equal(p.reopen.textContent,'新建终端');assert.equal(p.term.options.disableStdin,true);
+  assert.equal(requests.length,1);assert.equal(requests[0].body,undefined);
+  f.context.window.CodeAssistantNative={canWrite:()=>false};await p.restart();assert.equal(requests.length,1);
+  f.context.window.CodeAssistantNative.canWrite=()=>true;
+  await Promise.all([p.restart(),p.restart()]);
+  assert.notEqual(p.id,'pty-id');assert.equal(p.input.value,'未提交的草稿');assert.equal(p.operations.length,0);
+  assert.deepEqual(requests.map(row=>row.body?.action),[undefined,undefined,'open']);
+});
+
 test('cached PTY auth, missing thread and network failures never create a replacement',async()=>{
   for(const error of [
     Object.assign(Error('unauthorized'),{status:401}),

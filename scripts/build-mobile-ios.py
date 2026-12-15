@@ -13,21 +13,20 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_PATHS = ('mobile/ios', 'mobile/shared/web', 'mobile/shared/cloud', 'native/bridge-vnt', 'web', 'scripts/build-offline-shell.py',
+SOURCE_PATHS = ('mobile/ios', 'mobile/shared/web', 'mobile/harmony/tsnet', 'web', 'scripts/build-offline-shell.py',
                 'scripts/build_dependencies.py', 'scripts/build-dependencies.json',
-                'scripts/build-mobile-cloud-prototype.py', 'scripts/native_build_paths.py',
+                'scripts/build-mobile-tsnet.py',
                 'bridge/api/assets.py', 'bridge/resources.py', 'bridge/__init__.py', 'bridge/api/__init__.py',
                 'mobile/README.md', 'mobile/NOTICE.md', 'mobile/licenses',
                 'LICENSE', 'NOTICE', 'README.md')
 REQUIRED_SOURCES = ('mobile/ios/BridgePreview.xcodeproj/project.pbxproj',
                     'scripts/build_dependencies.py', 'scripts/build-dependencies.json',
                     'mobile/ios/BridgePreview/Info.plist',
-                    'mobile/ios/BridgePreview/CloudAccount.swift', 'mobile/shared/cloud/Cargo.toml',
-                    'mobile/shared/cloud/Cargo.lock', 'mobile/shared/cloud/LICENSE.upstream',
-                    'native/bridge-vnt/Cargo.toml', 'native/bridge-vnt/Cargo.lock', 'native/bridge-vnt/src/lib.rs',
-                    'native/bridge-vnt/vendor/vnt-core/Cargo.toml', 'native/bridge-vnt/vendor/vnt-core/LICENSE',
-                    'native/bridge-vnt/upstream.json',
-                    'scripts/build-mobile-cloud-prototype.py', 'scripts/native_build_paths.py',
+                    'mobile/ios/BridgePreview/CloudAccount.swift', 'mobile/harmony/tsnet/go.mod',
+                    'mobile/harmony/tsnet/go.sum', 'mobile/harmony/tsnet/LICENSE.tailscale',
+                    'mobile/harmony/tsnet/main.go', 'mobile/harmony/tsnet/store.go',
+                    'mobile/harmony/tsnet/route.go', 'mobile/harmony/tsnet/tunnel.go',
+                    'scripts/build-mobile-tsnet.py',
                     'mobile/shared/web/channel-link.js', 'mobile/shared/web/mobile-ui.js', 'mobile/shared/web/mobile-clipboard.js',
                     'mobile/shared/web/mobile-system-bars.js', 'mobile/shared/web/mobile-offline.js',
                     'mobile/ios/BridgePreview/OfflineArchive.swift',
@@ -74,7 +73,7 @@ def verify_app(app, version, build):
         subprocess.run(['xcrun', 'lipo', str(executable), '-verify_arch', 'arm64'], check=True)
     for name in ('channel-link.js', 'mobile-ui.js', 'mobile-clipboard.js', 'mobile-system-bars.js', 'mobile-offline.js',
                  'offline-shell/manifest.json', 'offline-shell/index.html', 'offline-shell/bootstrap.js', 'offline-shell/app.js',
-                 'codex.png', 'claude.png', 'deepseek.png', 'zcode.png', 'LICENSE', 'NOTICE', 'LICENSE.upstream', 'VNT-Apache-2.0.txt', 'Mobile-NOTICE.md'):
+                 'codex.png', 'claude.png', 'deepseek.png', 'zcode.png', 'LICENSE', 'NOTICE', 'LICENSE.tailscale'):
         if not (app/name).is_file():
             raise RuntimeError('Missing iOS resource: '+name)
     info = plistlib.loads((app/'Info.plist').read_bytes())

@@ -131,3 +131,26 @@ test('the shared history transfer task completes against the production Harmony 
   await manager.dismiss();assert.equal((await f.command('transferTaskLoad',{})).task.dismissed,true);
  }finally{f.close();}
 });
+
+test('Native picture preview reads only committed in-scope bytes and discards cancelled, corrupt and cleared chunks',async()=>{
+ const f=await fixture();
+ try{
+  const data=Buffer.alloc(524311,42),event={...record().event,kind:'attachment',version:hash(data),bytes:data.length,mediaType:'image/png',attachmentKey:'picture'};
+  const target={sessionId:event.sessionId,turnId:event.turnId,attachmentKey:event.attachmentKey};
+  const preview=(ref=target,current=()=>true)=>f.transfer.previewImage(f.account,ref,current);
+  await stage(f,data,event);
+  assert.equal(await preview(),null);
+  assert.equal((await f.transfer.commit(f.account,event,true,()=>true)).saved,true);
+  assert.deepEqual(Buffer.from(await preview()),data);
+  assert.equal(await f.transfer.previewImage(f.account,target,()=>true,'0'.repeat(64)),null);
+  assert.equal(await f.transfer.previewRetained(f.account,target,event.version,()=>true),true);
+  assert.equal(await f.transfer.previewRetained(f.account,target,event.version,()=>false),false);
+  assert.equal(await preview({...target,sessionId:'other'}),null);
+  assert.equal(await preview({...target,turnId:'other'}),null);
+  let checks=0;assert.equal(await preview(target,()=>++checks<4),null);
+  f.sql.prepare('UPDATE chunks SET data=zeroblob(length(data)) WHERE part=1').run();
+  assert.equal(await preview(),null);
+  await f.archive.clear(f.account,0,500);assert.equal(await preview(),null);
+  assert.equal(await f.transfer.previewRetained(f.account,target,event.version,()=>true),false);
+ }finally{f.close();}
+});

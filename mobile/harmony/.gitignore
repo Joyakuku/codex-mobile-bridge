@@ -7,3 +7,4 @@ local.properties
 *.p12
 *.p7b
 *.cer
+/entry/libs/arm64-v8a/libbridge_tsnet.so

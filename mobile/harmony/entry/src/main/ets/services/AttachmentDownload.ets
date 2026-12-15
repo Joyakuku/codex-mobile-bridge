@@ -4,7 +4,6 @@ import { util } from '@kit.ArkTS';
 import { GatewayHttp, GatewayResponse } from './GatewayHttp';
 import { GatewayUrl } from './GatewayUrl';
 import { DeviceBinding } from './DeviceBinding';
-import { CloudScope } from './CloudScope';
 import { Digest } from './Digest';
 
 export class DownloadState {
@@ -30,6 +29,13 @@ export class AttachmentDownload {
   private identity: string = '';
   private etag: string = '';
   private generation: number = 0;
+  private saving: boolean = false;
+  static identityFor(gateway: string, identity: string): Promise<string> {
+    return Digest.sha256(new util.TextEncoder().encodeInto(gateway + '\n' + identity));
+  }
+  belongs(base: string, identity: string): boolean {
+    return !!this.route && !!identity && this.address === base && this.identity === identity;
+  }
   private changed: (state: DownloadState) => void;
   constructor(changed: (state: DownloadState) => void) { this.changed = changed; }
   static accepts(value: string, base: string): boolean {
@@ -56,7 +62,7 @@ export class AttachmentDownload {
   private publish(): void { this.changed(this.state); }
   private path(): string { return this.directory + '/attachment.part'; }
   private checkpoint(): void {
-    if (!this.directory || !this.route) { return; }
+    if (!this.directory || !this.route || !this.identity) { return; }
     const record: DownloadCheckpoint = { version: 1, address: this.address, route: this.route, identity: this.identity, etag: this.etag, state: this.state };
     const file = fileIo.openSync(this.directory + '/attachment.json.tmp', fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
     try { fileIo.writeSync(file.fd, JSON.stringify(record)); } finally { fileIo.closeSync(file); }
@@ -76,7 +82,8 @@ export class AttachmentDownload {
         fileIo.statSync(this.path()).size !== state.bytes || (state.bytes > 0 && state.phase !== 'complete' && !AttachmentDownload.strong(row.etag))) { throw new Error('记录损坏'); }
       this.address = base; this.route = row.route; this.identity = row.identity; this.etag = row.etag;
       this.state = state; this.state.name = AttachmentDownload.filename('attachment; filename="' + state.name.replace(/"/g, '') + '"');
-      this.state.phase = state.phase === 'complete' && state.bytes === state.total ? 'complete' : 'paused'; this.state.speed = 0;
+      this.state.phase = state.phase === 'complete' && state.bytes === state.total ? 'complete' : 'paused';
+      this.state.speed = 0;
       this.publish();
     } catch { this.cancel(); }
   }
@@ -87,45 +94,63 @@ export class AttachmentDownload {
   }
   pause(): void {
     if (this.state.phase !== 'running') { return; }
-    this.generation++; this.http.cancel(); this.state.phase = 'paused'; this.state.speed = 0; this.checkpoint(); this.publish();
+    this.generation++; this.http.cancel(); this.state.phase = 'paused'; this.state.speed = 0;
+    try { this.checkpoint(); } catch { this.state.error = '无法保存下载进度，请检查存储空间'; }
+    this.publish();
   }
   cancel(): void {
     this.generation++; this.http.cancel();
     for (const name of ['attachment.part', 'attachment.json', 'attachment.json.tmp']) {
       if (this.directory) { try { fileIo.unlinkSync(this.directory + '/' + name); } catch {} }
     }
-    this.route = ''; this.state = new DownloadState(); this.state.phase = 'cancelled'; this.publish();
+    this.route = ''; this.address = ''; this.identity = ''; this.state = new DownloadState(); this.state.phase = 'cancelled'; this.publish();
   }
   private async authorize(base: string, cookie: string): Promise<string> {
     if (!cookie) { throw new Error('请先登录电脑网关'); }
     const auth = await this.http.json(base, '/api/auth', cookie) as DownloadAuth;
-    if (!auth.authenticated || DeviceBinding.cookies(base) !== cookie) { throw new Error('请重新登录原电脑后继续'); }
-    const scope = auth.sessionSync ? auth.sessionSync.gatewayId + '\n' + auth.sessionSync.identity : cookie;
-    return Digest.sha256(new util.TextEncoder().encodeInto(scope));
+    if (auth.authenticated !== true || DeviceBinding.cookies(base) !== cookie) { throw new Error('请重新登录原电脑后继续'); }
+    if (auth.sessionSync) {
+      if (!auth.sessionSync.gatewayId || !auth.sessionSync.identity) { throw new Error('无法核对下载身份'); }
+      return AttachmentDownload.identityFor(auth.sessionSync.gatewayId, auth.sessionSync.identity);
+    }
+    return Digest.sha256(new util.TextEncoder().encodeInto(cookie));
   }
-  async start(context: common.UIAbilityContext, value: string, base: string, disposition: string, total: number): Promise<void> {
-    if (['running', 'paused', 'complete'].includes(this.state.phase) || !AttachmentDownload.accepts(value, base)) { throw new Error('此下载不属于当前电脑附件'); }
+  async confirmIdentity(base: string): Promise<string> {
+    const cookie = DeviceBinding.cookies(base);
+    const identity = await this.authorize(base, cookie);
+    if (!cookie || DeviceBinding.cookies(base) !== cookie) { throw new Error('下载身份已变化'); }
+    return identity;
+  }
+  async start(context: common.UIAbilityContext, value: string, base: string, disposition: string, total: number,
+    expectedIdentity: string = ''): Promise<void> {
+    if (expectedIdentity && !/^[a-f0-9]{64}$/.test(expectedIdentity)) { throw new Error('无法核对下载身份'); }
     if (!this.directory) { this.init(context); }
-    this.cancel(); this.address = CloudScope.address(base); this.route = value.slice(base.length); this.etag = ''; this.identity = '';
+    if (['running', 'paused', 'complete'].includes(this.state.phase) || !AttachmentDownload.accepts(value, base)) { throw new Error('此下载不属于当前电脑附件'); }
+    if (this.saving) { throw new Error('请等待文件保存完成'); }
+    if (value.length > 12000) { throw new Error('下载地址过长'); }
+    this.cancel(); this.address = GatewayUrl.origin(base); this.route = value.slice(base.length); this.etag = ''; this.identity = expectedIdentity;
     this.state = new DownloadState(); this.state.name = AttachmentDownload.filename(disposition);
+    if (expectedIdentity && Number.isSafeInteger(total) && total >= 0) { this.state.total = total; }
     const file = fileIo.openSync(this.path(), fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC); fileIo.closeSync(file);
     await this.resume();
   }
   async resume(restart: boolean = false): Promise<void> {
-    if (!this.route || this.state.phase === 'running') { return; }
-    if (restart) {
-      const file = fileIo.openSync(this.path(), fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC); fileIo.closeSync(file);
-      this.state.bytes = 0; this.state.total = 0; this.state.restart = false; this.etag = '';
-    }
-    if (this.state.restart) { return; }
+    if (!this.route || !['idle', 'paused'].includes(this.state.phase) || (this.state.restart && !restart)) { return; }
     const generation = ++this.generation; this.state.phase = 'running'; this.state.error = ''; this.publish();
     const incoming = this.directory + '/incoming-' + generation;
     try {
-      const base = CloudScope.resolve(this.address), cookie = DeviceBinding.cookies(base);
+      const base = GatewayUrl.origin(this.address), cookie = DeviceBinding.cookies(base);
       const identity = await this.authorize(base, cookie);
       if (generation !== this.generation) { return; }
       if (this.identity && this.identity !== identity) { throw new Error('登录身份已变化，请取消后重新下载'); }
-      this.identity = identity; let sample = Date.now(), previous = this.state.bytes;
+      if (DeviceBinding.cookies(base) !== cookie) { throw new Error('登录状态已变化'); }
+      this.identity = identity;
+      if (restart) {
+        const file = fileIo.openSync(this.path(), fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC); fileIo.closeSync(file);
+        this.state.bytes = 0; this.state.total = 0; this.state.restart = false; this.etag = '';
+        this.checkpoint(); this.publish();
+      }
+      let sample = Date.now(), previous = this.state.bytes;
       do {
         const offset = this.state.bytes;
         if (offset > 0 && !AttachmentDownload.strong(this.etag)) { this.state.restart = true; throw new Error('服务器不支持续传，请重新下载'); }
@@ -161,7 +186,10 @@ export class AttachmentDownload {
         } else if (response.status === 200 && offset === 0) { total = received; }
         else if (!(response.status === 416 && offset === 0 && range === 'bytes */0' && received === 0)) { throw new Error('下载失败，请稍后继续'); }
         const length = AttachmentDownload.header(response, 'content-length');
-        if (!Number.isSafeInteger(total) || total > 1073741824 || (this.state.total && this.state.total !== total) ||
+        if (this.state.total && this.state.total !== total) {
+          this.state.restart = true; throw new Error('电脑上的文件大小已变化，请重新下载');
+        }
+        if (!Number.isSafeInteger(total) || total > 1073741824 ||
           (length && (!/^[0-9]+$/.test(length) || Number(length) !== received)) ||
           (AttachmentDownload.header(response, 'content-encoding') && AttachmentDownload.header(response, 'content-encoding') !== 'identity')) { throw new Error('附件长度无效'); }
         if (total > received && !AttachmentDownload.strong(etag)) { this.state.restart = true; throw new Error('服务器未提供安全续传标识'); }
@@ -182,9 +210,14 @@ export class AttachmentDownload {
         } finally { fileIo.closeSync(file); fileIo.closeSync(source); }
         this.state.bytes += received; this.state.total = total; this.etag = etag;
         const now = Date.now(); this.state.speed = (this.state.bytes - previous) * 1000 / Math.max(1, now - sample);
-        sample = now; previous = this.state.bytes; this.checkpoint(); this.publish();
+        sample = now; previous = this.state.bytes;
+        if (this.state.bytes < this.state.total) { this.checkpoint(); this.publish(); }
       } while (this.state.bytes < this.state.total && generation === this.generation);
-      if (generation === this.generation) { this.state.phase = 'complete'; this.state.speed = 0; this.checkpoint(); this.publish(); }
+      if (generation === this.generation) {
+        this.state.phase = 'complete'; this.state.speed = 0;
+        try { this.checkpoint(); } catch { this.state.error = '进度未能持久保存，请立即保存文件'; }
+        this.publish();
+      }
     } catch (error) {
       if (generation === this.generation) {
         this.state.phase = 'paused'; this.state.error = (error as Error).message || '下载中断，可继续下载';
@@ -192,15 +225,22 @@ export class AttachmentDownload {
       }
     } finally { try { fileIo.unlinkSync(incoming); } catch {} }
   }
-  async save(context: common.UIAbilityContext): Promise<void> {
+  async save(context: common.UIAbilityContext, current: () => boolean = () => true): Promise<void> {
+    if (this.saving || !current()) { return; }
     if (!this.route || this.state.phase !== 'complete') { throw new Error('下载未完成'); }
-    const generation = this.generation, base = CloudScope.resolve(this.address), cookie = DeviceBinding.cookies(base);
-    if (await this.authorize(base, cookie) !== this.identity || generation !== this.generation) { throw new Error('登录身份已变化'); }
-    const options = new picker.DocumentSaveOptions(); options.newFileNames = [this.state.name];
-    const selected = await new picker.DocumentViewPicker(context).save(options);
-    if (selected.length !== 1 || generation !== this.generation || DeviceBinding.cookies(base) !== cookie) { return; }
-    const target = fileIo.openSync(selected[0], fileIo.OpenMode.READ_WRITE);
-    try { fileIo.copyFileSync(this.path(), target.fd); } finally { fileIo.closeSync(target); }
-    this.cancel();
+    this.saving = true;
+    try {
+      const generation = this.generation, base = GatewayUrl.origin(this.address), cookie = DeviceBinding.cookies(base);
+      const valid = (): boolean => current() && generation === this.generation && DeviceBinding.cookies(base) === cookie &&
+        this.state.phase === 'complete' && this.state.bytes === this.state.total && fileIo.statSync(this.path()).size === this.state.bytes;
+      if (await this.authorize(base, cookie) !== this.identity || !valid()) { throw new Error('下载状态已变化'); }
+      const options = new picker.DocumentSaveOptions(); options.newFileNames = [this.state.name];
+      const selected = await new picker.DocumentViewPicker(context).save(options);
+      if (selected.length !== 1 || !valid()) { return; }
+      if (await this.authorize(base, cookie) !== this.identity || !valid()) { throw new Error('下载状态已变化'); }
+      const target = fileIo.openSync(selected[0], fileIo.OpenMode.READ_WRITE);
+      try { await fileIo.copyFile(this.path(), target.fd); } finally { fileIo.closeSync(target); }
+      if (generation === this.generation) { this.cancel(); }
+    } finally { this.saving = false; }
   }
 }

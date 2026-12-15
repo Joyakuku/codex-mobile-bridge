@@ -60,16 +60,6 @@ async function mobile(window,nativeImage){
     }
   }
 }
-async function harmony(window,nativeImage){
-  const file='assets/icon-light.svg';
-  const appMedia='mobile/harmony/AppScope/resources/base/media';
-  const entryMedia='mobile/harmony/entry/src/main/resources/base/media';
-  for(const layer of ['background','foreground']){
-    const png=(await render(window,nativeImage,file,1024,svg=>mobileArtwork(svg,'light',layer))).toPNG();
-    for(const directory of [appMedia,entryMedia])write(`${directory}/${layer}.png`,png);
-  }
-  write(`${entryMedia}/startIcon.png`,fs.readFileSync(path.join(root,'desktop/assets/icon.png')));
-}
 async function build(){
   const {app,BrowserWindow,nativeImage}=require('electron');
   // An icon export never shares the gateway's profile or starts its workers.
@@ -82,8 +72,7 @@ async function build(){
     await window.loadURL('data:text/html,<html><body></body></html>');
     if(process.argv.includes('--mobile-only')){
       await mobile(window,nativeImage);
-      await harmony(window,nativeImage);
-      console.log('Exported Android, iOS, and HarmonyOS icons.');
+      console.log('Exported Android and iOS icons.');
       return;
     }
     for(const theme of ['light','dark']){

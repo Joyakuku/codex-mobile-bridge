@@ -1,0 +1,422 @@
+import { SurfaceMessage } from './VisualFrame';
+import { Approval } from '../services/Approval';
+import { ArchiveObject } from '../services/OfflineArchive';
+import { SideTransfer } from '../services/SideTransfer';
+import { OnlineReader, ReaderSnapshot, SessionTarget, SideThread } from '../services/OnlineReader';
+import { ProjectBookmark, SidePosition } from '../services/ProjectTools';
+import { NativeReadingPage } from './ReadingPage';
+import { ActionButton, ReadingAction } from './ActionButton';
+import { PageMetrics, TypeScale } from './TypeScale';
+
+class SideSource implements IDataSource {
+  private items: SideThread[] = [];
+  private listeners: DataChangeListener[] = [];
+  private epoch: number = 0;
+  group(item: SideThread): string {
+    return item.archived ? '已归档' : item.temporary ? '临时侧聊' : '已保存';
+  }
+  heading(index: number): string {
+    if (!this.items[index]) { return ''; }
+    const name = this.group(this.items[index]);
+    if (index && this.group(this.items[index - 1]) === name) { return ''; }
+    return name === '已保存' && !index && !this.items.some((item: SideThread) => item.archived) ? '' : name;
+  }
+  key(item: SideThread): string {
+    // Even a visually unchanged refresh owns new close-version evidence.
+    // Rebind the row action to exactly that directory instance.
+    return JSON.stringify([this.epoch, item.parent, item.session]);
+  }
+  totalCount(): number { return this.items.length; }
+  getData(index: number): SideThread { return this.items[index]; }
+  findSession(session: string, temporary: boolean): SideThread | undefined {
+    return this.items.find((item: SideThread) => item.session === session && item.temporary === temporary && !item.archived);
+  }
+  temporary(): SideThread | undefined { return this.items.find((item: SideThread) => item.temporary); }
+  current(thread: SideThread): SideThread | undefined {
+    return this.items.find((item: SideThread) => item.matches(thread));
+  }
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (!this.listeners.includes(listener)) { this.listeners.push(listener); }
+  }
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    this.listeners = this.listeners.filter((item: DataChangeListener) => item !== listener);
+  }
+  replace(items: SideThread[]): void {
+    this.epoch++;
+    this.items = items.filter((item: SideThread) => item.temporary && !item.archived)
+      .concat(items.filter((item: SideThread) => !item.temporary && !item.archived))
+      .concat(items.filter((item: SideThread) => item.archived));
+    this.listeners.forEach((listener: DataChangeListener) => listener.onDataReloaded());
+  }
+}
+
+@Component
+export struct SidePanel {
+  watchQueue: (proof: ReaderSnapshot, hint: (valid: boolean) => void) => () => void = () => () => {};
+  journal: (proof: ReaderSnapshot, operation: string, attempt: string, previous: ArchiveObject | null,
+    next: ArchiveObject | null) => Promise<string> = async () => '';
+  reader: OnlineReader | null = null;
+  root: ReaderSnapshot | null = null;
+  bookmark: ProjectBookmark = new ProjectBookmark();
+  @Prop presented: boolean = true;
+  @Prop display: Record<string, string> = {};
+  visible: () => boolean = () => false;
+  close: () => void = () => {};
+  reject: () => void = () => {};
+  editableRoot: (session: string) => boolean = () => false;
+  sideTransfer: (reader: OnlineReader, proof: ReaderSnapshot) => SideTransfer | null = () => null;
+  follow: (session: string, changed: (valid: boolean) => void, proof: ReaderSnapshot,
+    reader: OnlineReader, unavailable: () => void) => () => void = () => () => {};
+  registerBack: (callback: () => void) => void = () => {};
+  lifecycle: (proof: ReaderSnapshot, action: string, child: string, closeVersion: string,
+    visible: () => boolean) => Promise<string> = async () => 'blocked';
+  @State @Watch('publishAction') changing: string = '';
+  @State hasTemporary: boolean = false;
+  @State canManage: boolean = false;
+  @State private options: string = '';
+  @State private confirmedEnd: boolean = false;
+  private available(): boolean {
+    return this.presented && this.canManage && !this.proof && !this.opening && !this.loading && !this.changing;
+  }
+  private chooseCreation(): void {
+    if (!this.available() || !this.visible()) { return; }
+    if (this.hasTemporary) { this.manage('create'); return; }
+    this.options = this.options === 'new' ? '' : 'new';
+  }
+  private creationChoice(temporary: boolean): void {
+    if (this.options !== 'new' || !this.available() || !this.visible() || this.hasTemporary) { return; }
+    this.options = '';
+    this.manage(temporary ? 'create-temporary' : 'create');
+  }
+  private temporaryOptions(thread: SideThread): void {
+    if (!this.available() || !this.visible() || !thread.temporary || thread.archived || !thread.closeVersion ||
+        this.threads.current(thread) !== thread) { return; }
+    this.options = this.options === thread.session ? '' : thread.session;
+  }
+  private requestEnd(thread: SideThread): void {
+    if (this.options !== thread.session || !this.available() || !this.visible() ||
+        thread.archived || !thread.temporary || !thread.closeVersion || this.threads.current(thread) !== thread) { return; }
+    this.options = '';
+    this.manage('end-temporary', thread);
+  }
+  private async manage(action: string, thread?: SideThread): Promise<void> {
+    const root = this.root, reader = this.reader, ticket = this.generation;
+    const ending = action === 'end-temporary', temporary = action === 'create-temporary';
+    const current = (): boolean => ticket === this.generation && this.visible() && !this.opening && !this.loading &&
+      this.reader === reader && !this.proof && this.root === root && !!root && this.editableRoot(root.verifiedSession);
+    if (!root || !reader || !root.sideVersion || this.changing || !this.canManage || !current() ||
+        (!ending && !temporary && action !== 'create') || (temporary && this.threads.temporary()) ||
+        (ending && (!thread?.temporary || !thread.closeVersion || this.threads.current(thread) !== thread))) { return; }
+    this.options = ''; this.confirmedEnd = false; this.changing = action; this.error = '';
+    let outcome = 'blocked';
+    try {
+      const choice = await this.getUIContext().getPromptAction().showDialog({
+        title: ending ? '结束临时侧聊？' : temporary ? '新建临时侧聊？' : '新建侧聊？',
+        message: (ending ? thread?.title || '临时侧聊' : root.page?.title || '主聊') + '\n' + (ending ?
+          '将清除这条临时侧聊的记录、附件和草稿。主聊不受影响。' :
+          temporary ? '沿用主聊的工作目录和模型。结束或网关重启后，临时记录会被清除。' :
+          '沿用主聊的工作目录和模型，单独保存聊天记录。'),
+        buttons: [{ text: '取消', color: $r('app.color.accent') }, { text: ending ? '结束并清除' : '新建',
+          color: ending ? $r('app.color.danger') : $r('app.color.accent') }] });
+      if (choice.index !== 1 || !current()) { return; }
+      const fresh = await reader.recent(root.verifiedSession, root.listOffset);
+      if (!current()) { return; }
+      if (!fresh?.sideChats || !fresh.canCompose || fresh.denied || fresh.sideVersion !== root.sideVersion ||
+          fresh.verifiedSession !== root.verifiedSession || fresh.draftGateway !== root.draftGateway ||
+          fresh.draftAccount !== root.draftAccount || fresh.directory !== root.directory) {
+        this.error = '主聊设置或连接已变化，请重新打开主聊。'; return;
+      }
+      if (temporary || ending) {
+        const list = await reader.sideDirectory(fresh);
+        if (!current()) { return; }
+        const found = list?.items.find((item: SideThread) => item.temporary);
+        if (!list || list.message || list.denied || (ending ? !found || !thread ||
+            !thread.matches(found) || thread.closeVersion !== found.closeVersion : !!found)) {
+          this.error = '临时侧聊已变化，请刷新列表。'; return;
+        }
+      }
+      outcome = await this.lifecycle(fresh, action, thread ? new SessionTarget(thread.session).id : '',
+        thread?.closeVersion || '', current);
+    } catch { return; }
+    finally { if (ticket === this.generation) { this.changing = ''; } }
+    if (ticket !== this.generation) { return; }
+    if (outcome === 'blocked') { this.error = '未执行，请核对连接和待确认消息。'; return; }
+    await this.list();
+    if (this.proof || this.error || this.root !== root || this.generation !== ticket + 1) { return; }
+    if (outcome === 'unknown') { this.error = '结果待确认，请核对侧聊列表。未自动重试。'; return; }
+    if (ending) {
+      this.confirmedEnd = outcome === 'closed' && !this.threads.temporary();
+      this.error = this.confirmedEnd ? '临时侧聊已结束。' : '请刷新并核对临时侧聊。';
+      return;
+    }
+    const created = this.threads.findSession(outcome, temporary);
+    if (created && this.visible()) { await this.open(created); }
+    else if (!created) { this.error = '已收到创建回执，列表尚未同步，请稍后刷新。'; }
+  }
+  private controlling: boolean = false;
+  private async control(proof: ReaderSnapshot, card: Approval | null = null, reply: ArchiveObject | null = null): Promise<string> {
+    const child = this.child, ticket = this.generation;
+    const visible = (): boolean => ticket === this.generation && this.visible() && child === this.child &&
+      this.editableRoot(proof.sideParent) &&
+      this.root?.verifiedSession === proof.sideParent && this.proof?.verifiedSession === proof.verifiedSession &&
+      this.proof.draftAccount === proof.draftAccount && this.proof.temporary === proof.temporary;
+    if (this.controlling || !child || !visible()) { return 'blocked'; }
+    this.controlling = true;
+    let sender: SideTransfer | null = null;
+    try {
+      sender = this.sideTransfer(child, proof);
+      if (!sender) { return 'blocked'; }
+      return await sender.control(visible, card, reply);
+    } catch { return 'blocked'; }
+    finally { this.controlling = false; sender?.release(); }
+  }
+  private async openSide(proof: ReaderSnapshot): Promise<SideTransfer | null> {
+    const child = this.child, ticket = this.generation;
+    if (!child || !this.proof || proof.verifiedSession !== this.proof.verifiedSession ||
+        proof.sideParent !== this.root?.verifiedSession || !proof.sideEditable ||
+        proof.temporary !== this.proof.temporary || proof.draftAccount !== this.proof.draftAccount) { return null; }
+    const editor = this.sideTransfer(child, proof);
+    if (!editor) { return null; }
+    await editor.open('', '', true);
+    if (ticket === this.generation && child === this.child) { return editor; }
+    await editor.release(); return null;
+  }
+  private childBack: () => void = () => {};
+  private child: OnlineReader | null = null;
+  private generation: number = 0;
+  @State @Watch('publishAction') proof: ReaderSnapshot | null = null;
+  private threads: SideSource = new SideSource();
+  @State @Watch('publishAction') loading: boolean = false;
+  @State @Watch('publishAction') opening: string = '';
+  @State error: string = '';
+  directoryAction: (mode: string, command: () => void) => void = () => {};
+  private attached: boolean = false;
+  private publishAction(): void {
+    if (!this.attached) { return; }
+    const opening = this.opening, ticket = this.generation;
+    const mode = this.proof || this.changing ? '' : this.loading ? 'loading' : opening ? 'cancel' : 'refresh';
+    this.directoryAction(mode, () => {
+      if (!this.attached || !this.visible() || ticket !== this.generation || this.proof || this.changing ||
+          this.loading || opening !== this.opening) { return; }
+      if (mode === 'cancel') { this.leave(''); } else if (mode === 'refresh') { this.list(); }
+    });
+  }
+  aboutToAppear(): void {
+    this.attached = true;
+    this.registerBack(() => this.back());
+    this.list(true);
+  }
+  aboutToDisappear(): void {
+    this.attached = false; this.directoryAction('', () => {});
+    this.generation++; this.reader?.cancel(); this.child?.cancel(); this.child = null;
+    this.registerBack(() => {});
+  }
+  private back(): void {
+    if (this.proof) { this.childBack(); return; }
+    if (this.opening) { this.leave(''); return; }
+    if (this.options) { this.options = ''; return; }
+    this.close();
+  }
+  private leave(reason: string): void {
+    this.generation++; this.child?.cancel(); this.child = null; this.childBack = () => {};
+    this.bookmark.side = new SidePosition();
+    this.options = ''; this.confirmedEnd = false;
+    this.proof = null; this.opening = ''; this.error = reason;
+    if (reason) { this.canManage = false; this.hasTemporary = false; this.threads.replace([]); } else { this.list(); }
+  }
+  private async list(resume: boolean = false): Promise<void> {
+    if (!this.reader || !this.root || this.loading || this.changing || this.opening || this.proof) { return; }
+    const ticket = ++this.generation;
+    this.options = ''; this.confirmedEnd = false; this.loading = true; this.error = ''; this.canManage = false;
+    try {
+      const result = await this.reader.sideDirectory(this.root);
+      if (ticket !== this.generation) { return; }
+      this.threads.replace([]);
+      if (result?.identityRejected) { this.reject(); return; }
+      if (!result || result.denied) { this.error = '无法核对主聊，请返回会话列表重新打开'; return; }
+      this.threads.replace(result.items); this.error = result.message;
+      this.hasTemporary = !!this.threads.temporary();
+      this.canManage = !result.message && !!this.root.sideVersion && this.editableRoot(this.root.verifiedSession);
+      const position = this.bookmark.side;
+      if (resume && position.session && !result.message) {
+        const thread = result.items.find((item: SideThread) => !item.archived && item.session === position.session &&
+          item.temporary === position.temporary && item.directory === position.directory);
+        if (thread) {
+          this.loading = false;
+          await this.open(thread, true);
+        } else {
+          this.bookmark.side = new SidePosition();
+          this.error = position.temporary ? '原临时侧聊已失效，未重新创建。' : '原侧聊已变化，请重新选择。';
+        }
+      }
+    } catch {
+      if (ticket === this.generation) { this.threads.replace([]); this.error = '无法读取侧聊，请刷新后重试'; }
+    } finally { if (ticket === this.generation) { this.loading = false; } }
+  }
+  private async open(selected: SideThread, resume: boolean = false): Promise<void> {
+    const thread = this.threads.current(selected);
+    if (!this.visible() || !this.reader || !this.root || this.proof || this.opening || this.changing || this.loading ||
+        !thread || thread.archived) { return; }
+    const ticket = ++this.generation;
+    this.options = ''; this.confirmedEnd = false; this.opening = thread.session; this.error = '';
+    try {
+      const child = this.reader.sideReader(this.root, thread);
+      this.child = child;
+      const result = await child.recent(thread.session, this.root.listOffset);
+      if (ticket !== this.generation || child !== this.child) { return; }
+      if (result?.identityRejected) { this.reject(); return; }
+      if (result?.denied) { this.expire(thread.temporary); return; }
+      if (!result?.page || result.sideParent !== this.root.verifiedSession || result.verifiedSession !== thread.session ||
+          result.temporary !== thread.temporary) {
+        this.error = result?.message || '暂时无法读取此侧聊'; return;
+      }
+      const previous = this.bookmark.side;
+      if (resume && previous.account !== result.draftAccount) {
+        this.bookmark.side = new SidePosition(); this.error = '侧聊账号已变化，请重新选择。'; return;
+      }
+      if (!resume) {
+        const position = new SidePosition();
+        position.session = thread.session; position.temporary = thread.temporary;
+        position.directory = thread.directory; position.account = result.draftAccount;
+        this.bookmark.side = position;
+      }
+      this.proof = result;
+    } catch {
+      if (ticket === this.generation) { this.error = '无法打开侧聊，请重新核对目录'; }
+    } finally {
+      if (ticket === this.generation) {
+        this.opening = '';
+        if (!this.proof) { this.child?.cancel(); this.child = null; }
+      }
+    }
+  }
+  private listen(session: string, changed: (valid: boolean) => void, proof: ReaderSnapshot): () => void {
+    const child = this.child;
+    if (!child || this.proof !== proof || proof.sideParent !== this.root?.verifiedSession ||
+        proof.verifiedSession !== session) { changed(false); return () => {}; }
+    return this.follow(session, changed, proof, child, () => {
+      if (this.child === child && this.proof === proof) { this.expire(proof.temporary); }
+    });
+  }
+  private expire(temporary: boolean): void {
+    this.leave(temporary ? '临时侧聊已结束或无法核对，未重新创建。' : '侧聊已变化，请刷新列表重新核对。');
+  }
+  build() {
+    Column({ space: PageMetrics.pair }) {
+      if (this.proof && this.child) {
+        NativeReadingPage({ watchQueue: this.watchQueue, journal: this.journal, presented: this.presented, editable: this.editableRoot, stopTask: (proof: ReaderSnapshot) => this.control(proof),
+          respond: (proof, card, reply) => this.control(proof, card, reply), openSide: (proof) => this.openSide(proof),
+          initialProof: this.proof, online: this.child, side: true,
+          follow: (session, changed, proof) => this.listen(session, changed, proof), sidePosition: this.bookmark.side,
+          display: this.display,
+          registerBack: (back: () => void) => { this.childBack = back; },
+          openSessions: () => this.leave(''), close: () => this.leave(''), reject: this.reject,
+          unavailable: () => this.expire(!!this.proof?.temporary) })
+          .layoutWeight(1).width('100%')
+      } else {
+        List() {
+          if (this.error) {
+            ListItem() {
+              SurfaceMessage({ message: this.error, error: !this.confirmedEnd }).padding(PageMetrics.control)
+            }
+          }
+          if (this.canManage) {
+            ListItem() {
+              Column() {
+                Button({ type: ButtonType.Normal }) {
+                  Row({ space: PageMetrics.control }) {
+                    SymbolGlyph($r('sys.symbol.plus')).fontSize(TypeScale.icon)
+                      .fontColor([$r('app.color.accent')]).accessibilityLevel('no')
+                    Text(this.changing === 'create' ? '正在新建侧聊' : this.changing === 'create-temporary' ?
+                      '正在新建临时侧聊' : '新建侧聊').fontSize(TypeScale.body).lineHeight(TypeScale.bodyLine)
+                      .fontWeight(TypeScale.bodyWeight).fontColor($r('app.color.accent'))
+                      .wordBreak(WordBreak.BREAK_ALL).layoutWeight(1)
+                    if (!this.hasTemporary) {
+                      SymbolGlyph(this.options === 'new' ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+                        .fontSize(TypeScale.inlineIcon).fontColor([$r('app.color.subtle')]).accessibilityLevel('no')
+                    }
+                  }.width('100%')
+                }.width('100%').constraintSize({ minHeight: PageMetrics.touch }).padding(PageMetrics.control)
+                  .backgroundColor(Color.Transparent).borderRadius(PageMetrics.corner).enabled(this.available())
+                  .accessibilityText(this.hasTemporary ? '新建侧聊' : this.options === 'new' ?
+                    '收起新建侧聊选项' : '新建侧聊，选择保存方式').onClick(() => this.chooseCreation())
+                if (this.options === 'new' && !this.hasTemporary) {
+                  this.creationOption(false, '普通侧聊', '单独保存对话记录')
+                  this.creationOption(true, '临时侧聊', '结束或网关重启后清除记录')
+                }
+              }.width('100%')
+            }
+          }
+          if (!this.loading && !this.error && !this.threads.totalCount() && !this.options && !this.changing) {
+            ListItem() {
+              Column({ space: PageMetrics.small }) {
+                Text('还没有侧聊').fontSize(TypeScale.body).lineHeight(TypeScale.bodyLine)
+                  .fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
+                Text(this.canManage ? '侧聊沿用主聊的工作目录和模型，消息各自独立。' : '当前主聊仅可阅读。')
+                  .fontSize(TypeScale.note).lineHeight(TypeScale.noteLine).fontColor($r('app.color.subtle'))
+                  .wordBreak(WordBreak.BREAK_ALL)
+              }.width('100%').alignItems(HorizontalAlign.Start)
+                .padding({ top: PageMetrics.inset, left: PageMetrics.control, right: PageMetrics.control })
+            }
+          }
+          LazyForEach(this.threads, (thread: SideThread, index: number) => {
+            ListItem() {
+              Column() {
+                if (this.threads.heading(index)) {
+                  Text(this.threads.heading(index)).fontSize(TypeScale.note).lineHeight(TypeScale.noteLine)
+                    .fontColor($r('app.color.subtle')).fontWeight(TypeScale.bodyWeight).width('100%')
+                    .padding({ left: PageMetrics.control, right: PageMetrics.control, top: PageMetrics.control, bottom: PageMetrics.small })
+                }
+                Row() {
+                  Button({ type: ButtonType.Normal }) {
+                    Column({ space: PageMetrics.small }) {
+                      Text(thread.title.replace(/\s+/g, ' ').trim()).fontSize(TypeScale.body).lineHeight(TypeScale.bodyLine)
+                        .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .fontColor(thread.archived ? $r('app.color.subtle') : $r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
+                      if (this.opening === thread.session || thread.temporary) {
+                        Text(this.opening === thread.session ? '正在核对侧聊' : '结束或网关重启后清除记录')
+                          .fontSize(TypeScale.note).lineHeight(TypeScale.noteLine).wordBreak(WordBreak.BREAK_ALL)
+                          .fontColor($r('app.color.subtle'))
+                      }
+                    }.width('100%').alignItems(HorizontalAlign.Start)
+                  }.layoutWeight(1).constraintSize({ minHeight: PageMetrics.touch })
+                    .padding({ left: PageMetrics.control, right: PageMetrics.control, top: PageMetrics.pair, bottom: PageMetrics.pair })
+                    .borderRadius(PageMetrics.corner).backgroundColor(Color.Transparent)
+                    .accessibilityText(thread.title + (thread.temporary ? '，临时侧聊，结束或网关重启后清除记录' : '') +
+                      (thread.archived ? '，已归档' : this.opening === thread.session ? '，正在核对侧聊' : ''))
+                    .enabled(!thread.archived && !this.loading && !this.opening && !this.changing)
+                    .onClick(() => { this.open(thread); })
+                  if (this.canManage && thread.temporary && !thread.archived && thread.closeVersion) {
+                    ReadingAction({ label: this.options === thread.session ? '收起临时侧聊操作' : '临时侧聊操作',
+                      icon: this.options === thread.session ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'), available: this.available(),
+                      action: () => this.temporaryOptions(thread) })
+                  }
+                }.width('100%')
+                if (this.canManage && thread.temporary && !thread.archived && thread.closeVersion &&
+                    (this.options === thread.session || this.changing === 'end-temporary')) {
+                  ActionButton({ label: this.changing === 'end-temporary' ? '正在结束' : '结束临时侧聊',
+                    danger: true, quiet: true, available: this.available(), action: () => this.requestEnd(thread) })
+                }
+              }.width('100%').alignItems(HorizontalAlign.Start)
+            }
+          }, (thread: SideThread) => this.threads.key(thread))
+        }.width('100%').layoutWeight(1)
+      }
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
+  }
+  @Builder
+  private creationOption(temporary: boolean, title: string, detail: string) {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: PageMetrics.small }) {
+        Text(title).fontSize(TypeScale.body).lineHeight(TypeScale.bodyLine).fontColor($r('app.color.ink'))
+          .wordBreak(WordBreak.BREAK_ALL)
+        Text(detail).fontSize(TypeScale.note).lineHeight(TypeScale.noteLine).fontColor($r('app.color.subtle'))
+          .wordBreak(WordBreak.BREAK_ALL)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }.width('100%').constraintSize({ minHeight: PageMetrics.touch }).borderRadius(PageMetrics.corner)
+      .padding({ left: PageMetrics.control * 2 + TypeScale.icon, right: PageMetrics.control,
+        top: PageMetrics.pair, bottom: PageMetrics.pair })
+      .backgroundColor(Color.Transparent).accessibilityText(title + '，' + detail)
+      .enabled(this.available()).onClick(() => this.creationChoice(temporary))
+  }
+}

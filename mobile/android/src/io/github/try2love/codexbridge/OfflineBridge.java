@@ -281,7 +281,7 @@ final class OfflineBridge {
    byte[] data=null;
    String hash="",failure=null;
    try{
-    connection=(HttpURLConnection)new URL(target).openConnection();
+    connection=(HttpURLConnection)new URL(target).openConnection(PrivateNetwork.proxy());
     connection.setInstanceFollowRedirects(false);
     connection.setConnectTimeout(15_000);connection.setReadTimeout(20_000);
     connection.setUseCaches(false);

@@ -1,0 +1,136 @@
+import { ArchiveObject } from './OfflineArchive';
+import { DirectorySnapshot, SessionTarget } from './OnlineReader';
+
+function label(row: ArchiveObject, name: string): string {
+  return typeof row[name] === 'string' ? row[name] as string : '';
+}
+
+export class DirectoryItem {
+  key: string;
+  title: string;
+  path: string = '';
+  subtitle: string = '';
+  group: boolean;
+  expanded: boolean = false;
+  count: number = 0;
+  pinned: boolean = false;
+  unread: boolean = false;
+  rename: boolean = false;
+  fork: boolean = false;
+  time: number = 0;
+  source: string = '';
+  project: string = '';
+  // Only list typography is compact. Keep the exact title for search, copying and rename.
+  listTitle(): string {
+    return this.group ? this.title : this.title.replace(/\s+/g, ' ').trim() || '未命名对话';
+  }
+  constructor(key: string, title: string, group: boolean) {
+    this.key = key; this.title = title; this.group = group;
+  }
+}
+
+class WorkspaceGroup {
+  header: DirectoryItem;
+  items: DirectoryItem[] = [];
+  project: string;
+  backend: string;
+  constructor(header: DirectoryItem, project: string, backend: string) {
+    this.header = header; this.project = project; this.backend = backend;
+  }
+}
+
+// Only a display projection. No mutations of native membership, startup order,
+// pin preferences, or working directories.
+export class WorkspaceCatalog {
+  private groups: WorkspaceGroup[] = [];
+  private closed: Set<string> = new Set();
+  private sessions: Map<string, DirectoryItem> = new Map();
+  sources: string[] = [];
+  detail(key: string): DirectoryItem | null { return this.sessions.get(key) || null; }
+  contains(key: string): boolean { return this.sessions.has(key); }
+  // SessionTarget.allowed already excluded archived, unreadable and child rows.
+  // Neither display grouping, pin order nor the local reading clock is evidence
+  // of activity. Keep server order for ties.
+  mostRecent(): string {
+    let key = '', time = -1;
+    this.sessions.forEach((item: DirectoryItem) => {
+      if (item.time > time) { key = item.key; time = item.time; }
+    });
+    return key;
+  }
+  replace(data: DirectorySnapshot): void {
+    const groups = new Map<string, WorkspaceGroup>(), names = new Map<string, number>();
+    const paths = new Map<string, number>(), sources = new Set<string>();
+    const codex = /^(codex$|codex:|wsl:)/.test(data.entry);
+    const provider = codex ? 'codex' : data.entry;
+    const sessions = new Map<string, DirectoryItem>();
+    for (const row of data.sessions) {
+      if (!row || !label(row, 'id')) { continue; }
+      const session = JSON.stringify([provider, data.host, row['id']]);
+      let target: SessionTarget;
+      try { target = new SessionTarget(session); } catch { continue; }
+      if (target.entry !== data.entry || !target.allowed(row)) { continue; }
+      if (sessions.has(session)) { throw new Error('会话列表存在重复标识'); }
+      const projectKey = label(row, 'projectKey');
+      const project = label(row, 'projectId') || (projectKey === data.host + '|unassigned' ? '' : projectKey);
+      const cwd = label(row, 'cwd').trim(), path = cwd.replace(/[\\/]+$/, '') || cwd;
+      const backend = label(row, 'backend');
+      const id = JSON.stringify([data.entry, data.host, backend, project ? 'project' : 'cwd', project || path]);
+      let group = groups.get(id);
+      if (!group) {
+        const title = (project && label(row, 'projectName')) || path.split(/[\\/]/).pop() || path || '未分配';
+        const header = new DirectoryItem(id, title, true);
+        header.path = path;
+        group = new WorkspaceGroup(header, project, backend);
+        groups.set(id, group);
+        names.set(title, (names.get(title) || 0) + 1);
+        const pair = JSON.stringify([title, path]);
+        paths.set(pair, (paths.get(pair) || 0) + 1);
+      }
+      const item = new DirectoryItem(session, label(row, 'title') || label(row, 'name') || '未命名对话', false);
+      const time = Number(row['recency'] || row['updatedAt'] || row['lastUserInputAt'] || 0);
+      item.time = Number.isFinite(time) && time > 0 && time < 8.64e15 ? (time < 1e12 ? time * 1000 : time) : 0;
+      item.pinned = row['bridgePinned'] === true;
+      const access = row['access'] as ArchiveObject;
+      item.rename = access?.['canConfigure'] === true;
+      item.fork = access?.['canEditMessages'] === true;
+      item.path = cwd;
+      item.project = project ? label(row, 'projectName') || project : '';
+      item.source = label(row, 'source') || backend;
+      if (item.source) { sources.add(item.source); }
+      sessions.set(session, item);
+      group.items.push(item); group.header.time = Math.max(group.header.time, item.time);
+    }
+    const sorted = Array.from(groups.values()).sort((a: WorkspaceGroup, b: WorkspaceGroup) =>
+      b.header.time - a.header.time || a.header.key.localeCompare(b.header.key));
+    for (const group of sorted) {
+      const header = group.header;
+      if ((names.get(header.title) || 0) > 1) {
+        const same = (paths.get(JSON.stringify([header.title, header.path])) || 0) > 1;
+        header.subtitle = [header.path, same ? group.project : '', same ? group.backend : ''].filter((part: string) => !!part).join(' · ');
+      }
+      group.items.sort((a: DirectoryItem, b: DirectoryItem) => Number(b.pinned) - Number(a.pinned) ||
+        b.time - a.time || b.key.localeCompare(a.key));
+    }
+    this.groups = sorted; this.sessions = sessions; this.sources = Array.from(sources).sort();
+  }
+  toggle(key: string): void {
+    if (this.closed.has(key)) { this.closed.delete(key); } else { this.closed.add(key); }
+  }
+  rows(search: string, pinned: boolean, source: string): DirectoryItem[] {
+    const query = search.trim().toLowerCase(), result: DirectoryItem[] = [];
+    for (const group of this.groups) {
+      const header = group.header;
+      const match = !query || header.title.toLowerCase().includes(query) || header.path.toLowerCase().includes(query);
+      const items = group.items.filter((item: DirectoryItem) => (!pinned || item.pinned) &&
+        (!source || item.source === source) && (match || item.title.toLowerCase().includes(query) ||
+          item.path.toLowerCase().includes(query)));
+      if (!items.length) { continue; }
+      header.count = items.length;
+      header.expanded = !!query || pinned || !!source || !this.closed.has(header.key);
+      result.push(header);
+      if (header.expanded) { result.push(...items); }
+    }
+    return result;
+  }
+}

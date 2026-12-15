@@ -153,7 +153,7 @@ public final class ArtifactDownload {
    HttpURLConnection active=null;String target=url;
    try{
     for(int redirect=0;;redirect++){
-     active=(HttpURLConnection)new URL(target).openConnection();
+     active=(HttpURLConnection)new URL(target).openConnection(PrivateNetwork.proxy());
      active.setConnectTimeout(15000);active.setReadTimeout(30000);active.setInstanceFollowRedirects(false);
      active.setRequestProperty("Range","bytes="+start+"-"+end);active.setRequestProperty("Accept-Encoding","identity");active.setRequestProperty("User-Agent","BridgeMobile/0.1-Android");
      if(requestHeaders!=null){for(java.util.Map.Entry<String,String> header:requestHeaders.read(target).entrySet())active.setRequestProperty(header.getKey(),header.getValue());}

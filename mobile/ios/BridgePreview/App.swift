@@ -50,7 +50,7 @@ private enum DeviceBinding {
     /// nil is a transport error; false is a server-confirmed rejected binding.
     static func verify(_ address: String, _ credential: Credential) async -> Bool? {
         guard let url = URL(string: address + "/api/auth") else { return false }
-        let config = URLSessionConfiguration.ephemeral; config.httpShouldSetCookies = false; config.httpCookieStorage = nil; config.urlCredentialStorage = nil
+        let config = Tailnet.configuration(); config.httpShouldSetCookies = false; config.httpCookieStorage = nil; config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = 4; config.timeoutIntervalForResource = 5
         let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
@@ -185,7 +185,7 @@ final class GatewayReachability: NSObject, URLSessionDataDelegate {
         let origin = address
         guard let url = URL(string: origin + "/api/auth") else { completion?(false); completion = nil; return }
         data.removeAll(keepingCapacity: true)
-        let config = URLSessionConfiguration.ephemeral
+        let config = Tailnet.configuration()
         config.timeoutIntervalForRequest = budget; config.timeoutIntervalForResource = budget
         config.httpShouldSetCookies = false; config.httpCookieStorage = nil; config.urlCredentialStorage = nil; config.urlCache = nil
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil); self.session = session
@@ -356,12 +356,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         cloudConnection = nil
         MobileCloud.run(["op": "close"]) { _ in }
     }
-    private func restoreCloud() -> Bool {
-        guard let route = defaults.dictionary(forKey: lastCloudKey), route["home"] as? Bool != true,
-              let profile = route["profile"] as? String, let binding = route["binding"] as? String,
-              let name = route["name"] as? String else { return false }
-        openCloud(profile, binding, name, userInitiated: false); return true
-    }
+    private func restoreCloud() -> Bool { false }
     private func cloudDirectory() {
         let (page, content) = sheet(MobileStrings.text("云服务"))
         cloudPage = page
@@ -644,6 +639,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var offlineDocument = 0
     private var offlineWiFi = false
     private var cloudNetworkRecovery: DispatchWorkItem?
+    private var privateProbe: GatewayReachability?
+    private var privatePath: String?
+    private var pendingPathCheck = false
     private var transferPath: NWPath?
     private var networkEpoch = UUID().uuidString
     private var offlineBinding: (document: Int, cookie: String, legacyLogin: String, account: OfflineArchive.Account)?
@@ -711,6 +709,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         pendingOfflineReader()
     }
     @objc private func offlineBackground() {
+        if !Tailnet.shared.authorizing { Tailnet.shared.close() }
         cancelOfflineAuthorization()
         if readerAuthenticated, let id = readerAccount?.id { closeOfflineReader(id) }
     }
@@ -987,7 +986,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
         requestTask = Task {
             defer { self.historyTransferActive = false; finishBackground() }
-            let config = URLSessionConfiguration.ephemeral
+            let config = Tailnet.configuration()
             config.httpShouldSetCookies = false
             config.httpCookieStorage = nil
             config.urlCredentialStorage = nil
@@ -1035,6 +1034,50 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
 
+    private func recoverPrivate(checkPath: Bool = false) {
+        guard offlineForeground, let page = web, origin == documentAddress,
+              (try? GatewayURL.origin(origin)) == origin else { return }
+        if Tailnet.shared.busy {
+            if checkPath { pendingPathCheck = true }
+            return
+        }
+        let base = origin, document = offlineDocument, ticket = generation
+        func current() -> Bool {
+            self.offlineForeground && self.web === page && self.generation == ticket &&
+                self.offlineDocument == document && self.origin == base && self.documentAddress == base &&
+                page.url.map { GatewayURL.same($0, base) } == true
+        }
+        func restored() {
+            guard current(), Tailnet.shared.active == base else { return }
+            self.sync()
+            page.evaluateJavaScript("window.dispatchEvent(new Event('bridge-private-ready'));window.dispatchEvent(new Event('online'))")
+        }
+        func reopen() {
+            self.cancelSync()
+            Tailnet.shared.open(base) { ok in
+                guard current() else { return }
+                if ok { restored() }
+                self.checkPendingPath()
+            }
+        }
+        guard Tailnet.shared.active == base else { reopen(); return }
+        guard checkPath, current() else { return }
+        // iOS may migrate a working tunnel itself. Verify through the selected proxy first.
+        privateProbe?.cancel()
+        let probe = GatewayReachability()
+        privateProbe = probe
+        probe.start(base) { [weak self, weak probe] online in
+            guard let self, let probe, self.privateProbe === probe else { return }
+            self.privateProbe = nil
+            guard current(), Tailnet.shared.active == base, !Tailnet.shared.busy else { return }
+            if online { restored() } else { reopen() }
+        }
+    }
+    private func checkPendingPath() {
+        guard pendingPathCheck else { return }
+        pendingPathCheck = false
+        if transferPath?.status == .satisfied { recoverPrivate(checkPath: true) }
+    }
     private func watchChannels() {
         guard channelMonitor == nil else { return }
         channelCatalogTimer=Timer.scheduledTimer(withTimeInterval:30,repeats:true){[weak self] _ in
@@ -1045,19 +1088,24 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         monitor.pathUpdateHandler = { [weak self, weak monitor] path in
             guard let self, self.channelMonitor === monitor else { return }
             CloudDiagnostics.record("network.path", path.status == .satisfied ? "available" : "unavailable")
-            let changed = self.transferPath != nil && self.transferPath != path
+            let signature = path.availableInterfaces.filter { path.usesInterfaceType($0.type) }.map { $0.name }.sorted().joined(separator: "|")
+            let route = path.status == .satisfied ? "up:" + signature : "down"
+            let changed = self.privatePath != nil && self.privatePath != route
+            self.privatePath = route
             if self.transferPath != path {
                 self.transferPath = path
                 self.networkEpoch = UUID().uuidString
             }
             if changed {
                 self.cloudNetworkRecovery?.cancel()
+                self.privateProbe?.cancel(); self.privateProbe = nil
                 self.cancelSync()
                 if path.status == .satisfied {
                     let recovery = DispatchWorkItem { [weak self, weak monitor] in
                         guard let self, self.channelMonitor === monitor, self.offlineForeground else { return }
                         self.cloudNetworkRecovery = nil
-                        MobileCloud.networkChanged()
+                        guard self.privatePath == route else { return }
+                        self.recoverPrivate(checkPath: true)
                         self.retryCloudNotificationSources()
                         self.notifyWebNetwork(true, repeatHint: true)
                     }
@@ -1075,7 +1123,6 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     reader.evaluateJavaScript("window.OfflineChatReader?.reconnect()")
                 }
             }
-            let signature=path.availableInterfaces.filter{path.usesInterfaceType($0.type)}.map{$0.name}.sorted().joined(separator:"|")
             guard signature != self.channelSignature else{return}
             self.channelSignature=signature
             self.channelWiFi = path.status == .satisfied && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
@@ -1565,14 +1612,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var computerStates: [String: UILabel] = [:]
     private var computerNotifications: [String: UIStackView] = [:]
     private var computerSnapshots: [String: [String: Any]] = [:]
-    private var computerProbes: [GatewayReachability] = []
-    private var computerTimer: Timer?
-    private var computerRevision = 0
     private let redirect = NoRedirect()
-    private lazy var session: URLSession = { let c = URLSessionConfiguration.ephemeral; c.timeoutIntervalForRequest = 12; c.httpShouldSetCookies = false; return URLSession(configuration: c, delegate: redirect, delegateQueue: nil) }()
-    private lazy var inboxSession: URLSession = { let c = URLSessionConfiguration.ephemeral; c.timeoutIntervalForRequest = 45; c.httpShouldSetCookies = false; c.httpCookieStorage = nil; return URLSession(configuration: c, delegate: redirect, delegateQueue: nil) }()
+    private var session: URLSession { let c = Tailnet.configuration(); c.timeoutIntervalForRequest = 12; c.httpShouldSetCookies = false; return URLSession(configuration: c, delegate: redirect, delegateQueue: nil) }
+    private var inboxSession: URLSession { let c = Tailnet.configuration(); c.timeoutIntervalForRequest = 45; c.httpShouldSetCookies = false; c.httpCookieStorage = nil; return URLSession(configuration: c, delegate: redirect, delegateQueue: nil) }
     private var saved: [String] {
-        (defaults.stringArray(forKey: "origins") ?? []).filter { !CloudConnection.isArchiveOrigin($0) && cloudArchives[$0] == nil }
+        (defaults.stringArray(forKey: "origins") ?? []).filter { (try? GatewayURL.origin($0)) == $0 }
     }
     private func migrateCloudComputerEntries() {
         let previous = defaults.stringArray(forKey: "origins") ?? []
@@ -1722,15 +1766,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         label.attributedText = text; label.textColor = UIColor.label.withAlphaComponent(0.72); label.accessibilityLabel = state
     }
     private func homeConnections() -> UIStackView {
-        let cloud = button(MobileStrings.text("云服务"), symbol: "icloud", primary: true) { [weak self] in self?.cloudDirectory() }
-        let scan = button(MobileStrings.text("扫码连接电脑"), symbol: "qrcode.viewfinder", primary: true) { [weak self] in self?.scan() }
-        let address = button(MobileStrings.text("输入网关地址"), symbol: "link") { [weak self] in self?.manualAddress() }
-        let dsh = button("DSH Mobile", symbol: "link") { [weak self] in self?.manualDsh() }
-        for item in [cloud, scan, address, dsh] { item.configuration?.titleLineBreakMode = .byWordWrapping; item.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true }
-        let secondary = UIStackView(arrangedSubviews: [address, dsh]); secondary.axis = .horizontal; secondary.spacing = 8; secondary.distribution = .fillEqually
-        let connections = card([cloud, scan, secondary])
-        cloud.heightAnchor.constraint(equalTo: scan.heightAnchor).isActive = true
-        return connections
+        let address = button("Tailscale 私网", symbol: "network", primary: true) { [weak self] in self?.manualAddress() }
+        address.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+        return card([address])
     }
     private func computerManagement(_ name: String, actions: [UIMenuElement]) -> UIButton {
         let value = UIButton(type: .system); var configuration = UIButton.Configuration.tinted()
@@ -1837,8 +1875,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let inbox = UIBarButtonItem(image: UIImage(systemName: "bell"), style: .plain, target: self, action: #selector(self.inbox)); inbox.accessibilityLabel = MobileStrings.text("通知")
         navigationItem.rightBarButtonItems = [settings, inbox]
     }
-    private func clear() { if cloudView { downloads.pause() };pendingRecentConnection=nil;recentDocumentFailed=false;recentAuthenticated=false;cloudPendingFragment=nil;webNetworkHint=nil;cancelOfflineAuthorization();dropOfflineReader();resetOfflineDocument();pendingEntry=nil;routeTraffic.removeAll();uu.scope = ""; uuAvailability = "checking"; hideEntryProgress();pageReady=false;rollbackPeer();for child in Array(peerViews.keys){child.stopLoading();webViewDidClose(child)};cancelChannelJobs();connectionDeadline?.cancel(); connectionDeadline = nil; updateSystemBars(reset: true); connectionError = nil; pendingStorage = nil; nativeMainNavigation = nil; routeDiscovery?.cancel(); routeDiscovery = nil; cancelSync(); finishUpload(nil); if let folder = mediaUploadDirectory { try? FileManager.default.removeItem(at: folder); mediaUploadDirectory = nil }; stopComputerChecks(); computerStates.removeAll();addressLists.removeAll();computerTitles.removeAll();arrivingVia=nil;deferredRoute=nil; computerNotifications.removeAll(); gatewayMenuTop?.isActive = false; gatewayMenuTop = nil; generation += 1; web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil; for v in page.arrangedSubviews where v !== subtitle { page.removeArrangedSubview(v); v.removeFromSuperview() } }
+    private func clear() { if cloudView { downloads.pause() };pendingRecentConnection=nil;recentDocumentFailed=false;recentAuthenticated=false;cloudPendingFragment=nil;webNetworkHint=nil;cancelOfflineAuthorization();dropOfflineReader();resetOfflineDocument();pendingEntry=nil;routeTraffic.removeAll();uu.scope = ""; uuAvailability = "checking"; hideEntryProgress();pageReady=false;rollbackPeer();for child in Array(peerViews.keys){child.stopLoading();webViewDidClose(child)};cancelChannelJobs();connectionDeadline?.cancel(); connectionDeadline = nil; updateSystemBars(reset: true); connectionError = nil; pendingStorage = nil; nativeMainNavigation = nil; routeDiscovery?.cancel(); routeDiscovery = nil; cancelSync(); finishUpload(nil); if let folder = mediaUploadDirectory { try? FileManager.default.removeItem(at: folder); mediaUploadDirectory = nil }; computerStates.removeAll();addressLists.removeAll();computerTitles.removeAll();arrivingVia=nil;deferredRoute=nil; computerNotifications.removeAll(); gatewayMenuTop?.isActive = false; gatewayMenuTop = nil; generation += 1; web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil; for v in page.arrangedSubviews where v !== subtitle { page.removeArrangedSubview(v); v.removeFromSuperview() } }
     @objc func home() {
+        cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil
+        privateProbe?.cancel(); privateProbe = nil; pendingPathCheck = false
+        Tailnet.shared.close()
         cloudRevision += 1; cloudRefreshing = false; cloudRows = nil; cloudPage = nil
         if cloudView || cloudOpening { defaults.set(["home": true], forKey: lastCloudKey); retireCloud(); origin = "" }
         cloudOpening = false
@@ -1855,12 +1896,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         computersHeading.axis = .horizontal; computersHeading.alignment = .center; computersHeading.spacing = 8; content.addArrangedSubview(computersHeading)
         let computerList = column(spacing: 12); cloudRows = computerList; cloudHomeRows = computerList; content.addArrangedSubview(computerList)
         renderHomeComputers()
-        let foot = label(MobileStrings.text("外出使用 HTTPS 地址；局域网地址需要连接同一网络。"), size: 13, secondary: true); foot.textAlignment = .center; content.addArrangedSubview(foot)
-        cloudAction(["op": "profiles"], failed: { [weak self, weak computerList] reason in guard let self, let computerList, self.cloudRows === computerList else { return }; computerList.addArrangedSubview(self.label(reason, size: 14, secondary: true)) }) { [weak self, weak computerList] value in
-            guard let self, let computerList, self.cloudRows === computerList else { return }; self.cloudProfiles = value["profiles"] as? [[String: Any]] ?? []
-            if !hasComputers && !self.cloudProfiles.isEmpty { self.home(); return }
-            self.renderCloud(self.cloudLastDirectory ?? ["profiles": self.cloudProfiles]); self.refreshCloud()
-        }
+        let foot = label(MobileStrings.text("通过内嵌 Tailscale 连接私网电脑。"), size: 13, secondary: true); foot.textAlignment = .center; content.addArrangedSubview(foot)
         checkComputers(); sync(); showPendingAppUpdate()
     }
     private var pendingRecentConnection: String?
@@ -1887,7 +1923,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         return defaults.double(forKey: "last-opened:" + address) * 1000
     }
     private var recentComputers: [String] {
-        let computers = saved + DshMobileStore.ids.map { "dsh:" + $0 } + homeCloudDevices.map(cloudComputerKey)
+        let computers = saved
         return computers.enumerated().sorted { left, right in
             let a = lastComputerConnection(left.element), b = lastComputerConnection(right.element)
             return a == b ? left.offset < right.offset : a > b
@@ -1900,7 +1936,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     private func renderHomeComputers() {
         guard let rows = cloudHomeRows else { return }
-        stopComputerChecks(); addressLists.removeAll(); computerStates.removeAll(); computerTitles.removeAll(); computerNotifications.removeAll()
+        addressLists.removeAll(); computerStates.removeAll(); computerTitles.removeAll(); computerNotifications.removeAll()
         rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let cloud = homeCloudDevices
         for address in recentComputers {
@@ -1985,32 +2021,14 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
         apps.superview?.isHidden = apps.arrangedSubviews.isEmpty
     }
-    private func stopComputerChecks() {
-        computerRevision += 1; computerTimer?.invalidate(); computerTimer = nil
-        computerProbes.forEach { $0.cancel() }; computerProbes.removeAll()
-    }
     private func checkComputers() {
-        stopComputerChecks()
         guard web == nil, UIApplication.shared.applicationState == .active, !addressLists.isEmpty else { return }
-        let revision = computerRevision
-        for address in addressLists.keys {
-            if let d=channelRecord(address){
-                sweep(address,d,targets:addresses(address),current:{self.computerRevision==revision && self.web==nil},sample:{_,_,_ in self.paintAddresses(address)},exhausted:{})
-            }
-        }
-        for (address, label) in computerStates {
-            paintComputerState(label, online: nil)
-            let probe = GatewayReachability(); computerProbes.append(probe)
-            probe.start(address) { [weak self, weak label] online in
-                guard let self, self.computerRevision == revision, self.web == nil else { return }
-                if let label { self.paintComputerState(label, online: online) }
-            }
-        }
-        computerTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in self?.checkComputers() }
+        // A closed proxy cannot tell whether a saved computer is online.
+        for label in computerStates.values { paintComputerState(label, online: nil) }
     }
     private func manualAddress() {
         let a = UIAlertController(title: MobileStrings.text("连接电脑"), message: MobileStrings.text("粘贴电脑网关提供的访问地址"), preferredStyle: .alert)
-        a.addTextField { field in field.text = "https://"; field.keyboardType = .URL; field.autocapitalizationType = .none; field.autocorrectionType = .no; field.placeholder = "https://codex.try2love.com" }
+        a.addTextField { field in field.text = "https://"; field.keyboardType = .URL; field.autocapitalizationType = .none; field.autocorrectionType = .no; field.placeholder = "https://computer.network.ts.net" }
         a.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel)); a.addAction(UIAlertAction(title: MobileStrings.text("继续"), style: .default) { [weak self, weak a] _ in self?.choose(a?.textFields?.first?.text ?? "") }); present(a, animated: true)
     }
     private func manualDsh() {
@@ -2043,8 +2061,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         do { let url = try GatewayURL.connection(value); let address = try GatewayURL.origin(value)
             let alert = UIAlertController(title: MobileStrings.text("连接到这台电脑？"), message: address + MobileStrings.text("\n请确认这是你自己的网关。"), preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel)); alert.addAction(UIAlertAction(title: MobileStrings.text("连接"), style: .default) { _ in self.connect(url, address: address, userInitiated: true) })
-            alert.addAction(UIAlertAction(title: "DSH Mobile", style: .default) { [weak self] _ in self?.chooseDsh(value) }); present(alert, animated: true)
-        } catch { chooseDsh(value) }
+            present(alert, animated: true)
+        } catch { info(error.localizedDescription) }
     }
     func openNotification(_ address: String, thread: String?, host: String) {
         if let route = cloudArchives[address], let profile = route["profile"], let binding = route["binding"], let name = route["name"] {
@@ -2234,8 +2252,15 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         } else { finish() }
     }
     private func connect(_ url: URL, address: String, cloud: CloudConnection? = nil, userInitiated: Bool = false) {
-        if cloud == nil, CloudConnection.isArchiveOrigin(address) || cloudArchives[address] != nil { openSaved(address, userInitiated: userInitiated); return }
-        if cloud == nil,saved.contains(address),!channelEnabled(address){openComputer(address,url,userInitiated:userInitiated);return}
+        guard cloud == nil, (try? GatewayURL.origin(address)) == address, GatewayURL.same(url, address) else { info("请使用私网地址"); return }
+        if Tailnet.shared.active != address {
+            Tailnet.shared.open(address) { [weak self] ok in
+                guard let self else { return }
+                if ok { self.connect(url, address: address, userInitiated: userInitiated) }
+                else { self.info("无法连接 Tailscale 私网") }
+            }
+            return
+        }
         let pendingRecent = userInitiated ? recentComputerIdentity(address) : pendingRecentConnection
         routeAttempted = false; requestedRoute = url
         let scripts: WebScripts
@@ -2351,7 +2376,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         if let fragment = cloudPendingFragment, let target = URL(string: documentAddress + "/#" + fragment) {
             cloudPendingFragment = nil; loadNative(webView, URLRequest(url: target)); return
         }
-        if cloudView { CloudDiagnostics.record("web.document", "loaded"); sync() }
+        if cloudView { CloudDiagnostics.record("web.document", "loaded") }
+        sync(); checkPendingPath()
         syncWebTheme(); pushOfflineState()
         if let snapshot = pendingStorage, let encoded = try? JSONEncoder().encode(snapshot) { pendingStorage = nil; webView.evaluateJavaScript("(()=>{const data=JSON.parse(" + String(decoding:encoded,as:UTF8.self) + ");if(data.version===2){window.BridgeMobileHandoff?.restore(data);return;}for(const [k,v] of Object.entries(data))if(typeof v==='string')localStorage.setItem(k,v);location.reload();})()", completionHandler: nil) }
     }
@@ -2892,8 +2918,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
         }
     } }
-    @objc private func active() { resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url,userInitiated:false)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); activityTimer?.invalidate(); activityTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.syncLiveActivity() }; syncLiveActivity(); showPendingAppUpdate() }
-    @objc private func inactive() { cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); cloudNotificationConnections.removeAll(); cloudNotificationGeneration = -1; MobileCloud.run(["op": "notificationSources", "active": false]) { _ in }; downloads.pause(); stopComputerChecks(); activityTimer?.invalidate(); activityTimer = nil; if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.pause() } } }
+    @objc private func active() { recoverPrivate(); resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,!Tailnet.shared.busy,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url,userInitiated:false)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); activityTimer?.invalidate(); activityTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.syncLiveActivity() }; syncLiveActivity(); showPendingAppUpdate() }
+    @objc private func inactive() { privateProbe?.cancel(); privateProbe = nil; cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); cloudNotificationConnections.removeAll(); cloudNotificationGeneration = -1; MobileCloud.run(["op": "notificationSources", "active": false]) { _ in }; downloads.pause(); activityTimer?.invalidate(); activityTimer = nil; if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.pause() } } }
     private func cancelSync() {
         pollGeneration += 1; pollTasks.values.forEach { $0.cancel() }; pollTasks.removeAll(); polling.removeAll()
         inboxStreams.values.forEach { $0.cancel() }; inboxStreams.removeAll(); inboxDirty.removeAll(); inboxRejected.removeAll()
@@ -2906,7 +2932,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         registerNativePush()
         refreshCloudNotificationSources()
         let ticket = pollGeneration
-        let enabled = Set(notificationOrigins.filter { channelEnabled($0) })
+        let enabled = Set(notificationOrigins.filter { $0 == Tailnet.shared.active && channelEnabled($0) })
         for address in Array(inboxStreams.keys) where !enabled.contains(address) {
             inboxStreams.removeValue(forKey: address)?.cancel()
         }
@@ -4151,7 +4177,7 @@ enum MobileStrings {
         "还没有连接的电脑": "No computers connected yet",
         "在电脑网关中展开“扫码登录”，然后用上方按钮扫描。": "Open “Scan to sign in” on your computer’s gateway, then scan using the button above.",
         "连接 ": "Connect ",
-        "外出使用 HTTPS 地址；局域网地址需要连接同一网络。": "Use HTTPS when away. Local addresses require the same network.",
+        "通过内嵌 Tailscale 连接私网电脑。": "Use HTTPS when away. Local addresses require the same network.",
         "连接电脑": "Connect to computer",
         "粘贴电脑网关提供的访问地址": "Paste the address shown by your computer’s gateway",
         "继续": "Continue",

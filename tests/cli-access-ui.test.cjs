@@ -211,3 +211,17 @@ test('a failed rebuild keeps retry and app management independently available',a
   ctx.renderState({...view,connected:true,desktopRestartRecommended:false});
   assert.equal($('notice').hidden,true);assert.equal($('reconnect-manager').hidden,true);
 });
+
+test('current desktop recovery supersedes stale restart advice and refreshes only the same chat',async()=>{
+  const {ctx,$}=fixture();
+  const view={host:'local',connected:false,status:'idle',requests:[],submissions:[],historyComplete:true,
+    desktopRestartRecommended:true,access:{source:'desktop',canReconnect:true},connectionError:'Owner not loaded'};
+  ctx.renderState({...view,connecting:true});assert.match($('notice-text').textContent,/正在连接桌面/);
+  ctx.renderState(view);assert.equal($('notice-text').textContent,view.connectionError);
+  let wakes=0;ctx.chatTimeline.wakeSync=()=>wakes++;
+  ctx.sessionUrl=()=>'/reconnect';ctx.api=async()=>({connected:true});
+  vm.runInContext(reconnectCode,ctx);await $('reconnect').onclick();
+  assert.equal(wakes,1);assert.equal($('notice').hidden,false);
+  ctx.api=async()=>{ctx.currentId='another';return {connected:true};};
+  await $('reconnect').onclick();assert.equal(wakes,1);
+});

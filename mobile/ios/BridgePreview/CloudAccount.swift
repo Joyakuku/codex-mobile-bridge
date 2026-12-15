@@ -2,100 +2,15 @@ import Foundation
 import Security
 import UIKit
 
-@_silgen_name("cmb_cloud_call")
-private func cloudCall(_ input: UnsafePointer<CChar>, _ state: UnsafePointer<CChar>, _ save: @convention(c) (UnsafePointer<CChar>?, UnsafeMutableRawPointer?) -> Int32, _ context: UnsafeMutableRawPointer?) -> UnsafeMutablePointer<CChar>?
-@_silgen_name("cmb_cloud_free")
-private func cloudFree(_ result: UnsafeMutablePointer<CChar>)
-
-@_silgen_name("cmb_cloud_network_changed")
-private func cloudNetworkChanged()
-
-@_silgen_name("cmb_cloud_diagnostics_enable")
-private func cloudDiagnosticsEnable(_ enabled: Int32)
-@_silgen_name("cmb_cloud_diagnostics")
-private func cloudDiagnosticsSnapshot() -> UnsafeMutablePointer<CChar>?
-
 enum CloudDiagnostics {
-    static let enabled = Bundle.main.object(forInfoDictionaryKey: "BridgeTestDiagnostics") as? Bool == true
-    private static let lock = NSLock()
-    private static var rows: [[String: Any]] = []
-    static func record(_ stage: String, _ state: String, started: Date? = nil) {
-        guard enabled else { return }
-        lock.lock(); defer { lock.unlock() }
-        rows.append(["timeMs": Int64(Date().timeIntervalSince1970 * 1000), "stage": stage, "state": state,
-                     "elapsedMs": started.map { max(0, Int(Date().timeIntervalSince($0) * 1000)) } ?? 0])
-        if rows.count > 256 { rows.removeFirst(rows.count - 256) }
-    }
-    static func text() -> String {
-        lock.lock(); let recent = Array(rows.suffix(30)); lock.unlock()
-        var native: [[String: Any]] = []
-        if let result = cloudDiagnosticsSnapshot() {
-            defer { cloudFree(result) }
-            native = (try? JSONSerialization.jsonObject(with: Data(bytes: result, count: strlen(result)))) as? [[String: Any]] ?? []
-        }
-        let formatter = DateFormatter(); formatter.dateFormat = "HH:mm:ss.SSS"
-        func lines(_ rows: [[String: Any]]) -> String {
-            rows.reversed().map { row in
-                let time = formatter.string(from: Date(timeIntervalSince1970: ((row["timeMs"] as? NSNumber)?.doubleValue ?? 0) / 1000))
-                return "\(time) \(row["stage"] as? String ?? "") \(row["state"] as? String ?? "") ms=\(row["elapsedMs"] as? Int ?? 0)"
-            }.joined(separator: "\n")
-        }
-        return "BridgeTestDiag/iOS \(Bundle.main.object(forInfoDictionaryKey: "BridgeReleaseVersion") as? String ?? "") tz=\(TimeZone.current.identifier)\n[iOS] newest first\n" + lines(recent) + "\n[Native] newest first\n" + lines(Array(native.suffix(30)))
-    }
+    static let enabled = false
+    static func record(_ stage: String, _ state: String, started: Date? = nil) {}
+    static func text() -> String { "" }
 }
-
 enum MobileCloud {
-    // Socket cancellation must not wait behind a management request.
-    static func networkChanged() { CloudDiagnostics.record("network.reset", "dispatch"); cloudNetworkChanged() }
-    static let queue = DispatchQueue(label: "bridge.cloud.management")
-    private static var key: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "Bridge") + ".cloud",
-         kSecAttrAccount as String: "cloud-v1"]
-    }
+    static func networkChanged() {}
     static func run(_ input: [String: Any], _ done: @escaping (Result<[String: Any], Error>) -> Void) {
-        cloudDiagnosticsEnable(CloudDiagnostics.enabled ? 1 : 0)
-        let started = Date()
-        let operation = input["op"] as? String ?? "unknown"
-        let stage = ["open", "close", "notificationSources", "devices"].contains(operation) ? "native." + operation : "native.account"
-        CloudDiagnostics.record(stage, "queued")
-        queue.async {
-            CloudDiagnostics.record(stage, "start", started: started)
-            defer { CloudDiagnostics.record(stage, "done", started: started) }
-            do {
-                var data: CFTypeRef?
-                var query = key; query[kSecReturnData as String] = true
-                let status = SecItemCopyMatching(query as CFDictionary, &data)
-                guard status == errSecSuccess || status == errSecItemNotFound else { throw CloudFailure("云登录存储暂不可用") }
-                let saved = String(decoding: (data as? Data) ?? Data(), as: UTF8.self)
-                let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-                    .appendingPathComponent("cloud-state-v1", isDirectory: true)
-                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
-                    attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-                var excluded = root, values = URLResourceValues(); values.isExcludedFromBackup = true
-                try excluded.setResourceValues(values)
-                var command = input; command["stateRoot"] = root.path
-                let raw = try JSONSerialization.data(withJSONObject: command)
-                let result = String(decoding: raw, as: UTF8.self).withCString { command in saved.withCString { state in
-                    cloudCall(command, state, { text, _ in
-                        guard let text else { return 0 }
-                        let bytes = Data(bytes: text, count: strlen(text))
-                        let values: [String: Any] = [kSecValueData as String: bytes,
-                            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
-                        var result = SecItemUpdate(MobileCloud.key as CFDictionary, values as CFDictionary)
-                        if result == errSecItemNotFound { result = SecItemAdd(MobileCloud.key.merging(values) { _, b in b } as CFDictionary, nil) }
-                        return result == errSecSuccess ? 1 : 0
-                    }, nil)
-                }}
-                guard let result else { throw CloudFailure("云服务不可用") }
-                defer { cloudFree(result) }
-                let response = try JSONSerialization.jsonObject(with: Data(bytes: result, count: strlen(result))) as? [String: Any]
-                guard response?["ok"] as? Bool == true, let value = response?["result"] as? [String: Any] else {
-                    throw CloudFailure(response?["error"] as? String ?? "云服务请求未完成")
-                }
-                DispatchQueue.main.async { done(.success(value)) }
-            } catch { DispatchQueue.main.async { done(.failure(error)) } }
-        }
+        done(.failure(CloudFailure("仅支持 Tailscale 私网")))
     }
 }
 
@@ -233,4 +148,100 @@ private struct CloudFailure: LocalizedError {
     let message: String
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
+}
+
+import Network
+import WebKit
+
+@_silgen_name("BridgeStart")
+private func nodeStart(_ input: UnsafePointer<CChar>, _ secret: UnsafePointer<UInt8>) -> Int32
+@_silgen_name("BridgeStop")
+private func nodeStop()
+@_silgen_name("BridgeStatus")
+private func nodeStatus(_ login: Int32) -> UnsafeMutablePointer<CChar>?
+
+final class Tailnet {
+    static let shared = Tailnet()
+    private var revision = 0
+    private(set) var active: String?
+    private(set) var authorizing = false
+    private(set) var busy = false
+    private var port: UInt16 = 1
+    private var proxy: ProxyConfiguration {
+        ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!))
+    }
+    static func configuration() -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.ephemeral
+        config.proxyConfigurations = [shared.proxy]
+        return config
+    }
+    private func secret() throws -> Data {
+        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "Bridge") + ".tsnet",
+            kSecAttrAccount as String: "node-key", kSecReturnData as String: true]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecSuccess, let data = item as? Data, data.count == 32 { return data }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard status == errSecItemNotFound, SecRandomCopyBytes(kSecRandomDefault, 32, &bytes) == errSecSuccess else { throw GatewayURL.InvalidURL() }
+        query.removeValue(forKey: kSecReturnData as String)
+        query[kSecValueData as String] = Data(bytes)
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        guard SecItemAdd(query as CFDictionary, nil) == errSecSuccess else { throw GatewayURL.InvalidURL() }
+        return Data(bytes)
+    }
+    private func status(_ login: Int32 = 0) -> String {
+        guard let raw = nodeStatus(login) else { return "failed" }
+        defer { free(raw) }
+        return String(cString: raw)
+    }
+    func close() {
+        revision += 1
+        busy = false
+        active = nil
+        authorizing = false
+        port = 1
+        WKWebsiteDataStore.default().proxyConfigurations = [proxy]
+        nodeStop()
+    }
+    func open(_ base: String, done: @escaping (Bool) -> Void) {
+        close()
+        guard (try? GatewayURL.origin(base)) == base, let host = URL(string: base)?.host else { done(false); return }
+        busy = true
+        let ticket = revision
+        let deadline = Date().addingTimeInterval(300)
+        var started = false
+        func poll() {
+            guard ticket == revision else { return }
+            do {
+                guard Date() < deadline else { throw GatewayURL.InvalidURL() }
+                let phase = status()
+                if !started && phase != "closing" {
+                    let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                    let key = try secret()
+                    started = (root.path + "|" + host + "|ios").withCString { spec in
+                        key.withUnsafeBytes { nodeStart(spec, $0.bindMemory(to: UInt8.self).baseAddress!) == 1 }
+                    }
+                    guard started else { throw GatewayURL.InvalidURL() }
+                } else if phase == "login" && !authorizing {
+                    let link = status(1)
+                    guard link.hasPrefix("https://login.tailscale.com/"), let url = URL(string: link) else { throw GatewayURL.InvalidURL() }
+                    authorizing = true
+                    UIApplication.shared.open(url)
+                } else if phase.hasPrefix("ready:"), let selected = UInt16(phase.dropFirst(6)), selected >= 1024 {
+                    if UIApplication.shared.applicationState == .active {
+                        port = selected
+                        WKWebsiteDataStore.default().proxyConfigurations = [proxy]
+                        active = base
+                        busy = false
+                        authorizing = false
+                        done(true)
+                        return
+                    }
+                } else if !["login", "starting", "closing", "dialing"].contains(phase) { throw GatewayURL.InvalidURL() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: poll)
+            } catch { close(); done(false) }
+        }
+        poll()
+    }
 }

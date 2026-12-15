@@ -116,3 +116,18 @@ for(const provider of ['claude','deepseek'])test(`${provider} sync begin respect
  const changed=drafts.begin(key,{...body,mode:'queue'},'must-not-send');assert.equal(changed.blocked,true);assert.equal(changed.id,'new-old-page');
  assert.equal(drafts.load(key).quotes[0].text,'current quote');
 });
+
+test('A09 revoking the queue owner while coordination waits protects every pending store',async()=>{
+ for(const source of ['v1','v2','session','memory']){
+  const {drafts,options,key,temporary}=fixture();
+  const value={id:'same',target:'local|chat',account:'account',gateway:'gateway',body};
+  if(source==='v1')drafts.begin(scope,body,value.id);
+  if(source==='v2')await drafts.beginSend(scope,body,value.id,'attempt');
+  if(source==='session')temporary.setItem(key,JSON.stringify(value));
+  if(source==='memory')drafts.temporaryPending.set(key,value);
+  const [record]=drafts.pendingRecords(scope,options);assert.equal(record.source,source);
+  let active=true;
+  const ignore=drafts.ignoreLocalPending(scope,record,{...options,current:()=>active});active=false;
+  assert.equal((await ignore).resolved.length,0);assert.deepEqual(drafts.pendingRecords(scope,options),[record]);
+ }
+});

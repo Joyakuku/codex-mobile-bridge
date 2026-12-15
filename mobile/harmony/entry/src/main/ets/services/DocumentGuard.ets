@@ -8,7 +8,10 @@ export class DocumentGuard {
   private touchedAt: number = 0;
 
   navigate(base: string): number {
-    this.base = GatewayUrl.origin(base); this.touchedAt = 0;
+    return this.replace(GatewayUrl.origin(base));
+  }
+  protected replace(base: string): number {
+    this.base = base; this.touchedAt = 0;
     return ++this.generation;
   }
   touch(now: number = Date.now()): void { this.touchedAt = now; }

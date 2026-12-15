@@ -1,11 +1,11 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const {stripTypeScriptTypes}=require('node:module');
-const downloadScript=fs.readFileSync('mobile/harmony/entry/src/main/resources/rawfile/mobile-download.js','utf8');
+const downloadScript=fs.readFileSync('mobile/reference/harmony/rawfile/mobile-download.js','utf8');
 const guardSource=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/DocumentGuard.ets','utf8');
-const bridgeSource=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/NativeBridge.ets','utf8');
+const bridgeSource=fs.readFileSync('mobile/reference/harmony/services/NativeBridge.ets','utf8');
 const gatewayUrlSource=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/GatewayUrl.ets','utf8');
-const indexSource=fs.readFileSync('mobile/harmony/entry/src/main/ets/pages/Index.ets','utf8');
+const indexSource=fs.readFileSync('mobile/reference/harmony/pages/PickerMethods.ets.txt','utf8');
 
 function webFixture({token='tok-1',promptReply='saving',fetchImpl}={}){
  const prompts=[],errors=[],listeners=new Map();let nextBlob=0,nativeClicks=0;
@@ -19,7 +19,7 @@ function webFixture({token='tok-1',promptReply='saving',fetchImpl}={}){
  const window={};window.top=window;
  window.prompt=(msg,val)=>{prompts.push({msg,val});return promptReply;};
  const URL={
-  createObjectURL(){return 'blob:https://gateway.example/'+(++nextBlob);},
+  createObjectURL(){return 'blob:https://gateway.example.ts.net/'+(++nextBlob);},
   revokeObjectURL(){}
  };
  const context=vm.createContext({
@@ -35,7 +35,7 @@ function webFixture({token='tok-1',promptReply='saving',fetchImpl}={}){
 
 function nativeFixture(){
  const stripImports=src=>stripTypeScriptTypes(src).replace(/^\s*import\s+[^;]+;\s*$/gm,'').replace(/\bexport\s+/g,'');
- const saved=[];let currentUrl='https://gateway.example/chat';
+ const saved=[];let currentUrl='https://gateway.example.ts.net/chat';
  const context=vm.createContext({
   Uint8Array,Record:Object,
   url:{URL:{parseURL:value=>new URL(value)}},
@@ -43,7 +43,7 @@ function nativeFixture(){
   util:{Base64Helper:class{decodeSync(b64){const buf=Buffer.from(b64,'base64');return new Uint8Array(buf.buffer,buf.byteOffset,buf.byteLength);}}},
  });
  vm.runInContext(stripImports(gatewayUrlSource)+'\n'+stripImports(guardSource)+'\n'+stripImports(bridgeSource)+'\nglobalThis.DocumentGuard=DocumentGuard;globalThis.NativeBridge=NativeBridge;',context);
- const guard=new context.DocumentGuard();guard.foreground=true;guard.navigate('https://gateway.example');
+ const guard=new context.DocumentGuard();guard.foreground=true;guard.navigate('https://gateway.example.ts.net');
  const controller={getUrl:()=>currentUrl,runJavaScript:async()=>{}};
  const bridge=new context.NativeBridge(controller,guard,{save:async()=>{},read:()=>''},'tok-1');
  bridge.saveFile=(name,bytes,current)=>saved.push({name,bytes:Buffer.from(bytes),current});
@@ -94,7 +94,7 @@ test('mobile-download.js aborts oversized streams before buffering full 18 MB+ p
  })});
  for(let i=0;i<5;i++){f.URL.createObjectURL(new f.FakeBlob([Buffer.alloc(10*1024*1024)]));}
  const anchor=new f.FakeAnchor();
- anchor.getAttribute=k=>k==='href'?'blob:https://gateway.example/999':k==='download'?'big.bin':null;
+ anchor.getAttribute=k=>k==='href'?'blob:https://gateway.example.ts.net/999':k==='download'?'big.bin':null;
  anchor.hasAttribute=k=>k==='download';
  anchor.click();
  await new Promise(r=>setTimeout(r,20));
@@ -105,23 +105,23 @@ test('mobile-download.js aborts oversized streams before buffering full 18 MB+ p
 test('NativeBridge codexbridge-save-file enforces touch, origin, size bounds, filename sanitization and navigation guard',()=>{
  const n=nativeFixture();
  const payload=JSON.stringify({name:'..\\..\\sub/hello\x00.txt',dataBase64:Buffer.from('abc').toString('base64')});
- assert.equal(n.bridge.prompt('https://gateway.example/chat','codexbridge-save-file:tok-1',payload),null);
+ assert.equal(n.bridge.prompt('https://gateway.example.ts.net/chat','codexbridge-save-file:tok-1',payload),null);
  n.guard.touch();
- assert.equal(n.bridge.prompt('https://evil.example/chat','codexbridge-save-file:tok-1',payload),null);
+ assert.equal(n.bridge.prompt('https://evil.example.ts.net/chat','codexbridge-save-file:tok-1',payload),null);
  n.guard.touch();
- assert.equal(n.bridge.prompt('https://gateway.example/chat','codexbridge-save-file:tok-1','{bad json'),null);
+ assert.equal(n.bridge.prompt('https://gateway.example.ts.net/chat','codexbridge-save-file:tok-1','{bad json'),null);
  n.guard.touch();
  const hugePayload=JSON.stringify({name:'huge.bin',dataBase64:Buffer.alloc(18*1024*1024+1).toString('base64')});
- assert.equal(n.bridge.prompt('https://gateway.example/chat','codexbridge-save-file:tok-1',hugePayload),null);
+ assert.equal(n.bridge.prompt('https://gateway.example.ts.net/chat','codexbridge-save-file:tok-1',hugePayload),null);
  n.guard.touch();
- assert.equal(n.bridge.prompt('https://gateway.example/chat','codexbridge-save-file:tok-1',payload),'saving');
+ assert.equal(n.bridge.prompt('https://gateway.example.ts.net/chat','codexbridge-save-file:tok-1',payload),'saving');
  assert.equal(n.saved.length,1);
  assert.equal(n.saved[0].name,'hello_.txt');
  assert.equal(n.saved[0].bytes.toString('utf8'),'abc');
  assert.equal(n.saved[0].current(),true);
- n.guard.navigate('https://gateway.example');
+ n.guard.navigate('https://gateway.example.ts.net');
  assert.equal(n.saved[0].current(),false);
- n.setUrl('https://other.example');
+ n.setUrl('https://other.example.ts.net');
  assert.equal(n.saved[0].current(),false);
 });
 

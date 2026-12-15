@@ -1,0 +1,447 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { randomUUID } = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
+const { stripTypeScriptTypes } = require('node:module');
+const vm = require('node:vm');
+
+const service = name => readFileSync('mobile/harmony/entry/src/main/ets/services/' + name + '.ets', 'utf8')
+  .replace(/^import .*;\r?\n/gm, '').replaceAll('export ', '');
+const online = service('OnlineReader');
+const code = stripTypeScriptTypes([
+  service('OfflineArchive'), online.slice(0, online.indexOf('function listPath(')),
+  online.slice(online.indexOf('class ReaderSnapshot'), online.indexOf('function recentDelta')),
+  service('ComposerCommands'), service('NativeDraft'), service('NativeCommands'), service('DraftTransfer'), service('SideTransfer'),
+  'Object.assign(globalThis, { OfflineArchive, ReaderSnapshot, NativeCommands, DraftTransfer, SideTransfer });'
+].join('\n'));
+const key = (id, host = 'local') => JSON.stringify(['codex', host, id]);
+const digest = c => c.repeat(64);
+async function fixture(t) {
+  const sql = new DatabaseSync(':memory:');
+  t.after(() => sql.close());
+  const db = {
+    async run(statement, values = []) { sql.prepare(statement).run(...values); },
+    async rows(statement, values = []) { return sql.prepare(statement).all(...values).map(Object.values); }
+  };
+  const origin = 'https://fixture.example.ts.net';
+  const data = { active: true, calls: [], cookie: 'test-cookie', sql, origin, access: true };
+  class GatewayHttp {
+    cancel() {}
+    async json(base, path, cookie, body, headers) {
+      assert.equal(base, origin);
+      assert.equal(cookie, data.cookie);
+      if (body) assert.deepEqual({...headers}, { 'X-CSRF-Token': 'fixture-csrf' });
+      const call = { path, body: body ? JSON.parse(body) : null };
+      data.calls.push(call);
+      if (data.respond) return data.respond(call);
+      if (!body) return { deliveryVersion: 1, account: data.proof.draftAccount, status: 'notFound', ready: true };
+      return { id: call.body.id, status: 'accepted' };
+    }
+  }
+  const context = vm.createContext({
+    childId: /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/, GatewayHttp,
+    DeviceBinding: { cookies: () => data.cookie },
+    util: { generateRandomUUID: randomUUID, TextEncoder: class { encodeInto(s) { return new TextEncoder().encode(s); } } }
+  });
+  vm.runInContext(code, context);
+  const archive = new context.OfflineArchive(db);
+  await archive.init();
+  const account = await archive.bind(origin, 'Fixture', 'a'.repeat(32), digest('b'));
+  const root = randomUUID(), child = randomUUID(), session = key(root);
+  const proof = Object.assign(new context.ReaderSnapshot(), {
+    verifiedSession: session, binding: {}, draftAccount: digest('c'), draftGateway: digest('d'),
+    directory: '/work', page: {session, title:'会话'}, canCompose: true, modes: ['send'],
+    sideChats: true, sideVersion: '5'.repeat(24)
+  });
+  const current = () => data.active;
+  const reader = {
+    cancel() {}, projectReader() { return this; },
+    async recent() { return {...data.live}; },
+    async sideWriteProof() { return {...data.side}; },
+    async sideDirectory() { return { items: data.items || [], denied: false, message: '' }; },
+    async commandAccess(fresh, cookie) {
+      if (!data.access || cookie !== data.cookie || fresh.denied) throw Error('no grant');
+      return 'fixture-csrf';
+    }
+  };
+  const read = () => archive.serial(() => archive.composer(account, 'composerRead', {sessionId:session}));
+  const save = (value, revision) => archive.serial(() => archive.composer(account, 'composerWrite',
+    {sessionId:session, value, revision}));
+  const commands = () => new context.NativeCommands(origin, reader, current, archive, account);
+  const open = async () => {
+    const transfer = new context.DraftTransfer(origin, reader, current);
+    const draft = await transfer.open(archive, account, proof);
+    return {draft, transfer};
+  };
+  const side = Object.assign(new context.ReaderSnapshot(), {
+    verifiedSession: key(child), binding: proof.binding, draftAccount: digest('e'), draftGateway: digest('d'),
+    directory: '/work', page: {session:key(child),title:'侧聊'}, sideEditable: true, sideModes:['send'],
+    sideParent: session, parentAccount: proof.draftAccount
+  });
+  const sideEditor = () => new context.SideTransfer(origin, randomUUID(), reader, data.side, current, archive, account);
+  return Object.assign(data, { context, archive, account, proof, root, child, session, side, live:{...proof},
+    commands, open, sideEditor, read, save, posts: () => data.calls.filter(c => c.body) });
+}
+
+test('a verified delivery wait keeps the same editor and never retries without a new tap', async t => {
+  const f = await fixture(t), { draft, transfer } = await f.open();
+  draft.fields.text = 'next question';
+  await draft.store();
+  f.respond = async () => ({ deliveryVersion: 1, account: f.proof.draftAccount, status: 'notFound', ready: false });
+  assert.equal(await transfer.submit('send'), 'waiting');
+  assert.equal(f.posts().length, 0);
+  assert.equal(draft.fields.text, 'next question');
+  assert.equal(draft.pending().length, 0);
+  assert.equal((await f.read()).value.draft.text, 'next question');
+  f.respond = undefined;
+  transfer.refresh(f.live);
+  assert.equal(f.calls.length, 1);
+  assert.equal(await transfer.submit('send'), 'submitted');
+  assert.equal(f.posts().length, 1);
+  assert.equal(f.posts()[0].body.text, 'next question');
+});
+
+test('A08 A14 only one native editor holds the root, durable claim precedes dispatch, late acknowledgement preserves B', async t => {
+  const f = await fixture(t), { draft, transfer } = await f.open();
+  await assert.rejects(f.open(), /正在使用/);
+  draft.fields.text = 'A'; draft.addQuote('正文', 'key'); await draft.store();
+  f.respond = async ({path,body}) => {
+    assert.match(path, new RegExp('/' + f.root + '/delivery\\?host=local&'));
+    if (!body) return { deliveryVersion:1, account:f.proof.draftAccount, ready:true, status:'notFound' };
+    const row = await f.read();
+    assert.equal(row.value.outbox[0].id, body.id);
+    assert.equal(row.value.outbox[0].state, 'checking');
+    assert.equal(row.value.draft.text, '');
+    row.value.draft.text = 'B';
+    assert.equal((await f.save(row.value,row.revision)).applied, true);
+    return {id:body.id, status:'accepted'};
+  };
+  const results = await Promise.all([transfer.submit('send'), transfer.submit('send')]);
+  assert.deepEqual(results, ['submitted', 'blocked']);
+  assert.equal(f.posts().length, 1); assert.equal(f.posts()[0].body.text, '> 正文\n\nA');
+  const row = await f.read(); assert.equal(row.value.draft.text, 'B'); assert.equal(row.value.outbox.length, 0);
+});
+
+test('A09 A14 unknown receipts survive re-opening, check never posts and notFound never authorizes retry', async t => {
+  const f = await fixture(t), {draft,transfer} = await f.open();
+  draft.fields.text = 'pending'; await draft.store(true);
+  const id = draft.pending()[0].id;
+  draft.fields.text = 'later'; await draft.store();
+  f.respond = async ({body,path}) => {
+    assert(path.includes('id='+id));
+    if (body) throw Error('lost');
+    return {deliveryVersion:1,account:f.proof.draftAccount,status:'notFound',ready:true};
+  };
+  assert.equal(await transfer.submit('pending'), 'unknown');
+  const second = await f.open();
+  assert.equal(second.draft.fields.text, 'later'); assert.equal(second.draft.pending()[0].state, 'checking');
+  assert.equal(await second.transfer.submit('pending'), 'blocked');
+  assert.equal(await second.transfer.submit('send'), 'blocked');
+  assert.equal(await second.transfer.submit('check'), 'unknown');
+  const third = await f.open();
+  f.respond = async () => ({deliveryVersion:1,account:f.proof.draftAccount,status:'accepted'});
+  assert.equal(await third.transfer.submit('check'), 'submitted');
+  assert.equal(f.posts().length, 1);
+  assert.equal((await f.read()).value.draft.text, 'later');
+  assert.equal((await f.read()).value.outbox.length, 0);
+});
+
+test('A13 changed account, binding, target, directory, draft version or CSRF grant blocks dispatch', async t => {
+  for (const change of ['account','binding','target','directory','revision','csrf','turn']) {
+    const f = await fixture(t), {draft,transfer} = await f.open();
+    draft.fields.text = 'text'; await draft.store();
+    if (change==='account') f.live.draftAccount = digest('e');
+    if (change==='binding') f.live.binding = {};
+    if (change==='target') f.live.verifiedSession = key(randomUUID());
+    if (change==='directory') f.live.directory = '/other';
+    if (change==='turn') f.live.activeTurn = 'changed';
+    if (change==='revision') {
+      const row = await f.read(); row.value.draft.text = 'other';
+      await f.save(row.value,row.revision);
+    }
+    if (change==='csrf') f.access=false;
+    assert.equal(await transfer.submit('send'),'blocked',change);
+    assert.equal(f.posts().length,0,change); await transfer.release();
+  }
+});
+
+test('A08 distinct queue and steer submissions require the original turn, use one ID and retain mode', async t => {
+  for (const mode of ['queue','steer']) {
+    const f = await fixture(t);
+    Object.assign(f.live, {activeTurn:'turn-1',modes:[mode]});
+    Object.assign(f.proof, f.live);
+    const {draft,transfer} = await f.open();
+    draft.fields.text = 'text'; await draft.store();
+    assert.equal(await transfer.submit(mode),'submitted');
+    const [post] = f.posts(); assert.match(post.path,/\/send\?host=local/);
+    assert.equal(post.body.mode,mode); assert.equal(post.body.workMode,mode==='steer'?null:'default');
+    assert.equal(f.posts().length,1);
+  }
+});
+
+test('A08 control rechecks version, account and turn, never repeats a lost request', async t => {
+  const f = await fixture(t);
+  Object.assign(f.proof, {activeTurn:'t',stopVersion:'1'.repeat(24)});
+  f.live = {...f.proof,activeTurn:'another'};
+  assert.equal(await f.commands().control(f.proof,null,null),'blocked');
+  f.live={...f.proof};
+  f.respond = async () => { throw Error('lost'); };
+  assert.equal(await f.commands().control(f.proof,null,null),'unknown');
+  assert.equal(await f.commands().control(f.proof,null,null),'blocked');
+  assert.equal(f.posts().length,1);
+  assert.deepEqual(f.posts()[0].body,{account:f.proof.draftAccount,turnId:'t',version:f.proof.stopVersion});
+  const card = {id:'r',version:'2'.repeat(24)};
+  f.proof.approvals = [card]; f.live = {...f.proof};
+  f.respond = async ({body}) => ({status:'submitted',version:body.version});
+  assert.equal(await f.commands().control(f.proof,card,{decision:'decline'}),'requested');
+  assert.deepEqual(f.posts()[1].body,{account:f.proof.draftAccount,requestId:'r',version:card.version,response:{decision:'decline'}});
+});
+
+test('A08 root and child submit independently, child loss blocks reuse and remains available for receipt review', async t => {
+  const f = await fixture(t), {draft,transfer} = await f.open(), side = f.sideEditor();
+  draft.fields.text = 'root'; await draft.store();
+  await side.open('', ''); side.fields.text='child'; await side.save();
+  f.respond = async ({path,body}) => {
+    if (!body) return {deliveryVersion:1, account:f.proof.draftAccount,status:'notFound',ready:true};
+    if (path.includes(f.child)) throw Error('lost');
+    return {id:body.id,status:'accepted'};
+  };
+  assert.deepEqual(await Promise.all([transfer.submit('send'),side.submit('send')]),['submitted','unknown']);
+  assert.equal(f.posts().length,2);
+  assert.equal(f.posts().find(row=>row.path.includes(f.child)).body.text,'child');
+  await side.release(); await assert.rejects(f.sideEditor().open('',''),/核对上次/);
+  const id=randomUUID(), query=proof=>f.commands().queueRecord(proof,'read',id,null,null);
+  assert.equal(JSON.parse(await query(f.proof)).pending.length,0);
+  const [item]=JSON.parse(await query(f.side)).pending;
+  assert.equal(item.text,'child'); assert.equal(item.id,f.posts().find(row=>row.path.includes(f.child)).body.id);
+  assert.equal(await f.commands().queueRecord(f.side,'ignore-local',randomUUID(),{...item,token:randomUUID()},null),'');
+  assert.equal(await f.commands().queueRecord(f.side,'ignore-local',randomUUID(),item,null),'saved');
+});
+
+test('A11 temporary side text stays in memory, hide retains draft, confirmed end clears only its own draft', async t => {
+  const f = await fixture(t);
+  Object.assign(f.side, {temporary:true,draftAccount:'temporary:'+f.child});
+  const editor=f.sideEditor(); await editor.open('临时引用','q');
+  editor.fields.text='只在内存'; assert(await editor.save()); await editor.release();
+  assert(!JSON.stringify(f.sql.prepare('SELECT content FROM composer').all()).includes('只在内存'));
+  const again=f.sideEditor(); await again.open('',''); assert.equal(again.fields.text,'只在内存'); await again.release();
+  const version='7'.repeat(24);
+  f.items=[{temporary:true,session:f.side.verifiedSession,closeVersion:version}];
+  f.respond=async()=>({closed:true,host:'local',parentId:f.root,id:f.child});
+  assert.equal(await f.commands().sideLifecycle(f.proof,'end-temporary',f.child,version),'closed');
+  const after=f.sideEditor(); await after.open('',''); assert.equal(after.fields.text,''); await after.release();
+  assert.equal(f.posts().length,1);
+});
+
+test('A11 lost side creation is journaled, changing parent or double tap does not post twice',async t=>{
+  const f=await fixture(t); f.respond=async()=>{throw Error('lost');};
+  const create=()=>f.commands().sideLifecycle(f.proof,'create','','');
+  assert.deepEqual(await Promise.all([create(),create()]),['unknown','blocked']);
+  assert.equal(await create(),'blocked'); assert.equal(f.posts().length,1);
+  assert.match(f.posts()[0].body.creationId,/^[a-f0-9-]{36}$/);
+});
+
+test('A09 native queue editing compares complete previous version, keeps main and side journals separate',async t=>{
+  const f=await fixture(t), id=randomUUID();
+  const record={id,sourceId:id,status:'editing',operation:'edit',body:{text:'A'}};
+  const save=(before,after)=>f.commands().queueRecord(f.proof,'save',randomUUID(),before,after);
+  assert.equal(await save(null,record),'saved'); assert.equal(await save(null,record),'');
+  const b={...record,body:{text:'B'}};
+  assert.equal(await save(record,b),'saved'); assert.equal(await save(record,null),'');
+  const read=async proof=>JSON.parse(await f.commands().queueRecord(proof,'read',randomUUID(),null,null));
+  assert.deepEqual((await read(f.proof)).editor,b); assert.equal((await read(f.side)).editor,null);
+  assert.equal(f.posts().length,0);
+});
+
+test('A09 a previously attempted pending ID becomes check-only even if a later receipt disappears',async t=>{
+  const f=await fixture(t),{draft,transfer}=await f.open();
+  draft.fields.text='A';await draft.store(true);
+  const id=draft.pending()[0].id;
+  f.respond=async()=>({deliveryVersion:1,account:f.proof.draftAccount,status:'unknown'});
+  assert.equal(await transfer.submit('pending'),'unknown');
+  const next=await f.open();assert.equal(next.draft.pending()[0].id,id);
+  assert.equal(next.draft.pending()[0].state,'checking');
+  f.respond=async()=>({deliveryVersion:1,account:f.proof.draftAccount,status:'notFound',ready:true});
+  assert.equal(await next.transfer.submit('pending'),'blocked');
+  assert.equal(await next.transfer.submit('check'),'unknown');assert.equal(f.posts().length,0);
+});
+
+test('A08 pending delivery rejects unsupported or ambiguous fields before dispatch and preserves each original body',async t=>{
+  for(const patch of [{mode:'steer'},{sessionId:'elsewhere'},{attachments:['malformed']},{skills:['bad']},
+    {plugins:['unknown']},{references:[{path:'../private',absolutePath:'/private'}]},{workMode:'plan'},{text:'  '}]){
+    const f=await fixture(t),{draft,transfer}=await f.open();
+    draft.fields.text='A';await draft.store(true);await transfer.release();
+    const row=await f.read();Object.assign(row.value.outbox[0].body,patch);
+    await f.save(row.value,row.revision);
+    const next=await f.open();assert.equal(await next.transfer.submit('pending'),'blocked');
+    assert.equal(f.calls.length,0);assert.equal(JSON.stringify((await f.read()).value.outbox),JSON.stringify(row.value.outbox));
+    await next.transfer.release();
+  }
+});
+
+test('A08 interleaved approvals keep each attempted version locked across controller instances',async t=>{
+  const f=await fixture(t);
+  const cards=[{id:'one',version:'1'.repeat(24)},{id:'two',version:'2'.repeat(24)}];
+  f.proof.approvals=cards;f.live={...f.proof};
+  f.respond=async()=>{throw Error('lost');};
+  const submit=card=>f.commands().control(f.proof,card,{decision:'decline'});
+  assert.equal(await submit(cards[0]),'unknown');assert.equal(await submit(cards[1]),'unknown');
+  assert.equal(await submit(cards[0]),'blocked');assert.equal(f.posts().length,2);
+});
+
+test('A11 temporary queue edits stay in memory across controllers and never appear in encrypted rows',async t=>{
+  const f=await fixture(t),id=randomUUID();
+  Object.assign(f.side,{temporary:true,draftAccount:'temporary:'+f.child});
+  const editor={id,sourceId:id,originalText:'临时消息甲',status:'editing',operation:'edit',body:{text:'临时消息乙'}};
+  const journal=(op,before,after)=>f.commands().queueRecord(f.side,op,randomUUID(),before,after);
+  assert.equal(await journal('save',null,editor),'saved');
+  assert.deepEqual(JSON.parse(await journal('read',null,null)).editor,editor);
+  assert(!JSON.stringify(f.sql.prepare('SELECT content FROM composer').all()).includes('临时消息'));
+  assert.equal(await journal('save',editor,null),'saved');
+  assert.equal(JSON.parse(await journal('read',null,null)).editor,null);
+});
+
+test('A08 input changing while a side draft is being saved cancels stale submission and preserves the new text',async t=>{
+  const f=await fixture(t),side=f.sideEditor();await side.open('','');
+  const gate=Promise.withResolvers(),wait=f.archive.serial(()=>gate.promise);
+  side.fields.text='first';const submit=side.submit('send');
+  side.fields.text='newer';gate.resolve();await wait;
+  assert.equal(await submit,'blocked');assert.equal(f.posts().length,0);await side.release();
+  const next=f.sideEditor();await next.open('','');assert.equal(next.fields.text,'newer');await next.release();
+});
+
+test('A08 inline viewing is passive and refresh changes the available action without touching the input', async t => {
+  const f = await fixture(t);
+  const transfer = new f.context.DraftTransfer(f.origin, {
+    projectReader() { return this; }, cancel() {}, async recent() { return f.live; },
+    async commandAccess() { return 'fixture-csrf'; }
+  }, () => f.active);
+  const before = await f.read();
+  const draft = await transfer.open(f.archive, f.account, f.proof, true);
+  assert.equal(transfer.input(), draft);
+  draft.fields.text = '尚在输入'; draft.fields.select(1, 3);
+  draft.addQuote('参考内容', 'source');
+  const input = JSON.stringify(draft.fields.value());
+  f.live = { ...f.live, activeTurn:'turn-1', modes:['queue','steer'], modelVersion:'' };
+  assert.equal(transfer.refresh(f.live), true);
+  assert.deepEqual([...draft.onlineModes()], ['queue','steer']);
+  assert.equal(await transfer.submit('send'), 'blocked');
+  assert.equal(transfer.refresh({...f.live, draftAccount:digest('f')}), false);
+  assert.equal(transfer.refresh({...f.live, directory:'/different'}), false);
+  assert.equal(transfer.refresh({...f.live, canCompose:false}), false);
+  assert.equal(transfer.refresh({...f.live, modes:[]}), true);
+  assert.deepEqual([...draft.onlineModes()], []);
+  f.live = {...f.proof};
+  assert.equal(transfer.refresh(f.live), true);
+  assert.deepEqual([...draft.onlineModes()], ['send']);
+  assert.equal(JSON.stringify(draft.fields.value()), input);
+  assert.deepEqual(await f.read(), before);
+  assert.equal(f.calls.length, 0);
+  await draft.store();
+  assert.equal(await transfer.submit('send'), 'submitted');
+  assert.deepEqual(f.posts().map(item=>item.body.text), ['> 参考内容\n\n尚在输入']);
+  assert.equal((await f.read()).value.outbox.length, 0);
+});
+
+test('A08 live side input survives mode changes without switching owner or posting a stale gesture', async t => {
+  const f = await fixture(t), side = f.sideEditor();
+  await side.open('', '', true);
+  side.fields.text = '仅在当前输入框';
+  const live = {...f.side, sideTurn:'turn-1', sideModes:['queue','steer']};
+  assert.equal(side.refresh(live), true);
+  assert.deepEqual([...side.modes], ['queue','steer']);
+  assert.equal(side.refresh({...live, parentAccount:digest('9')}), false);
+  assert.equal(side.refresh({...live, sideParent:key(randomUUID())}), false);
+  assert.equal(side.refresh({...live, temporary:true}), false);
+  assert.equal(await side.submit('send'), 'blocked');
+  assert.equal(side.refresh(f.side), true);
+  assert.deepEqual([...side.modes], ['send']);
+  assert.equal(side.fields.text, '仅在当前输入框');
+  await side.release();
+  assert.equal(f.calls.length, 0);
+  const reopened = f.sideEditor();
+  await reopened.open('', '', true);
+  assert.equal(reopened.fields.text, '');
+  await reopened.release();
+});
+
+async function permissionFixture(t) {
+  const f = await fixture(t);
+  Object.assign(f.proof, {permissionRuntime:'desktop', permissionMode:'ask', modelVersion:'c'.repeat(24), canPlan:true, workMode:'plan'});
+  Object.assign(f.live, f.proof);
+  f.options = [{preset:'ask',available:true},{preset:'auto-review',available:true},{preset:'full-access',available:true}];
+  f.respond = ({body}) => body ? {applied:true,confirmed:true,permissionMode:body.preset} : {current:'ask',options:f.options};
+  return f;
+}
+
+test('A08 current desktop plan initializes only a blank editor, preserving subsequent selections and text',async t=>{
+  const f = await permissionFixture(t), {draft, transfer} = await f.open();
+  assert.equal(draft.plan,true);
+  draft.plan=false; transfer.refresh(f.live); assert.equal(draft.plan,false);
+  draft.fields.text='pending'; draft.plan=true;
+  transfer.refresh({...f.live,workMode:'default'}); assert.equal(draft.plan,true);
+  assert.equal(draft.fields.text,'pending'); assert.equal(f.calls.length,0);
+});
+
+test('A08 conversation permissions read the actual options and require a second full-access confirmation',async t=>{
+  const f = await permissionFixture(t), {draft,transfer} = await f.open();
+  const catalog = await draft.readPermissions();
+  assert.equal(f.calls[0].path,'/api/sessions/'+f.root+'/permissions?host=local');
+  assert.equal(catalog.allows('ask'),false);assert.equal(catalog.allows('full-access'),true);
+  assert.equal(await transfer.applyPermission(catalog,'full-access',false),'blocked');
+  assert.equal(f.posts().length,0);
+  const shown = await draft.readPermissions();
+  assert.equal(await transfer.applyPermission(shown,'full-access',true),'applied');
+  assert.deepEqual(f.posts()[0].body,{preset:'full-access',confirmed:true,expectedRuntime:'desktop'});
+  assert.equal(await transfer.applyPermission(shown,'full-access',true),'blocked');
+  assert.equal(f.posts().length,1);
+});
+
+test('A08 stale ownership, access, disabled presets and children cannot mutate the root permissions',async t=>{
+  const f = await permissionFixture(t), {draft,transfer} = await f.open();
+  const shown = await draft.readPermissions();
+  f.options[1].available=false; f.options[1].reason='受策略限制';
+  assert.equal(await transfer.applyPermission(shown,'auto-review',false),'blocked');
+  assert.equal((await draft.readPermissions()).allows('auto-review'),false);
+  for(const change of [{permissionMode:'custom'},{permissionRuntime:'cli'},{modelVersion:'d'.repeat(24)},
+    {draftAccount:digest('e')},{activeTurn:'busy'},{modes:[]},{sideParent:f.side.verifiedSession},{canCompose:false}]){
+    f.live={...f.proof,...change};
+    assert.equal(await f.commands().permission(f.proof,'full-access',true),'blocked');
+  }
+  f.live={...f.proof};f.access=false;
+  assert.equal(await f.commands().permission(f.proof,'full-access',true),'blocked');
+  assert.equal(await f.commands().permission(f.side,'ask',false),'blocked');
+  assert.equal(f.posts().length,0);
+});
+
+test('A08 invalid catalogs fail closed, missing confirmation never reports success or replays a write',async t=>{
+  const f=await permissionFixture(t), {draft,transfer}=await f.open();
+  const options=f.options;
+  for(const bad of [[],[options[1],options[1]],[{preset:'arbitrary',available:true}],[{preset:'ask',available:1}]]){
+    f.options=bad;await assert.rejects(draft.readPermissions());
+  }
+  f.options=options;
+  const shown=await draft.readPermissions();
+  f.respond=({body})=>body?{applied:true,confirmed:false,permissionMode:body.preset}:{current:'ask',options};
+  assert.equal(await transfer.applyPermission(shown,'auto-review',false),'unknown');
+  transfer.refresh(f.live);
+  assert.equal(await transfer.applyPermission(shown,'auto-review',false),'blocked');
+  assert.equal(f.posts().length,1);
+});
+
+test('goal and compact only use the pinned root and never the delivery endpoint',async t=>{
+  const f=await fixture(t);
+  Object.assign(f.proof,{canGoal:true,canCompact:true,composerVersion:'b'.repeat(24),modes:['send']});
+  f.live={...f.proof};
+  f.respond=({body})=>({id:body.id,sessionId:f.root,confirmed:true,status:body.action==='compact'?'accepted':'active'});
+  assert.equal(await f.commands().composerAction(f.proof,'create','完成目标'),'submitted');
+  assert.equal(await f.commands().composerAction(f.proof,'create','完成目标'),'blocked');
+  assert.equal(await f.commands().composerAction(f.side,'create','其他目标'),'blocked');
+  f.live.composerVersion='c'.repeat(24);
+  assert.equal(await f.commands().composerAction(f.proof,'compact',''),'blocked');
+  assert.equal(f.posts().length,1);
+  assert.match(f.posts()[0].path,/\/composer-action\?host=local$/);
+  assert.equal(f.posts()[0].body.objective,'完成目标');
+});

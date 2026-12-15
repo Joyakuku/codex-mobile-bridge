@@ -4,7 +4,7 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const root=path.resolve(__dirname,'..'),html=fs.readFileSync(path.join(root,'web/index.html'),'utf8');
 const workbenchBack=vm.runInNewContext(fs.readFileSync(path.join(root,'web/features/workspace/workbench.js'),'utf8')+'\nWorkbench.prototype.back');
 
-async function fixture({missing='',auth='anonymous',hash='',language='zh',pairPending=false,navigationPending=false,allDisabled=false,cachedProvider=null}={}){
+async function fixture({missing='',auth='anonymous',hash='',language='zh',navigationPending=false,allDisabled=false,cachedProvider=null}={}){
   const nodes=new Map(),timers=new Map(),listeners=new Map(),requests=[],writes=[],navigation=[];let clock=0,reloads=0,error=null,releaseNavigation;
   const node=(tag='div')=>({tagName:tag.toUpperCase(),value:'',checked:false,disabled:false,hidden:false,open:false,textContent:'',dataset:{},options:[],children:[],parentElement:{},style:{setProperty(){}},scrollTop:0,
     classList:(()=>{const classes=new Set();return {add(...names){names.forEach(name=>classes.add(name));},remove(...names){names.forEach(name=>classes.delete(name));},toggle(name,force){const enabled=force??!classes.has(name);if(enabled)classes.add(name);else classes.delete(name);return enabled;},contains(name){return classes.has(name);}};})(),click(){this.onclick?.();},getBoundingClientRect(){return {width:0};},addEventListener(){},setAttribute(k,v){this[k]=v;},removeAttribute(k){delete this[k];},before(child){this.previousSibling=child;},closest(){return nodes.get('accounts-dialog');},
@@ -36,7 +36,6 @@ async function fixture({missing='',auth='anonymous',hash='',language='zh',pairPe
         if(auth==='reject')throw Error('private-token-in-network-message');
         return response({authenticated:auth==='signed-in',csrf:'fixture',listCacheIdentity:cacheIdentity});
       }
-      if(url==='/api/pair')return pairPending?new Promise(()=>{}):response({csrf:'paired'});
       if(url==='/api/accounts')return response({accounts:[],current:{kind:'api'}});
       if(url.startsWith('/api/sessions?'))return allDisabled?{ok:false,status:400,json:async()=>({error:'此应用已关闭，请在应用管理中开启'})}:response({sessions:[]});
       throw Error('Unexpected fixture request');
@@ -47,6 +46,7 @@ async function fixture({missing='',auth='anonymous',hash='',language='zh',pairPe
   const dependencies=['web/hosts/environment.js','web/hosts/browser-navigation.js','web/shared/i18n.js','web/features/accounts/quota-display.js','web/features/chat/list-sync.js','web/features/accounts/account.js','web/features/accounts/api-editor.js','web/features/accounts/accounts.js','web/features/chat/modes.js','web/features/chat/attachments.js','web/features/chat/activity.js','web/features/chat/fast-mode.js','web/features/chat/message-actions.js','web/shared/composer-icons.js','web/features/chat/permissions.js','web/features/chat/composer-commands.js'];
   for(const file of dependencies){if(file.endsWith('/'+missing+'.js'))continue;run(file);}
   run('web/shared/quota-continuation.js');
+  run('web/features/chat/approval-ui.js');
   try{run('web/shell/app.js');}catch(e){error=e;dispatch('error',{target:window,filename:'https://gateway.test/app.js',error:e,message:e.message});}
   await new Promise(setImmediate);
   return {nodes,requests,writes,location,error,timers,listeners,dispatch,window,navigation,releaseNavigation(){releaseNavigation?.();},
@@ -141,21 +141,23 @@ test('all-disabled gateway login keeps the management shell without a Codex list
   assert.equal(ui.nodes.get('toast').hidden,true);
 });
 
-test('manual retry preserves an unsubmitted pairing fragment after app.js has already removed it',async()=>{
-  for(const mode of [{missing:'activity'},{auth:'pending'}]){
+test('private startup drops retired pairing secrets even on manual retry',async()=>{
+  for(const mode of [{missing:'activity'},{auth:'pending'},{auth:'signed-in'}]){
     const ui=await fixture({...mode,hash:'#pair=unsubmitted-token'});
-    assert.equal(ui.location.hash,'');assert.equal(ui.writes.length,0);
+    assert.equal(ui.location.hash,'');
+    assert.equal(ui.requests.includes('/api/pair'),false);
+    assert.equal(ui.writes.length,0);
     assert.doesNotMatch(ui.nodes.get('bootstrap-message').textContent,/unsubmitted-token/);
     ui.nodes.get('bootstrap-retry').onclick();
-    assert.equal(ui.location.href,'https://gateway.test/?view=phone#pair=unsubmitted-token');assert.equal(ui.reloads,1);
+    assert.equal(ui.location.href,'https://gateway.test/?view=phone');assert.equal(ui.reloads,1);
   }
 });
 
-test('unknown pairing writes are not replayed by reload and instead request a new scan',async()=>{
-  const ui=await fixture({hash:'#pair=submitted-token',pairPending:true});ui.timeout();
-  assert.equal(ui.location.hash,'');assert.equal(ui.writes.length,1);assert.equal(ui.writes[0].url,'/api/pair');
-  assert.match(ui.nodes.get('bootstrap-message').textContent,/重新扫描新的配对码/);
-  ui.nodes.get('bootstrap-retry').onclick();assert.equal(ui.location.hash,'');assert.equal(ui.writes.length,1);assert.equal(ui.reloads,1);
+test('manual retry preserves a chat deep link while authentication stalls',async()=>{
+  const hash='#11111111-1111-4111-8111-111111111111';
+  const ui=await fixture({auth:'pending',hash});ui.timeout();
+  ui.nodes.get('bootstrap-retry').onclick();
+  assert.equal(ui.location.hash,hash);assert.equal(ui.writes.length,0);assert.equal(ui.reloads,1);
 });
 
 test('the standalone app can reveal login without the optional bootstrap API',async()=>{

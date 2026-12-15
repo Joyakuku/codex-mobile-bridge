@@ -1,34 +1,26 @@
 import { url } from '@kit.ArkTS';
 
 export class GatewayUrl {
+  static privateRoutes: Set<string> = new Set();
   private static parse(value: string): url.URL {
     if (!value || /[\u0000-\u0020\u007f\\]/.test(value) || !/^https?:\/\//i.test(value)) {
-      throw new Error('请填写完整的 HTTP 或 HTTPS 网关地址');
+      throw new Error('请填写完整的私网 HTTPS 地址');
     }
     const parsed = url.URL.parseURL(value);
     if (parsed.username || parsed.password || !parsed.hostname) {
       throw new Error('网关地址不应包含账号信息');
     }
-    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && GatewayUrl.isLocalHost(parsed.hostname))) {
-      throw new Error('公网地址必须使用 HTTPS；HTTP 仅限局域网');
+    if (parsed.protocol !== 'https:' || parsed.port || !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(parsed.hostname)) {
+      throw new Error('请填写 Tailscale 私网 HTTPS 地址');
     }
     return parsed;
-  }
-
-  static isLocalHost(host: string): boolean {
-    if (host === 'localhost' || host === '[::1]' || host === '::1') { return true; }
-    const parts = host.split('.');
-    if (parts.length !== 4 || parts.some((p: string) => !/^\d{1,3}$/.test(p) || String(Number(p)) !== p || Number(p) > 255)) { return false; }
-    const nums = parts.map((p: string) => Number(p));
-    return nums[0] === 10 || nums[0] === 127 || (nums[0] === 192 && nums[1] === 168) ||
-      (nums[0] === 172 && nums[1] >= 16 && nums[1] <= 31);
   }
 
   static origin(value: string): string {
     const parsed = GatewayUrl.parse(value);
     const rawPath = value.replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0];
     if (/%|(?:^|\/)\.{1,2}(?:\/|$)/.test(rawPath) || parsed.search || parsed.hash ||
-        (parsed.pathname !== '/' && !/^\/d\/[a-f0-9]{32}\/?$/.test(parsed.pathname))) {
+        parsed.pathname !== '/') {
       throw new Error('请使用网关根地址，不要附加查询参数或其他路径');
     }
     return parsed.origin + parsed.pathname.replace(/\/$/, '');
@@ -42,14 +34,7 @@ export class GatewayUrl {
   }
 
   static connection(value: string): string {
-    const trimmed = value.trim();
-    const hash = trimmed.indexOf('#');
-    const base = GatewayUrl.origin(hash < 0 ? trimmed : trimmed.slice(0, hash));
-    const fragment = hash < 0 ? '' : trimmed.slice(hash);
-    if (fragment && !/^#pair=[A-Za-z0-9_-]{43}$/.test(fragment)) {
-      throw new Error('请使用电脑网关提供的配对二维码');
-    }
-    return base + '/' + fragment;
+    return GatewayUrl.origin(value.trim()) + '/';
   }
 
   static chat(base: string, thread: string, host: string): string {

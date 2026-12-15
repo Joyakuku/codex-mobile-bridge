@@ -72,7 +72,7 @@ test('a failed consumer retries its read while a healthy subscription only sends
   f.updates.bind('fixture',()=>{});await f.open();push('data: {"changed":[0],"unavailable":[]}\n\n');await tick();
   for(let i=0;i<10;i++){push(': heartbeat\n\n');await tick();}
   assert.equal(reads,1);assert.equal(errors,1);await runTimer(f,1000);assert.equal(reads,2);
-  assert.deepEqual([...f.timers.values()].map(x=>x.ms),[40000]);f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+  assert.deepEqual([...f.timers.values()].map(x=>x.ms),[18000]);f.updates.suspend();await tick();assert.equal(f.timers.size,0);
 });
 
 test('consumer retries and late failures cannot escape an authentication scope or unlisten',async()=>{
@@ -146,6 +146,21 @@ test('verified channel handoff replaces a silent old socket and immediately refr
  await f.open();assert.equal(streams,1);assert.equal(sockets.length,1);
  assert.equal(chat.writes.length,0);assert.equal(chat.notices.at(-1),'已连接');
  chat.sync.dispose();f.updates.suspend();await tick();
+});
+
+test('private proxy readiness cancels an old list handshake and the stream reconnect delay',async()=>{
+  const sockets=[];let reads=0;
+  const f=fixture({WebSocket:class{constructor(){sockets.push(this);}send(){}close(){this.closed=true;}}});
+  f.updates.listen({kind:'list'},()=>{reads++;});
+  f.updates.bind('fixture',()=>assert.fail('unexpected authentication change'));await f.open();
+  assert.ok([...f.timers.values()].some(timer=>timer.ms===40000));
+  f.window.dispatchEvent(new Event('bridge-private-ready'));await tick();
+  assert.equal(sockets[0].closed,true);assert.equal(reads,1);await f.open();
+  sockets[1].onmessage({data:'{"heartbeat":true}'});sockets[1].onclose({code:1006});await tick();
+  assert.ok([...f.timers.values()].some(timer=>timer.ms>=1000));
+  f.window.dispatchEvent(new Event('bridge-private-ready'));await tick();
+  assert.deepEqual([...f.timers.values()].map(timer=>timer.ms),[80]);assert.equal(reads,2);
+  await f.open();assert.equal(sockets.length,3);f.updates.suspend();
 });
 
 test('verified return to the original route cancels the stream and ignores its late data',async()=>{
@@ -254,7 +269,7 @@ test('a foreground heartbeat timeout reconnects subscriptions without disconnect
   const chat=observedChat(f,async()=>{reads++;return chat.page(true);});
   f.updates.bind('fixture',()=>assert.fail('heartbeat timeout is not revocation'));await f.open();
   sockets[0].push({changed:[0],unavailable:[]});await tick();
-  const before=reads;await runTimer(f,40000);await runTimer(f,1000);await f.open();
+  const before=reads;await runTimer(f,18000);await runTimer(f,250);await f.open();
   assert.equal(sockets.length,2);assert.equal(chat.rendered.at(-1).connected,true);
   sockets[1].push({changed:[0],unavailable:[]});await tick();
   assert.equal(reads,before+1);assert.equal(chat.notices.at(-1),'已连接');assert.equal(chat.writes.length,0);
@@ -466,4 +481,399 @@ test('WebSocket 1008 for one rejected topic isolates it and keeps healthy topics
   active.push({changed:[0,1],unavailable:[]});await tick();
   assert.equal(counts.clients>=2&&counts.list>=2,true);
   f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('silent chat handshake falls back to authenticated streaming and ignores the old socket',async()=>{
+  let socket,push,reads=0;
+  const f=fixture({Math:{random:()=>0,min:Math.min},WebSocket:class{
+    constructor(){socket=this;}close(){this.closed=true;}
+  },async fetch(url,options){
+    assert.equal(url,'/api/updates');
+    assert.equal(options.headers['X-CSRF-Token'],'test-token');
+    return new Response(new ReadableStream({start(c){push=line=>c.enqueue(new TextEncoder().encode(line));}}),
+      {headers:{'Content-Type':'text/event-stream'}});
+  }});
+  f.updates.listen({kind:'session'},()=>reads++);
+  f.updates.bind('test-token',()=>assert.fail());await f.open();
+  await runTimer(f,6000);assert.ok(socket.closed);await runTimer(f,250);await f.open();
+  socket.onmessage({data:'{"changed":[0],"unavailable":[]}'});await tick();assert.equal(reads,0);
+  push(': heartbeat\n\n');await tick();assert.equal(reads,0);
+  assert.deepEqual([...f.timers.values()].map(x=>x.ms),[18000]);
+  push('data: {"changed":[0],"unavailable":[]}\n\n');await tick();assert.equal(reads,1);
+  f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('a new desktop loss after a verified recovery does not inherit the old cooldown',async()=>{
+  const f=fixture({Date});
+  const chat=observedChat(f,async()=>chat.page(false));
+  for(const connected of [false,false,true,false]){
+    chat.sync.accept(chat.page(connected));
+    await chat.sync.recoverConnection();
+  }
+  assert.equal(chat.writes.length,2);
+  for(const call of chat.writes)assert.deepEqual({...call[1]},{progressive:true});
+  chat.sync.dispose();f.updates.suspend();
+});
+
+test('partial SSE bytes and late WebSocket messages cannot extend a chat handshake',async()=>{
+  let socket,push,reads=0;
+  const f=fixture({WebSocket:class{
+    constructor(){socket=this;}close(){}
+  },async fetch(){
+    return new Response(new ReadableStream({start(c){push=line=>c.enqueue(new TextEncoder().encode(line));}}),
+      {headers:{'Content-Type':'text/event-stream'}});
+  }});
+  f.updates.listen({kind:'session'},()=>reads++);f.updates.bind('fixture',()=>assert.fail());await f.open();
+  socket.onerror();await tick();
+  const [handshake]=f.timers.keys();
+  socket.onmessage({data:'{"changed":[0],"unavailable":[]}'});
+  push('data: {"changed":');await tick();
+  assert.equal(reads,0);assert.equal(f.timers.get(handshake)?.ms,6000);
+  push('[0],"unavailable":[]}\n\n');await tick();
+  assert.equal(reads,1);assert.equal(f.timers.has(handshake),false);
+  const [established]=f.timers.keys();
+  push(': heart');await tick();assert.equal(f.timers.get(established)?.ms,18000);
+  push('beat\n\n');await tick();assert.equal(f.timers.has(established),false);
+  assert.equal(reads,1);f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('repeated chat handshake failures allow a slow private route more time and back off',async()=>{
+  let attempts=0;
+  const f=fixture({Math:{random:()=>0,min:Math.min},fetch(_path,{signal}){
+    attempts++;
+    return new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>reject(Error('closed')),{once:true}));
+  }});
+  f.updates.listen({kind:'session'},()=>assert.fail('no frames'));
+  f.updates.bind('fixture',()=>assert.fail());await f.open();
+  for(const [budget,delay] of [[6000,250],[6000,2000],[18000,4000]]){
+    await runTimer(f,budget);await runTimer(f,delay);await f.open();
+  }
+  assert.equal(attempts,4);
+  assert.deepEqual([...f.timers.values()].map(t=>t.ms),[18000]);
+  f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('Harmony native change hints share one canonical session subscription and detach without disrupting the page',async()=>{
+ const source=readFileSync('mobile/reference/harmony/rawfile/assistant.js','utf8');
+ for(const [provider,host,entry] of [['codex','local',''],['codex','server&other',''],['codex','wsl:'+'1'.repeat(32),'wsl:'+'1'.repeat(32)],
+   ['claude','local','claude:'+'2'.repeat(32)],['deepseek','local','']]){
+  const sockets=[],events=[],key='a'.repeat(36);
+  class WebSocket{
+   constructor(){sockets.push(this);}
+   send(data){this.data=JSON.parse(data);}
+   close(){this.closed=true;}
+   push(changed,unavailable=[]){this.onmessage({data:JSON.stringify({changed,unavailable})});}
+  }
+  const f=fixture({WebSocket});let reads=0;
+  f.window.prompt=(channel,data)=>{events.push(JSON.parse(data));return 'true';};
+  runInNewContext(source,f.context);
+  f.updates.listen({kind:'session',provider,entry,host,id:'session'},()=>{reads++;});
+  f.updates.bind('fixture',()=>assert.fail('unexpected auth failure'));
+  await f.open();sockets[0].onopen();
+  const native=f.window.CodeAssistantNative;
+  assert(native.follow(key,provider==='codex'?provider:entry||provider,host,'session'));
+  assert.equal(sockets[0].data.specs.length,1);
+  assert(![...f.timers.values()].some(timer=>timer.ms===80));
+  sockets[0].push([0]);await tick();assert.equal(reads,1);assert.deepEqual(events,[{op:'changed',key}]);
+  sockets[0].push([],[0]);await tick();assert.equal(events.at(-1).op,'stale');
+  assert.equal(native.detach('b'.repeat(36)),false);
+  assert(native.detach(key));sockets[0].push([0]);await tick();assert.equal(reads,2);assert.equal(events.length,2);
+  assert.equal(sockets.length,1);assert(!sockets[0].closed);
+  assert(native.follow(key,provider==='codex'?provider:entry||provider,host,'session'));
+  f.window.dispatchEvent(new Event('offline'));assert.equal(events.length,3);assert(sockets[0].closed);
+  sockets[0].push([0]);await tick();assert.equal(reads,2);assert.equal(events.length,3);assert(native.detach(key));
+  f.updates.suspend();
+ }
+});
+
+test('A08 A11 native root and side updates share one socket, revoke only their own listener and drop late hints',async()=>{
+ const sockets=[],hints=[];
+ class WebSocket{
+  constructor(){sockets.push(this);}
+  send(data){this.data=JSON.parse(data);}
+  close(){this.closed=true;}
+  event(changed,unavailable=[]){this.onmessage({data:JSON.stringify({changed,unavailable})});}
+ }
+ const f=fixture({WebSocket});
+ f.window.prompt=(_,data)=>{hints.push(JSON.parse(data));return 'true';};
+ runInNewContext(readFileSync('mobile/reference/harmony/rawfile/assistant.js','utf8'),f.context);
+ const native=f.window.CodeAssistantNative,a='a'.repeat(36),b='b'.repeat(36),c='c'.repeat(36);
+ const watches=['root','child'].map(id=>f.updates.listen({kind:'session',provider:'codex',entry:'',host:'local',id},()=>{}));
+ f.updates.bind('fixture',()=>assert.fail('identity'));await f.open();sockets[0].onopen();
+ assert(native.follow(a,'codex','local','root'));assert(native.follow(b,'codex','local','child',true));
+ assert.equal(native.follow(a,'codex','local','child',true),false);
+ assert.equal(sockets.length,1);assert.equal(sockets[0].data.specs.length,2);
+ const root=sockets[0].data.specs.findIndex(s=>s.id==='root'),child=sockets[0].data.specs.findIndex(s=>s.id==='child');
+ assert(root>=0&&child>=0);sockets[0].event([root],[child]);await tick();assert.deepEqual(hints.map(h=>h.key).sort(),[a,b]);
+ assert(hints.some(h=>h.key===a&&h.op==='changed'));assert(hints.some(h=>h.key===b&&h.op==='stale'));
+ hints.length=0;assert(native.follow(c,'codex','local','child',true));assert.equal(native.detach(b),false);
+ sockets[0].event([child]);await tick();assert.deepEqual(hints,[{op:'changed',key:c}]);
+ assert(native.detach(c));sockets[0].event([0,1]);await tick();assert.deepEqual(hints.slice(1),[{op:'changed',key:a}]);
+ assert(native.follow(b,'codex','local','child',true));hints.length=0;f.document.dispatchEvent(new Event('bridge-auth-lost'));
+ assert.deepEqual(hints,[{op:'readerExpired',key:a},{op:'readerExpired',key:b}]);sockets[0].event([0,1]);await tick();assert.equal(hints.length,2);
+ assert.equal(native.detach(a),false);assert.equal(native.detach(b),false);
+ assert.equal(sockets.length,1);assert(sockets[0].closed);for(const stop of watches)stop();f.updates.suspend();
+});
+
+test('A09 Harmony queue leases share the existing desktop topic and remove only their own reader',async()=>{
+ const sockets=[],hints=[];
+ class WebSocket{
+  constructor(){sockets.push(this);}
+  send(data){this.data=JSON.parse(data);}
+  close(){this.closed=true;}
+  frame(changed,unavailable=[]){this.onmessage({data:JSON.stringify({changed,unavailable})});}
+ }
+ const f=fixture({WebSocket});
+ f.window.prompt=(_,data)=>{hints.push(JSON.parse(data));return 'true';};
+ runInNewContext(readFileSync('mobile/reference/harmony/rawfile/assistant.js','utf8'),f.context);
+ const native=f.window.CodeAssistantNative,root='a'.repeat(36),side='b'.repeat(36),a='c'.repeat(36),b='d'.repeat(36);
+ const watch=(key,lease,id,on=true)=>native.watchQueue(key,lease,'local',id,on);
+ let page=0;
+ const off=f.updates.listen({kind:'queue',provider:'codex',host:'local',id:'root',entry:''},()=>page++);
+ assert(native.follow(root,'codex','local','root'));assert(native.follow(side,'codex','local','child',true));
+ assert(!watch(root,a,'child'));assert(!native.watchQueue(root,a,'other','root',true));assert(!watch(root,'bad','root'));
+ assert(watch(root,a,'root'));assert(watch(root,a,'root'));assert(watch(side,b,'child'));
+ f.updates.bind('fixture',()=>assert.fail());await f.open();const socket=sockets[0];socket.onopen();
+ const specs=socket.data.specs;assert.equal(specs.length,4);assert.equal(sockets.length,1);
+ const main=specs.findIndex(s=>s.kind==='queue'&&s.id==='root'),child=specs.findIndex(s=>s.kind==='queue'&&s.id==='child');
+ socket.frame([main],[child]);await tick();assert.equal(page,1);
+ assert.deepEqual(hints,[{op:'queueChanged',key:a},{op:'queueStale',key:b}]);hints.length=0;
+ const replacement='e'.repeat(36);assert(watch(root,replacement,'root'));assert(!watch(root,a,'root',false));
+ socket.frame([main]);await tick();assert.deepEqual(hints,[{op:'queueChanged',key:replacement}]);
+ hints.length=0;assert(watch(root,replacement,'root',false));native.detach(side);
+ socket.frame([main,child]);await tick();assert.equal(page,3);assert.deepEqual(hints,[]);
+ assert(!watch(side,b,'child'));off();native.detach(root);f.updates.suspend();assert.equal(f.timers.size,0);
+});
+
+const passiveSpec={kind:'session',provider:'claude',entry:'',host:'local',id:'same'};
+const reorderedSpec={id:'same',host:'local',entry:'',provider:'claude',kind:'session'};
+
+test('a passive session reservation needs a bound, readable session topic and never starts a page stream',()=>{
+  const f=fixture(),{reserveSession,bind,suspend}=f.updates;
+  const lost=()=>assert.fail('voluntary release must not notify');
+  assert.equal(reserveSession(passiveSpec,lost),null);
+  bind('old',()=>{},['queue']);
+  assert.equal(reserveSession(passiveSpec,lost),null);
+  bind('new',()=>{},['session']);
+  for(const invalid of [null,{kind:'session'},...['kind','provider','entry','host','id'].map(key=>({...passiveSpec,[key]:null})),
+      {...passiveSpec,kind:'queue'},{...passiveSpec,id:''}]){
+    assert.equal(reserveSession(invalid,lost),null);
+  }
+  assert.equal(reserveSession(passiveSpec),null);
+  const release=reserveSession(passiveSpec,lost);
+  assert.equal(typeof release,'function');
+  assert.equal(reserveSession(reorderedSpec,lost),null);
+  for(const other of [{provider:'deepseek'},{entry:'claude:'+'a'.repeat(32)},{host:'remote'},{id:'same/other'}]){
+    const free=reserveSession({...passiveSpec,...other},lost);
+    assert.equal(typeof free,'function');free();
+  }
+  release();release();
+  const next=reserveSession(reorderedSpec,lost);
+  assert.equal(typeof next,'function');release();
+  assert.equal(reserveSession(passiveSpec,lost),null);
+  next();assert.equal(f.timers.size,0);suspend();
+});
+
+test('an inactive page listener synchronously reclaims its session before any activation or resubscription',()=>{
+  const f=fixture(),{reserveSession,listen,bind,suspend}=f.updates;
+  const order=[];let reentered;
+  bind('fixture',()=>{});
+  const old=reserveSession(passiveSpec,()=>{
+    order.push('lost');
+    reentered=reserveSession(passiveSpec,()=>{});
+    throw Error('consumer gone');
+  });
+  const other=reserveSession({...passiveSpec,id:'other'},()=>order.push('other'));
+  const off=listen(reorderedSpec,()=>{}, {active:()=>{order.push('active');return false;}});
+  assert.deepEqual(order,['lost','active']);assert.equal(reentered,null);
+  assert.equal(reserveSession(passiveSpec,()=>{}),null);
+  off();assert.equal(f.timers.size,0);
+  const replacement=reserveSession(passiveSpec,()=>order.push('lost again'));
+  assert.equal(typeof replacement,'function');old();
+  assert.equal(reserveSession(passiveSpec,()=>{}),null);
+  other();suspend();suspend();replacement();
+  assert.deepEqual(order,['lost','active','lost again']);
+});
+
+for(const stage of ['handshake','active stream','read'])test('a detached page session remains exclusive through its '+stage,async()=>{
+  const sockets=[];let finish,lost=0;
+  class WebSocket{
+    constructor(){sockets.push(this);}
+    send(data){this.specs=JSON.parse(data).specs;}
+    close(){this.closed=true;}
+  }
+  const f=fixture({WebSocket}),{reserveSession,listen,bind,suspend}=f.updates;
+  bind('fixture',()=>{});
+  const clients=listen({kind:'clients'},()=>{});
+  const queue=listen({...passiveSpec,kind:'queue'},()=>{});
+  const off=listen(reorderedSpec,()=>new Promise(resolve=>{finish=resolve;}));
+  const unrelated=reserveSession({...passiveSpec,id:'other'},()=>lost++);
+  assert.equal(typeof unrelated,'function');assert.equal(reserveSession(passiveSpec,()=>{}),null);
+  await f.open();const socket=sockets[0];
+  if(stage!=='handshake')socket.onopen();
+  if(stage==='read'){
+    const index=socket.specs.findIndex(spec=>spec.kind==='session');
+    socket.onmessage({data:JSON.stringify({changed:[index],unavailable:[]})});
+  }
+  off();assert.ok(!socket.closed);
+  assert.equal(reserveSession(passiveSpec,()=>{}),null,'old stream still owns the session during debounce');
+  await f.open();assert.ok(socket.closed);
+  if(stage==='read'){
+    assert.equal(reserveSession(passiveSpec,()=>{}),null,'the pending read still owns the session');
+    finish();await tick();
+  }
+  const release=reserveSession(passiveSpec,()=>lost++);
+  assert.equal(typeof release,'function');clients();queue();
+  assert.equal(lost,0);release();unrelated();suspend();
+});
+
+test('page, route and identity transitions revoke each passive scope once and block reentrant claims',()=>{
+  const f=fixture(),{reserveSession,bind,suspend}=f.updates;
+  bind('fixture',()=>{});
+  const emit=name=>f.window.dispatchEvent(new Event(name));
+  const visible=on=>{f.document.hidden=!on;f.document.dispatchEvent(new Event('visibilitychange'));};
+  const foreground=on=>{f.window.BridgeChatForeground=on;emit('bridge-chat-foreground');};
+  const readable=on=>{f.window.BridgePageLifecycle={canRead:()=>on};emit('bridge-page-read-state');};
+  const hot=on=>{f.window.OfflineChatReader={enabled:on};f.document.dispatchEvent(new Event('bridge-hot-offline'));};
+  for(const [pause,resume] of [
+    [()=>visible(false),()=>visible(true)],[()=>foreground(false),()=>foreground(true)],
+    [()=>readable(false),()=>readable(true)],[()=>hot(true),()=>hot(false)],
+    [()=>emit('pagehide'),()=>emit('pageshow')],[()=>emit('offline'),()=>emit('online')],
+    [()=>emit('bridge-private-paused'),()=>emit('bridge-private-ready')],
+    [suspend,()=>bind('again',()=>{})],[()=>bind('replacement',()=>{})],
+    [()=>emit('bridge-channel-changed')],[()=>emit('bridge-private-ready')],
+  ]){
+    const events=[];let reentrant,second;
+    const old=reserveSession(passiveSpec,()=>{
+      events.push(1);second();reentrant=reserveSession(passiveSpec,()=>{});throw Error('already detached');
+    });
+    second=reserveSession({...passiveSpec,id:'other'},()=>events.push(2));
+    assert.equal(typeof old,'function');assert.equal(typeof second,'function');
+    pause();pause();assert.deepEqual(events,[1,2]);assert.equal(reentrant,null);
+    if(resume){assert.equal(reserveSession(passiveSpec,()=>{}),null);resume();}
+    old();second();assert.equal(f.timers.size,0);
+  }
+  suspend();
+});
+
+for(const status of [401,403,404,405,501])test('endpoint rejection '+status+' retires passive session ownership until rebind',async()=>{
+  const f=fixture({async fetch(){return new Response('{}',{status});}});
+  const {listen,reserveSession,bind,suspend}=f.updates;
+  let losses=0;
+  bind('fixture',()=>{});
+  const off=listen({kind:'clients'},()=>{});
+  const release=reserveSession(passiveSpec,()=>losses++);
+  await f.open();assert.equal(losses,1);
+  off();release();assert.equal(reserveSession(passiveSpec,()=>{}),null);
+  bind('new',()=>{});const next=reserveSession(passiveSpec,()=>losses++);
+  assert.equal(typeof next,'function');next();suspend();assert.equal(losses,1);
+});
+
+function socketFixture(){
+  const sockets=[],fallbacks=[];
+  const f=fixture({WebSocket:class{
+    constructor(url,protocols){sockets.push(this);this.token=protocols[1];}
+    close(){this.closed=true;}
+    send(body){this.sent=JSON.parse(body).specs;}
+    push(){this.onmessage({data:'{"changed":[0],"unavailable":[]}'});}
+    end(code){this.onclose({code});}
+  },async fetch(url){fallbacks.push(url);return new Response('{}',{status:404});}});
+  return {...f,sockets,fallbacks,emit:name=>f.window.dispatchEvent(new Event(name))};
+}
+
+for(const stage of ['handshake','active','probe'])test('4401 during '+stage+' closes all owners before a new bind without fallback',async()=>{
+  const f=socketFixture(),{bind,listen,reserveSession,suspend}=f.updates;
+  const events=[];
+  bind('old',()=>events.push('rejected'));
+  listen({kind:'clients'},()=>events.push('read'));
+  if(stage==='probe')listen({kind:'notifications'},()=>events.push('notifications'));
+  reserveSession(passiveSpec,()=>events.push('lost'));
+  await f.open();const socket=f.sockets[0];socket.onopen();
+  if(stage==='active'){socket.push();await tick();assert.deepEqual(events,['read']);events.length=0;}
+  if(stage==='probe'){socket.end(1008);await tick();assert.equal(f.sockets.length,2);}
+  const source=f.sockets.at(-1);
+  source.end(4401);assert.deepEqual(events,['lost','rejected']);assert(source.closed);
+  socket.push();source.end(4401);await tick();
+  f.emit('bridge-private-ready');f.emit('bridge-page-read-state');f.emit('online');
+  assert.equal(reserveSession(passiveSpec,()=>{}),null);
+  assert.deepEqual(events,['lost','rejected']);assert.equal(f.timers.size,0);assert.deepEqual(f.fallbacks,[]);
+  bind('new',()=>events.push('new rejected'));await f.open();
+  const next=f.sockets.at(-1);assert.equal(next.token,'new');
+  const release=reserveSession(passiveSpec,()=>events.push('new lost'));assert.equal(typeof release,'function');
+  source.end(4401);socket.push();next.push();await tick();
+  assert.deepEqual(events,['lost','rejected','read']);assert(!next.closed);
+  release();suspend();assert.equal(f.timers.size,0);
+});
+
+for(const pause of ['bridge-private-paused','offline','bridge-auth-lost','bridge-logged-out'])test(pause+' releases retries, the active socket and reservations until the matching recovery',async()=>{
+  const f=socketFixture(),{bind,listen,reserveSession,suspend}=f.updates;
+  let reads=0,losses=0;
+  bind('old',()=>{});
+  listen({kind:'clients'},()=>{reads++;return false;});
+  reserveSession(passiveSpec,()=>losses++);
+  await f.open();const socket=f.sockets[0];socket.push();await tick();
+  assert.ok([...f.timers.values()].some(t=>t.ms===1000));
+  const auth=pause==='bridge-auth-lost'||pause==='bridge-logged-out';
+  if(auth)f.document.dispatchEvent(new Event(pause));else f.emit(pause);
+  assert(socket.closed);assert.equal(f.timers.size,0);assert.equal(losses,1);
+  f.emit('pageshow');f.emit('bridge-channel-changed');f.emit('bridge-page-read-state');
+  if(pause!=='offline')f.emit('online');
+  if(pause!=='bridge-private-paused')f.emit('bridge-private-ready');
+  socket.push();socket.end(4401);await tick();
+  assert.equal(f.timers.size,0);assert.equal(reads,1);assert.equal(reserveSession(passiveSpec,()=>{}),null);
+  if(auth)bind('new',()=>{});else f.emit(pause==='offline'?'online':'bridge-private-ready');
+  const release=reserveSession(passiveSpec,()=>losses++);assert.equal(typeof release,'function');
+  await f.open();assert.equal(f.sockets.length,2);assert.equal(f.sockets[1].token,auth?'new':'old');
+  release();suspend();assert.equal(losses,1);assert.equal(f.timers.size,0);
+});
+
+test('a previous binding cannot block new reads, release a current reservation or unlock a current in-flight read',async()=>{
+  const f=socketFixture(),{bind,listen,reserveSession,suspend}=f.updates;
+  const pending=[],failures=[];
+  const off=listen(passiveSpec,()=>new Promise((resolve,reject)=>pending.push({resolve,reject})),{failed:e=>failures.push(e)});
+  bind('old',()=>{});await f.open();f.sockets[0].push();
+  bind('new',()=>{});await f.open();f.sockets[1].push();
+  assert.equal(pending.length,2);
+  pending[0].reject(Error('old'));await tick();f.sockets[1].push();assert.equal(pending.length,2);
+  off();assert.equal(reserveSession(passiveSpec,()=>{}),null);
+  bind('third',()=>{});const release=reserveSession(passiveSpec,()=>failures.push('lost'));
+  assert.equal(typeof release,'function');pending[1].resolve(false);await tick();
+  assert.deepEqual(failures,[]);assert.equal(reserveSession(passiveSpec,()=>{}),null);
+  release();suspend();assert.equal(f.timers.size,0);
+});
+
+for(const probe of [false,true])test('HTTP rejection blocks updates before the body arrives and cannot affect a new binding (probe='+probe+')',async()=>{
+  let finish,losses=0,reads=0,calls=0,rejections=0;
+  const f=fixture({async fetch(_url,options){
+    calls++;
+    if(options.headers['X-CSRF-Token']==='new')return new Response(new ReadableStream(),{headers:{'Content-Type':'text/event-stream'}});
+    if(probe&&calls===1)return new Response('{}',{status:400});
+    return {status:403,json:()=>new Promise(resolve=>{finish=resolve;})};
+  }});
+  const {bind,listen,reserveSession,suspend}=f.updates;
+  bind('old',()=>rejections++);listen({kind:'clients'},()=>reads++);
+  if(probe)listen({kind:'notifications'},()=>reads++);
+  reserveSession(passiveSpec,()=>losses++);await f.open();
+  assert.equal(losses,1);assert.equal(calls,probe?2:1);assert.equal(typeof finish,'function');
+  f.window.dispatchEvent(new Event('bridge-private-ready'));f.updates.sync();
+  assert.equal(reserveSession(passiveSpec,()=>{}),null);assert.equal(f.timers.size,0);assert.equal(reads,0);
+  bind('new',()=>rejections++);await f.open();
+  const release=reserveSession(passiveSpec,()=>losses++);assert.equal(typeof release,'function');
+  finish({authStatus:'revoked'});await tick();assert.equal(rejections,0);assert.equal(losses,1);
+  assert.equal(f.timers.size,1);release();suspend();assert.equal(f.timers.size,0);
+});
+
+
+test('only a live owner can reclaim a passive reader, a replacement binding expires it',()=>{
+  const f=fixture(),{reserveSession,listen,bind,suspend}=f.updates;
+  const lost=[];
+  bind('first',()=>{});
+  assert.ok(reserveSession(passiveSpec,expired=>lost.push(expired)));
+  const off=listen(passiveSpec,()=>{});
+  off();
+  assert.ok(reserveSession(passiveSpec,expired=>lost.push(expired)));
+  bind('second',()=>{});
+  assert.ok(reserveSession(passiveSpec,expired=>lost.push(expired)));
+  suspend();
+  assert.deepEqual(lost,[false,true,true]);
 });

@@ -67,7 +67,7 @@ F40000000000000000000013 = {isa = PBXBuildFile; fileRef = F100000000000000000000
 
 /* Begin PBXFileReference section */
 EF1320000000000000000001 /* CloudAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudAccount.swift; sourceTree = "<group>"; };
-EF1320000000000000000003 /* LICENSE.upstream */ = {isa = PBXFileReference; lastKnownFileType = text; path = ../shared/cloud/LICENSE.upstream; sourceTree = SOURCE_ROOT; };
+EF1320000000000000000003 /* LICENSE.upstream */ = {isa = PBXFileReference; lastKnownFileType = text; path = ../harmony/tsnet/LICENSE.tailscale; sourceTree = SOURCE_ROOT; };
 FA6000000000000000000002 /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; path = ../../LICENSE; sourceTree = SOURCE_ROOT; };
 FA6000000000000000000004 /* NOTICE */ = {isa = PBXFileReference; lastKnownFileType = text; path = ../../NOTICE; sourceTree = SOURCE_ROOT; };
 F50000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DshMobile.swift; sourceTree = "<group>"; };
@@ -177,7 +177,7 @@ F40000000000000000000014 = {isa = PBXGroup; children = (F40000000000000000000003
 			isa = PBXNativeTarget;
 			buildConfigurationList = A00000000000000000000008 /* Build configuration list for PBXNativeTarget "BridgePreview" */;
 			buildPhases = (
-				EF1320000000000000000010 /* Build native cloud */,
+				EF1320000000000000000010 /* Build embedded tsnet */,
 				A00000000000000000000009 /* Sources */,
 				A0000000000000000000000A /* Frameworks */,
 				A0000000000000000000000B /* Resources */,
@@ -256,17 +256,17 @@ F40000000000000000000016 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
-EF1320000000000000000010 /* Build native cloud */ = {
+EF1320000000000000000010 /* Build embedded tsnet */ = {
     isa = PBXShellScriptBuildPhase;
     alwaysOutOfDate = 1;
     buildActionMask = 2147483647;
     files = ();
-    inputPaths = ("$(SRCROOT)/../../native/bridge-vnt", "$(SRCROOT)/../NOTICE.md", "$(SRCROOT)/../shared/cloud", "$(SRCROOT)/../../scripts/build-mobile-cloud-prototype.py", "$(SRCROOT)/../../web");
-    name = "Build native cloud";
-    outputPaths = ("$(CMB_CLOUD_LIBRARY_PATH)", "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/VNT-Apache-2.0.txt", "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Mobile-NOTICE.md");
+    inputPaths = ("$(SRCROOT)/../harmony/tsnet", "$(SRCROOT)/../../scripts/build-mobile-tsnet.py");
+    name = "Build embedded tsnet";
+    outputPaths = ("$(BRIDGE_TSNET_LIBRARY)",);
     runOnlyForDeploymentPostprocessing = 0;
     shellPath = /bin/sh;
-    shellScript = "set -eu\ncase \"$PLATFORM_NAME\" in\n  iphoneos) platform=ios ;;\n  iphonesimulator) platform=ios-sim ;;\n  *) echo \"Unsupported native cloud platform: $PLATFORM_NAME\" >&2; exit 1 ;;\nesac\nif [ \"$CONFIGURATION\" = Debug ]; then set -- --debug; else set --; fi\n/usr/bin/python3 -B \"$SRCROOT/../../scripts/build-mobile-cloud-prototype.py\" \"$platform\" \"$@\" --output-dir \"$DERIVED_FILE_DIR/cloud-native\"\nmkdir -p \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\ncp \"$SRCROOT/../../native/bridge-vnt/vendor/vnt-core/LICENSE\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/VNT-Apache-2.0.txt\"\ncp \"$SRCROOT/../NOTICE.md\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Mobile-NOTICE.md\"\n";
+    shellScript = "set -eu\n/usr/bin/python3 -B \"$SRCROOT/../../scripts/build-mobile-tsnet.py\" \"$PLATFORM_NAME\" \"$BRIDGE_TSNET_LIBRARY\"\n";
 };
 ED0000000000000000000010 /* Package chat shell */ = {
     isa = PBXShellScriptBuildPhase;
@@ -312,7 +312,7 @@ F40000000000000000000015 = {isa = PBXSourcesBuildPhase; buildActionMask = 214748
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CLANG_ENABLE_MODULES = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
 			};
@@ -322,7 +322,7 @@ F40000000000000000000015 = {isa = PBXSourcesBuildPhase; buildActionMask = 214748
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CLANG_ENABLE_MODULES = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
                 SWIFT_OPTIMIZATION_LEVEL = "-O";
@@ -342,10 +342,8 @@ F40000000000000000000015 = {isa = PBXSourcesBuildPhase; buildActionMask = 214748
 			isa = XCBuildConfiguration;
 			buildSettings = {
                 ARCHS = arm64;
-                CMB_CLOUD_RUST_TARGET = "aarch64-apple-ios";
-                "CMB_CLOUD_RUST_TARGET[sdk=iphonesimulator*]" = "aarch64-apple-ios-sim";
-                CMB_CLOUD_LIBRARY_PATH = "$(DERIVED_FILE_DIR)/cloud-native/$(CMB_CLOUD_RUST_TARGET)/libcmb_cloud.a";
-                OTHER_LDFLAGS = ("$(inherited)", "$(CMB_CLOUD_LIBRARY_PATH)", "-framework", Security, "-framework", SystemConfiguration,);
+                BRIDGE_TSNET_LIBRARY = "$(DERIVED_FILE_DIR)/libbridge_tsnet.a";
+                OTHER_LDFLAGS = ("$(inherited)", "$(BRIDGE_TSNET_LIBRARY)", "-framework", Security, "-framework", SystemConfiguration,);
 				CODE_SIGN_STYLE = Automatic;
 				INFOPLIST_FILE = BridgePreview/Info.plist;
                 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
@@ -360,10 +358,8 @@ F40000000000000000000015 = {isa = PBXSourcesBuildPhase; buildActionMask = 214748
 			isa = XCBuildConfiguration;
 			buildSettings = {
                 ARCHS = arm64;
-                CMB_CLOUD_RUST_TARGET = "aarch64-apple-ios";
-                "CMB_CLOUD_RUST_TARGET[sdk=iphonesimulator*]" = "aarch64-apple-ios-sim";
-                CMB_CLOUD_LIBRARY_PATH = "$(DERIVED_FILE_DIR)/cloud-native/$(CMB_CLOUD_RUST_TARGET)/libcmb_cloud.a";
-                OTHER_LDFLAGS = ("$(inherited)", "$(CMB_CLOUD_LIBRARY_PATH)", "-framework", Security, "-framework", SystemConfiguration,);
+                BRIDGE_TSNET_LIBRARY = "$(DERIVED_FILE_DIR)/libbridge_tsnet.a";
+                OTHER_LDFLAGS = ("$(inherited)", "$(BRIDGE_TSNET_LIBRARY)", "-framework", Security, "-framework", SystemConfiguration,);
 				CODE_SIGN_STYLE = Automatic;
 				INFOPLIST_FILE = BridgePreview/Info.plist;
                 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
@@ -376,8 +372,8 @@ F40000000000000000000015 = {isa = PBXSourcesBuildPhase; buildActionMask = 214748
 		};
 B0000000000000000000001B = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; INFOPLIST_FILE = BridgeActivity/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = io.github.try2love.codexbridge.preview.activity; PRODUCT_NAME = "$(TARGET_NAME)"; IPHONEOS_DEPLOYMENT_TARGET = 16.2; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; SKIP_INSTALL = YES; APPLICATION_EXTENSION_API_ONLY = YES; TARGETED_DEVICE_FAMILY = "1,2"; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"); }; name = Debug; };
 B0000000000000000000001C = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; INFOPLIST_FILE = BridgeActivity/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = io.github.try2love.codexbridge.preview.activity; PRODUCT_NAME = "$(TARGET_NAME)"; IPHONEOS_DEPLOYMENT_TARGET = 16.2; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; SKIP_INSTALL = YES; APPLICATION_EXTENSION_API_ONLY = YES; TARGETED_DEVICE_FAMILY = "1,2"; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"); }; name = Release; };
-F40000000000000000000018 = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; INFOPLIST_FILE = BridgeNotifications/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = io.github.try2love.codexbridge.preview.notifications; PRODUCT_NAME = "$(TARGET_NAME)"; IPHONEOS_DEPLOYMENT_TARGET = 15.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; SKIP_INSTALL = YES; APPLICATION_EXTENSION_API_ONLY = YES; TARGETED_DEVICE_FAMILY = "1,2"; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"); }; name = Debug; };
-F40000000000000000000019 = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; INFOPLIST_FILE = BridgeNotifications/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = io.github.try2love.codexbridge.preview.notifications; PRODUCT_NAME = "$(TARGET_NAME)"; IPHONEOS_DEPLOYMENT_TARGET = 15.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; SKIP_INSTALL = YES; APPLICATION_EXTENSION_API_ONLY = YES; TARGETED_DEVICE_FAMILY = "1,2"; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"); }; name = Release; };
+F40000000000000000000018 = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; INFOPLIST_FILE = BridgeNotifications/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = io.github.try2love.codexbridge.preview.notifications; PRODUCT_NAME = "$(TARGET_NAME)"; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; SKIP_INSTALL = YES; APPLICATION_EXTENSION_API_ONLY = YES; TARGETED_DEVICE_FAMILY = "1,2"; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"); }; name = Debug; };
+F40000000000000000000019 = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; INFOPLIST_FILE = BridgeNotifications/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = io.github.try2love.codexbridge.preview.notifications; PRODUCT_NAME = "$(TARGET_NAME)"; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; SKIP_INSTALL = YES; APPLICATION_EXTENSION_API_ONLY = YES; TARGETED_DEVICE_FAMILY = "1,2"; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"); }; name = Release; };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */

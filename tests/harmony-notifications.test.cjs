@@ -2,8 +2,8 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),crypto=require('node:crypto');
 const {stripTypeScriptTypes}=require('node:module');
 function fixture(){
- const saved=new Map(),posted=[],requests=[],timers=new Map();let serial=0,cookie='session=fixture',streamStatus=200,inboxStatus=200,auth={authenticated:true,sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)}},reply={enabled:true,streamId:'fixture-stream',cursor:10,events:[],longPoll:60,revision:'c'.repeat(32)},permission=0,receive;
- const context=vm.createContext({Error,CloudDiagnostics:{record:()=>{}},url:{URL:{parseURL:value=>new URL(value)}},clearTimeout:id=>timers.delete(id),setTimeout:callback=>{timers.set(++serial,callback);return serial;},util:{TextEncoder:class{encodeInto(value){return new TextEncoder().encode(value);}},TextDecoder:{create:()=>({decodeToString:data=>new TextDecoder().decode(data)})}},Digest:{sha256:async data=>crypto.createHash('sha256').update(data).digest('hex')},
+ const saved=new Map(),posted=[],requests=[],timers=new Map(),watchdogs=new Map();let serial=0,cookie='session=fixture',streamStatus=200,inboxStatus=200,auth={authenticated:true,sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)}},reply={enabled:true,streamId:'fixture-stream',cursor:10,events:[],longPoll:60,revision:'c'.repeat(32)},permission=0,receive;
+ const context=vm.createContext({Error,url:{URL:{parseURL:value=>new URL(value)}},clearTimeout:id=>timers.delete(id)||watchdogs.delete(id),setTimeout:(callback,delay)=>{(delay===35000?watchdogs:timers).set(++serial,callback);return serial;},util:{TextEncoder:class{encodeInto(value){return new TextEncoder().encode(value);}},TextDecoder:{create:()=>({decodeToString:data=>new TextDecoder().decode(data)})}},Digest:{sha256:async data=>crypto.createHash('sha256').update(data).digest('hex')},
   preferences:{getPreferences:async()=>({getSync:(key,fallback)=>saved.get(key)??fallback,putSync:(key,value)=>saved.set(key,value),deleteSync:key=>saved.delete(key),flush:async()=>{}})},
   DeviceBinding:{cookies:()=>cookie},GatewayHttp:class{
     cancel(){this.stop?.();}
@@ -18,9 +18,9 @@ function fixture(){
  const source=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/TaskNotifications.ets','utf8').replace(/^import .*;\r?\n/gm,'').replace('export class','class');
  vm.runInContext(stripTypeScriptTypes(source)+';globalThis.TaskNotifications=TaskNotifications;',context);
  const notifications=new context.TaskNotifications(),flush=()=>new Promise(setImmediate);
- return {notifications,saved,posted,requests,timers,flush,permission:()=>permission,cookie:value=>cookie=value,status:value=>streamStatus=value,inboxStatus:value=>inboxStatus=value,auth:value=>auth=value,reply:value=>reply=value,
+ return {notifications,saved,posted,requests,timers,watchdogs,send:value=>receive(new TextEncoder().encode(value).buffer),flush,permission:()=>permission,cookie:value=>cookie=value,status:value=>streamStatus=value,inboxStatus:value=>inboxStatus=value,auth:value=>auth=value,reply:value=>reply=value,
   async tick(){assert.equal(timers.size,1);const [id,callback]=timers.entries().next().value;timers.delete(id);callback();await flush();},
-  configure:()=>notifications.configure({gateway:'a'.repeat(32),identity:'b'.repeat(64)},'https://gateway.example',cookie),
+  configure:()=>notifications.configure({gateway:'a'.repeat(32),identity:'b'.repeat(64)},'https://gateway.example.ts.net',cookie),
   async change(){assert(receive);receive(new TextEncoder().encode('data: changed\n\n').buffer);await flush();}};
 }
 test('Harmony foreground notifications baseline old events, resume incrementally and retain only binding hashes',async()=>{
@@ -81,55 +81,72 @@ test('Harmony notification taps carry an opaque local route and retain the origi
  const want=f.posted[0].wantAgent.wants[0],key=want.parameters.bridgeNotification;
  assert.deepEqual(Object.keys(want.parameters),['bridgeNotification']);
  const route=f.notifications.route(key);assert.equal(route.thread,'12345678-1234-4234-9234-123456789012');
- assert.equal(route.base,'https://gateway.example');assert.equal(route.identity,'b'.repeat(64));
+ assert.equal(route.base,'https://gateway.example.ts.net');assert.equal(route.identity,'b'.repeat(64));
  assert.equal(f.notifications.route('https://untrusted.example'),null);f.notifications.detach();
 });
-test('Harmony cloud notifications survive a loopback grant replacement without replaying the inbox',async()=>{
- const f=fixture(),archiveOrigin='https://'+'a'.repeat(64)+'.cloud.codexbridge.invalid';await f.notifications.init({});
- f.auth({authenticated:true,notifications:true});
- const source={origin:'http://127.0.0.1:32123',authority:'a'.repeat(32),archiveOrigin,profile:'profile',binding:'binding',name:'computer'};
- f.cookie('cloud:'+source.authority);f.notifications.configureCloud(source);await f.notifications.enable(true);await f.flush();
- f.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Ready'}]});await f.change();assert.equal(f.posted.length,1);
+test('Private notifications resume the same identity without replay after a new cookie',async()=>{
+ const f=fixture();await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
+ f.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Ready'}]});
+ await f.change();assert.equal(f.posted.length,1);
  f.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[]});
- f.cookie('cloud:'+'c'.repeat(32));f.notifications.configureCloud({...source,origin:'http://127.0.0.1:32124',authority:'c'.repeat(32)});await f.flush();
+ f.notifications.detach();await f.flush();f.cookie('session=renewed');f.configure();await f.flush();
+ assert.equal(f.posted.length,1);assert.equal(f.notifications.enabled(),true);
  f.reply({enabled:true,streamId:'fixture-stream',cursor:12,events:[{sequence:12,title:'Next'}]});await f.change();
- assert.equal(f.posted.length,2);assert.equal(f.notifications.route(f.posted[1].appMessageId).base,archiveOrigin);
- assert.equal([...f.saved.values()].some(value=>String(value).includes('http://127.0.0.1:')),false);f.notifications.detach();
+ assert.equal(f.posted.length,2);assert.equal(f.notifications.route(f.posted[1].appMessageId).base,'https://gateway.example.ts.net');
+ assert.equal([...f.saved.values()].some(value=>String(value).includes('session=renewed')),false);f.notifications.detach();
 });
-
-test('verified self-hosted handoff preserves enabled state and unread cursor across a derived cookie',async()=>{
+test('A verified private host for the same account continues the saved cursor',async()=>{
  const f=fixture();await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
- f.cookie('session=derived-route');f.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Ready after switch',unread:true}]});
- await f.notifications.move('http://192.168.1.2:8787','session=derived-route');await f.flush();
+ const next='https://second.example.ts.net';
+ f.notifications.detach();f.cookie('session=other');f.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Ready after switch',unread:true}]});
+ f.notifications.configure({gateway:'a'.repeat(32),identity:'b'.repeat(64)},next,'session=other');await f.flush();
  assert.equal(f.notifications.enabled(),true);assert.equal(f.permission(),1);assert.equal(f.posted.length,1);
- assert.ok(f.requests.some(r=>r.base==='http://192.168.1.2:8787'&&r.path==='/api/mobile/events?after=10'));
+ assert.ok(f.requests.some(r=>r.base===next&&r.path==='/api/mobile/events?after=10'));
  f.notifications.detach();
 });
-
-test('a different gateway or account cannot inherit self-hosted notification settings on handoff',async()=>{
+test('A different verified gateway or account cannot inherit private notification settings',async()=>{
  const f=fixture();await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
- f.auth({authenticated:true,sessionSync:{version:1,gatewayId:'f'.repeat(32),identity:'b'.repeat(64)}});
- await f.notifications.move('https://foreign.example','session=fixture');await f.flush();
- assert.equal(f.requests.some(r=>r.base==='https://foreign.example'&&r.path.startsWith('/api/mobile/events')),false);
+ const next='https://foreign.example.ts.net';
+ for(const [gateway,identity] of [['f','b'],['a','c']]){
+  f.notifications.detach();f.notifications.configure({gateway:gateway.repeat(32),identity:identity.repeat(64)},next,'session=fixture');await f.flush();
+  assert.equal(f.notifications.enabled(),false);assert.equal(f.requests.some(r=>r.base===next),false);
+ }
  f.notifications.detach();
 });
 
-test('Harmony update catch-up is independent of task opt-in and never advances task sequence itself',async()=>{
- const f=fixture(),updates=[];await f.notifications.init({});
- f.notifications.updatesEnabled=()=>true;f.notifications.appUpdate=value=>updates.push(value);
- f.reply({enabled:true,streamId:'fixture-stream',cursor:10,events:[],appUpdate:{schema:1,platform:'HarmonyOS',releases:[]}});f.configure();await f.flush();
- assert.equal(updates.length,1);assert.match(f.requests.at(-1).path,/appUpdates=1/);assert.equal(f.posted.length,0);
- const checkpoint=[...f.saved.entries()].filter(([k])=>k.startsWith('checkpoint:'));
- await f.notifications.postUpdate('2.2.4');assert.equal(f.posted.length,1);assert.equal(f.notifications.route(f.posted[0].appMessageId).appUpdate,true);
- assert.deepEqual([...f.saved.entries()].filter(([k])=>k.startsWith('checkpoint:')),checkpoint);
- f.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,kind:'attention',title:'Needs attention'}],appUpdate:{schema:1,platform:'HarmonyOS',releases:[]}});
- await f.change();assert.equal(f.posted.length,1,'Task notifications remain disabled');
- f.notifications.visibility(false);await f.flush();const count=f.requests.length;await f.flush();assert.equal(f.requests.length,count);f.notifications.detach();
+test('private app ignores release events and never opts in to updates',async()=>{
+ const f=fixture();await f.notifications.init({});f.configure();await f.flush();
+ assert.equal(f.requests.length,0);
+ await f.notifications.enable(true);await f.flush();
+ f.reply({enabled:true,streamId:'fixture-stream',cursor:12,events:[{sequence:11,kind:'appUpdate'},{sequence:12,kind:'attention',title:'Work'}]});
+ await f.change();assert.equal(f.posted.length,1);assert.equal(f.posted[0].content.normal.title,'Work');
+ assert.ok(f.requests.every(r=>!r.path.includes('appUpdates')));f.notifications.detach();
 });
 
-test('Harmony interrupted update delivery is not acknowledged as shown',async()=>{
- const f=fixture();await f.notifications.init({});f.notifications.updatesEnabled=()=>true;f.configure();await f.flush();
- const posted=f.notifications.postUpdate('2.2.4').then(()=>true,()=>false);
- await Promise.resolve();f.notifications.visibility(false);
- assert.equal(await posted,false);assert.equal(f.posted.length,0);f.notifications.detach();
+test('Harmony renews the silent stream deadline only on complete frames and reauthenticates once',async()=>{
+ const f=fixture();await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
+ const first=[...f.watchdogs.keys()][0];assert.ok(first);
+ f.notifications.visibility(true);f.send(': heartbeat\r\n');assert.ok(f.watchdogs.has(first));
+ f.send('\r\n');assert.equal(f.watchdogs.size,1);assert.equal(f.watchdogs.has(first),false);
+ const count=f.requests.length;f.send('data: changed\n');await f.flush();assert.equal(f.requests.length,count);
+ const stale=[...f.watchdogs.values()][0];stale();await f.flush();assert.equal(f.watchdogs.size,0);
+ await f.tick();assert.equal(f.requests.filter(r=>r.path==='/api/auth').length,2);
+ stale();await f.flush();assert.equal(f.watchdogs.size,1);assert.equal(f.timers.size,0);
+ f.notifications.visibility(false);assert.equal(f.watchdogs.size,0);
+});
+
+test('Harmony ignores delayed notification permission after a changed login or a newer setting',async()=>{
+ for(const switchTo of ['other','logout','same','off','cookie']){
+  const f=fixture();await f.notifications.init({});f.configure();
+  const pending=f.notifications.enable(true);
+  if(switchTo==='other')f.notifications.configure({gateway:'c'.repeat(32),identity:'b'.repeat(64)},'https://gateway.example.ts.net','session=fixture');
+  if(switchTo==='logout')f.notifications.detach();
+  if(switchTo==='same'){f.notifications.detach();f.configure();}
+  if(switchTo==='off')await f.notifications.enable(false);
+  if(switchTo==='cookie')f.cookie('session=changed');
+  await assert.rejects(pending,/账号已变化/);
+  assert.equal(f.notifications.enabled(),false);
+  assert.equal([...f.saved].some(([key,v])=>key.startsWith('enabled:')&&v===true),false);
+  assert.equal(f.requests.length,0);f.notifications.detach();
+ }
 });

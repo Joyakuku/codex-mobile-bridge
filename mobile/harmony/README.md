@@ -1,77 +1,44 @@
-# HarmonyOS 客户端
+# Code Assistant · HarmonyOS ARM64 私网版
 
-这是独立安装身份的鸿蒙客户端：扫码或输入完整网关地址，或登录云账号后选择已配对电脑，在 ArkWeb 中使用共享工作台。地址列表支持重命名，只保存规范地址，一次性配对片段不写入地址列表。返回电脑列表或查看离线记录会保留工作台 WebView；打开另一地址或重新配对前提示确认。
+首次点击「连接」，输入电脑 Serve 的 HTTPS 根地址，在浏览器授权设备。再次启动时，应用在显示聊天的同时连接最近验证的电脑。已有本机预览时可以继续阅读，联机后核对原会话。连接失败可重试、切换电脑或查看离线记录。见 [Linux 部署说明](../../docs/tailscale.md)。
 
-公网地址仅接受 HTTPS；HTTP 限本机回环、localhost 和私有 IPv4。支持网关根地址及精确 `/d/<32 位设备 ID>` 前缀，页面导航限制在所选 origin 与前缀内。证书错误取消加载。列表移除仅删除地址记录，不注销网关设备或清除 WebView Cookie。
+ArkTS 管理前后台与授权，N-API 按需加载 Go tsnet。身份由 Asset Store 持有的密钥加密。在线请求经过仅允许目标主机 443 的 CONNECT 代理，保留证书校验。退后台时关闭回环监听和业务连接，暂停订阅、写入和下载。已就绪的 tsnet 节点可以随进程保留，系统可冻结或回收进程。浏览器授权等待最多五分钟，期间不开放后台代理。回前台仅在目标和网络快照匹配时重新探测节点和 HTTPS 端口，失败时重建。重新核验在线身份后恢复业务。取消、移除当前电脑、撤权或销毁页面会停止节点。受信任的手机系统及本机应用是安全前提，回环代理没有独立的调用方认证。
 
-## 已接入的能力
+页面改动必须先读[前端维护规范](../../docs/frontend-maintenance.md)，仅适配现有 8.8 英寸 MatePad Mini，以竖屏为主。同机旋转、键盘和字号变化按容器轻量伸缩、换行和滚动。外观仅提供对话字号与主题，其他排版随应用版本统一更新。
 
-- 共享手机布局、原生复制、语言、字号、主题与输入框配置保存；状态栏随页面颜色调整。网关可识别 App 版本、构建号、设备型号和系统版本。
-- 原生系统文件选择上传；同网关附件、图片、工作区文件与诊断下载，显示进度和速率，完成后由用户选择保存位置。凭据请求不跟随重定向，不开放任意 URL 下载。
-- 登录 Cookie 由 ArkWeb 管理。已核验的绑定令牌另存入仅设备解锁时可用的 Asset Store；恢复前访问原网关验证，主动退出清除该路线的备份。不会保存账号密码；跨地址复用只限通过同设备 challenge 证明的自部署信道。
-- 加密 RDB 按电脑与登录身份隔离保存记录、正文块和附件，首屏按索引分页读取；完整历史传输使用原生二进制分块、哈希核验、断点复用及持久化任务。联网阅读和导入共用记录层，长内容不拼成整会话 JSON。自动预取限前台、无计费 Wi-Fi/以太网；蜂窝传输须由网页明确确认，确认绑定当前网络。
-- “保存的离线记录”使用随 App 打包的完整只读页面，可看已保存正文、中间过程和附件，并可清除该电脑的本机记录。离线页禁止网络回退。已退出或过期账号查看前验证设备屏幕锁；被撤销或身份不明的记录须先用原账号重新连接。
-- 云账号支持官方/自定义服务、扫码或粘贴配对码、电脑重命名、退出和移除；原生 Rust 云协议与 Android/iOS 共用。账号 JSON 通过 Asset Store 中的设备密钥加密保存，不向 ArkWeb 暴露管理接口。
-- 云连接先打开本地页面；有匹配且有效的本机档案时先显示只读缓存，实时认证成功后进入在线状态。同一云电脑复用当前页面，通知目标在首次导航中携带；网络变化取消旧云连接并重建，云服务不参加自部署自动选线。
-- 当前直连电脑与已配对云电脑可独立接收前台任务提醒，首次开启请求系统通知权限；通知游标绑定稳定电脑与账号身份。首次连接及事件流重置不重放旧提醒，退出或回到后台立即取消接收。通知点击使用本机保存的路由定位具体聊天，不接受外部 Want 中的任意地址。
-- 独立 reviewtest 构建可复制有界云连接诊断，只记录阶段和耗时，不记录凭据与聊天正文。
+## 工作台操作
 
-- 自部署按已认证目录竞速，使用每地址派生凭据和 HMAC challenge 证明；优先可用局域网，LAN 失败可转公网，不自动在公网入口之间跳转。可切手动模式、禁用具体信道；切换保留当前聊天页面和草稿，云服务不参与。
-- 普通附件支持暂停、显式继续和进程重启后恢复已验证分块。Range/强 ETag/长度及原账号核验通过才续传；文件变动须重新下载。后台自动暂停，单任务最多 1 GiB，完成后由系统文件选择器保存。旧网关不支持 Range 时支持完整流式下载，中断不能无条件续接。
-- 首页和手机设置可检查应用更新，沿用稳定/预览版本边界；用户选择后交给应用市场系统升级弹框。该接口以当前应用身份匹配更新，不指向正式包；需要对应签名和应用市场分发配置。未签名 HAP 不能直接更新安装，也不使用 Android 的 GitHub APK/网关代下载接口。
+- 从左侧向右滑打开会话栏，向左滑收起。按工作区查找、筛选或新建会话，底部进入设置。长名称单行省略。短按打开，长按管理所选会话，点击聊天顶栏标题查看详情。
+- 从右侧向左滑打开工作区，向右滑收起。文件、Git、终端、侧聊及子智能体按当前能力显示。收起保留运行状态。结束临时侧聊或关闭运行中的终端需确认。
+- 主聊和侧聊各有一个输入框。加号打开工具。普通输入只在当前视图编辑，切换会话或覆盖安装前请保留需要的未发内容。旧版草稿、附件、终端和未知发送结果仍须单独核对，避免重复提交。
+- 正文连续阅读。上滑回看或选择文字时暂停跟随，再次触底恢复。点按单行摘要查看活动。正常完成且已有最终结果后默认收起过程，点按可展开。询问和计划确认独立展示，提交以当前在线权限为准。
 
-Huawei 后台推送、独立 DSH Mobile 收藏入口与 UU 远控原生入口仍未对齐；实验 bundle 不与 Android/iOS 的本机数据库互导。
+[ArkUI 开发入口](../../docs/architecture/harmony-arkts-visual-handoff.md)列出页面与服务。旧整页 ArkWeb 仅供参考，构建只准备局部渲染资源、图标与许可。
 
-Release 中的未签名 HAP 和源码 ZIP 的使用方式见[签名与安装说明](INSTALL.md)。
+## 构建与验证
 
-## 构建
+使用 Go 1.27.5 和 OHOS Native SDK。在仓库根目录执行以下命令。构建时使用临时 overlay，不修改 GOROOT。签名资料和产物不入库。
 
-先从仓库根目录运行：
+    (cd mobile/harmony/tsnet && go test -mod=readonly ./...)
+    node --test tests/harmony*.test.cjs
+    python3 -B -m unittest discover -s tests -p test_mobile_harmony_build.py
+    python3 -B scripts/prepare-harmony.py --native-sdk /path/to/openharmony/native
 
-```sh
-python3 -B scripts/prepare-harmony.py
-```
+使用 DevEco 构建 ARM64 HAP。保留原 N-API 模块名 libbridge_cloud.so 以兼容现有项目配置，该模块只导出 privateNet。无需 Rust 云库。
 
-该命令从 `mobile/shared/web/` 生成原生注入资源，并通过既有构建器生成离线资源白名单。生成目录已忽略，不提交；网页或共享脚本变动后需重新生成。不要加入 Android 专用 `mobile-session.js`。
+## 真机覆盖安装与核验
 
-云连接还需要现有 Rust 工具链的 `aarch64-unknown-linux-ohos` 标准库。先构建共享库：
+使用与已安装应用匹配的包名和签名。只选中目标设备。覆盖前确认设备空闲、输入已保留，并核对没有正在进行的上传或写入。以下命令在构建工程根目录执行，使用已签名的调试包。
 
-```sh
-python3 -B scripts/build-mobile-cloud-prototype.py harmony \
-  --ohos-native /path/to/command-line-tools/sdk/default/openharmony/native \
-  --output-dir .tmp/harmony-cloud
-export CMB_CLOUD_LIBRARY="$PWD/.tmp/harmony-cloud/aarch64-unknown-linux-ohos/libcmb_cloud.a"
-```
+    hdc list targets
+    hdc shell bm dump -n io.github.try2love.codexbridge.harmony.experimental
+    hdc install -r entry/build/default/outputs/default/entry-default-signed.hap
+    hdc shell bm dump -n io.github.try2love.codexbridge.harmony.experimental
 
-脚本不自动安装 Rust、标准库或 SDK。若标准库放在隔离 sysroot，可设置 `CMB_CLOUD_RUST_SYSROOT` 指向该目录。
+对照两次查询中的 `installTime` 和 `updateTime`。首次安装时间应保持不变，更新时间应推进。获得启动验证授权后再执行以下命令。
 
-再使用支持项目配置 `6.0.1(21)` SDK 的 DevEco Studio 打开本目录，等待工程同步，选择 `entry/default`，在 IDE 中配置自己的设备签名后构建。仓库不含签名证书、密码或本机路径。
+    hdc shell aa start -a EntryAbility -b io.github.try2love.codexbridge.harmony.experimental
 
-也可使用官方 Command Line Tools 构建。macOS arm64 已使用 Command Line Tools `6.0.1.268`、SDK `6.0.1.112`（API 21）、Hvigor `6.21.3`、OHPM `6.0.1`、随包 Node `18.20.1` 和已有 JDK 17 完成未签名 Debug HAP 编译。
+若签名不匹配，先核对签名配置，避免卸载导致设备身份丢失。启动后观察是否自动恢复原电脑，检查是否可复用授权、加载工作台并收到新消息。在设置的「关于」里查看「本次运行耗时」。同一网络短切后检查「检查保留节点」「节点已复用」「恢复核验通过」及编辑状态。切换移动数据、进程被回收或探测失败后检查「节点启动」。分别记录直连、中继和路径未知，核对旧连接已失效、同一视图内的输入仍在、没有自动重发。浏览器授权期间只限时保留节点。进程被回收后不保证未发输入恢复。
 
-按官方工具说明配置 `JAVA_HOME`、`DEVECO_NODE_HOME`、`DEVECO_SDK_HOME` 和命令路径后，在工程根目录执行以下命令。
-
-```sh
-ohpm install
-hvigorw assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon
-```
-
-Hvigor 拒绝含中文的工程路径。需要先将生成资源后的 `mobile/harmony/` 复制到英文路径，排除 `.hvigor/`、`build/` 和 `oh_modules/`，再安装依赖并构建。工具目录可保留在原路径。产物位于 `entry/build/default/outputs/default/entry-default-unsigned.hap`。
-
-该版本的工具链约占 5.8 GiB。工程包含原生 C++/Rust 云桥，Hvigor 要求 SDK 中存在 `ets`、`js`、`native`、`previewer` 和 `toolchains` 组件。下载压缩包和临时工程在产物保存后可以清理。签名和真机安装需另外配置设备证书与 Profile。
-
-实验 bundle 为 `io.github.try2love.codexbridge.harmony.experimental`，版本与根目录 `package.json` 保持一致，不会覆盖其他平台或旧贡献版应用。安装与真实设备扫码、Cookie 持久化、系统返回、键盘、TLS、页面重载行为均待真机验收。
-
-## 验证范围
-
-`npm run test:desktop` 自动发现 `tests/harmony-*.test.cjs`。测试执行生产服务逻辑，使用真实 SQLite 验证分页、长 Unicode 正文、全部过程读取、导入和清理；平台接口用替身覆盖绑定核验、原生网络、通知、令牌/点击/导航代际与资源白名单。
-
-API 21 的 ArkTS/ArkUI 编译可生成未签名 HAP。鸿蒙专项测试覆盖共享页面、离线记录、设备绑定、文件选择与下载、通知和网络状态；新增云入口、稳定档案作用域、页面凭据限制、旧回调拒绝与通知具体聊天路由测试。Rust 主机测试验证加密库读写、错误密钥与篡改拒绝。网络测试按 SDK 的 callback 注册/注销接口覆盖注册失败、停止后的迟到回调和缺少网络能力字段，Cookie 测试约束 API 21 的实际参数数量。
-
-HAP 签名与 ArkWeb 真机运行仍待验证。Cookie/Asset Store 生命周期、RDB 加密与物理回收、屏幕锁、通知权限、系统选择器、键盘和布局仍需设备验收。本目录保持实验身份。
-
-## 来源
-
-工程骨架与最初客户端贡献来自 [Aplier 的 PR #248](https://github.com/try2love/codex-mobile-bridge/pull/248)，源提交 `bda256624c9e2eabc7ba171e57b64aa10efce5ff`。本地适配将其收敛为上述实验范围，使用共享网关网页；保留原作者归属，整体遵循仓库 AGPL-3.0-only 许可及第三方各自许可。
-
-本轮独立 Test 的已完成范围、尚未实现项和真机验收项见 [0604 鸿蒙验收清单](../../docs/harmony-parity-test-0604.md)。
+同机覆盖、阅读、长按和恢复的实测范围见[真机记录](../../docs/architecture/harmony-visual-progress.md)、[能力与缺口](../../docs/architecture/harmony-native-coverage.md)和[私网测量](../../docs/architecture/private-link.md#本轮验证范围)。

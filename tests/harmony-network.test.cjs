@@ -2,16 +2,23 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const {stripTypeScriptTypes}=require('node:module');
 test('Harmony native network policy rejects cellular auto-transfer and fences stale network callbacks',async()=>{
+ let address="10.0.0.2";
  let id=0,changed=0,handle=1,caps={networkCap:[1],bearerTypes:[1]},pending=null;
  const monitors=[],context=vm.createContext({util:{generateRandomUUID:()=>String(++id)},connection:{
   NetCap:{NET_CAPABILITY_NOT_METERED:1},NetBearType:{BEARER_WIFI:1,BEARER_ETHERNET:2},
   createNetConnection(){const listeners=new Map(),monitor={listeners,unregistered:0,on:(name,callback)=>listeners.set(name,callback),
    register:callback=>callback(null),unregister:callback=>{monitor.unregistered++;callback(null);}};monitors.push(monitor);return monitor;},
+  getConnectionPropertiesSync:()=>({interfaceName:"wifi",linkAddresses:[{address:{address},prefixLength:24}]}),
   getDefaultNet:async()=>({netId:handle}),getNetCapabilities:async()=>pending?await pending:caps
  }});
  const source=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/NetworkPolicy.ets','utf8').replace(/^import .*;\r?\n/gm,'').replace('export class','class');
  vm.runInContext(stripTypeScriptTypes(source)+';globalThis.NetworkPolicy=NetworkPolicy;',context);
  const network=new context.NetworkPolicy(()=>changed++);await network.start();assert.equal(network.unmetered,true);const wifi=network.epoch;
+ const route=network.route;
+ caps={networkCap:[2],bearerTypes:[1]};monitors[0].listeners.get('netCapabilitiesChange')();await new Promise(setImmediate);
+ assert.equal(network.route,route);assert.equal(network.unmetered,false);assert.notEqual(network.epoch,wifi);
+ address='10.0.0.3';monitors[0].listeners.get('netConnectionPropertiesChange')();await new Promise(setImmediate);
+ assert.notEqual(network.route,route);
  caps={networkCap:[1],bearerTypes:[3]};monitors[0].listeners.get('netCapabilitiesChange')();await new Promise(setImmediate);
  assert.equal(network.available,true);assert.equal(network.unmetered,false);assert.notEqual(network.epoch,wifi);
  caps={bearerTypes:[1]};monitors[0].listeners.get('netCapabilitiesChange')();await new Promise(setImmediate);

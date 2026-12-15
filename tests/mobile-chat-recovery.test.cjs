@@ -47,6 +47,32 @@ test('a suspended proof cannot block or overwrite the new foreground connection'
   finish({authenticated:false});assert.equal(await pending,false);assert.equal(f.context.csrf,'fresh-csrf');
 });
 
+test('private proxy readiness replaces an old offline proof but cannot itself authorize access',async()=>{
+  const f=offlineFixture();await f.offline();const proofs=[];
+  f.context.api=(path,body,signal)=>new Promise(resolve=>proofs.push({path,signal,resolve}));
+  const previous=f.window.BridgeHotOffline.reconnect();await tick();
+  f.window.dispatchEvent(new Event('bridge-private-ready'));f.window.dispatchEvent(new Event('online'));
+  await tick();assert.equal(proofs.length,2);assert.equal(proofs[0].signal.aborted,true);
+  assert.equal(proofs[1].path,'/api/auth');assert.equal(f.reader.enabled,true);
+  assert.equal(f.context.csrf,'old-csrf');assert.deepEqual(f.calls,[]);
+  proofs[1].resolve({authenticated:true,csrf:'verified',sessionSync:{version:1,...f.window.BridgeChatSyncCache.owner}});
+  await tick();assert.equal(f.reader.enabled,false);assert.deepEqual(f.calls,['bind:verified']);
+  proofs[0].resolve({authenticated:false});assert.equal(await previous,false);
+  assert.equal(f.context.csrf,'verified');
+});
+
+test('enter reuses the verified computer information without a second auth request',async()=>{
+  const source=readFileSync('web/shell/app.js','utf8'),begin=source.indexOf('async function refreshComputer(');
+  const nodes=new Map(),calls=[],document=new EventTarget();
+  const $=id=>{if(!nodes.has(id))nodes.set(id,{dataset:{},setAttribute(){}});return nodes.get(id);};
+  document.addEventListener('bridge-computer',()=>calls.push('displayed'));
+  const auth={authenticated:true,computer:{name:'workstation',platform:'Linux'},trustedDevice:true};
+  await runInNewContext(source.slice(begin,source.indexOf('async function openHarness(',begin))+';refreshComputer(auth)',
+    {auth,$,document,Event,location:{host:'fixture'},t:value=>value,api:path=>calls.push(path)});
+  assert.equal($('computer-name').textContent,'workstation');assert.equal($('mobile-binding-status').hidden,false);
+  assert.deepEqual(calls,['displayed']);
+});
+
 test('visible Codex recovery only reattaches the existing desktop owner',async()=>{
   const Type=runInNewContext(readFileSync('web/features/chat/timeline-sync.js','utf8')+';ChatTimelineSync',{window:{},Date,AbortController});
   const calls=[],sync=Object.assign(Object.create(Type.prototype),{target:{reconnectUrl:'/reconnect',request:async(...args)=>calls.push(args)},
@@ -61,13 +87,14 @@ test('visible Codex recovery only reattaches the existing desktop owner',async()
   await sync.recoverConnection();assert.equal(calls.length,1,'hidden/background chat cannot reattach');
 });
 
-test('explicit password fallback consumes only its flag and does not log out an existing device',async()=>{
-  const source=readFileSync('web/shell/app.js','utf8'),begin=source.indexOf('async function start(pairingToken=null){'),end=source.indexOf('\nasync function refreshComputer',begin);
+test('legacy password links keep the chat target and use the authenticated private gateway',async()=>{
+  const source=readFileSync('web/shell/app.js','utf8'),begin=source.indexOf('async function start(){'),end=source.indexOf('\nasync function refreshComputer',begin);
   const calls=[],location=new URL('https://gateway.test/?login=password#chat~local');
   const context={window:{BridgeBootstrap:{waitingForAuth(){}},BridgeHotOffline:{startCloud:async()=>{calls.push('cloud');return false;}}},
     location,history:{replaceState:(_a,_b,path)=>calls.push(String(path))},URL,URLSearchParams,csrf:'',
     api:async path=>{calls.push(path);return {authenticated:true,passwordless:false,csrf:'token'};},
     showLogin:()=>calls.push('login'),enter:async()=>calls.push('enter'),$(){throw Error('unexpected UI');}};
   await runInNewContext(source.slice(begin,end)+';start()',context);
-  assert.deepEqual(calls,['/#chat~local','/api/auth','login']);assert.equal(context.csrf,'token');
+  assert.deepEqual(calls,['/api/auth','enter']);assert.equal(context.csrf,'token');
+  assert.equal(location.hash,'#chat~local');
 });

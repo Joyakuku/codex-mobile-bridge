@@ -12,7 +12,7 @@ final class ConnectionDiscovery: NSObject, URLSessionTaskDelegate, @unchecked Se
         set { lock.lock(); stopped = newValue; lock.unlock() }
     }
     private lazy var session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
+        let config = Tailnet.configuration()
         config.httpShouldSetCookies = false; config.httpCookieStorage = nil; config.urlCredentialStorage = nil; config.urlCache = nil
         config.timeoutIntervalForRequest = probeTimeout ?? 6; config.timeoutIntervalForResource = probeTimeout ?? 10
         return URLSession(configuration: config, delegate: self, delegateQueue: nil)

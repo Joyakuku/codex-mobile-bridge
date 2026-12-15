@@ -62,7 +62,7 @@ final class EventClient {
   String query=after==null?"":"?after="+Math.max(0,after);
   if(waiting)query+="&wait="+POLL_SECONDS+"&streamId="+URLEncoder.encode(stream,"UTF-8")+"&revision="+URLEncoder.encode(revision,"UTF-8");
   if(pending!=null&&pending.appUpdates)query+=(query.isEmpty()?"?":"&")+"appUpdates=1";
-  HttpURLConnection c=(HttpURLConnection)new URL(origin+"/api/mobile/events"+query).openConnection();
+  HttpURLConnection c=(HttpURLConnection)new URL(origin+"/api/mobile/events"+query).openConnection(PrivateNetwork.proxy());
   c.setInstanceFollowRedirects(false);c.setConnectTimeout(7000);c.setReadTimeout(waiting?80000:10000);if(headers==null)c.setRequestProperty("Cookie",cookie);else for(java.util.Map.Entry<String,String> header:headers.read(c.getURL().toString()).entrySet())c.setRequestProperty(header.getKey(),header.getValue());c.setRequestProperty("Origin",GatewayURL.httpOrigin(origin));c.setRequestProperty("User-Agent",pending==null?USER_AGENT:pending.userAgent);
   long headersAt=System.nanoTime();
   try{if(pending!=null)pending.attach(c);int code=c.getResponseCode();CloudDiagnostics.record("notice.headers","status="+code,java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-headersAt));long bodyAt=System.nanoTime();if(code==401)throw new AuthenticationRequired();if(code!=200)throw new HttpFailure(code);
@@ -84,7 +84,7 @@ final class EventClient {
   if(!GatewayURL.origin(origin).equals(origin))throw new IOException("连接地址无效");
   String cookie=headers==null?CookieManager.getInstance().getCookie(origin+"/"):null,binding=sessionCookie(cookie,origin);
   if(headers==null&&binding.isEmpty())throw new AuthenticationRequired();
-  HttpURLConnection c=(HttpURLConnection)new URL(origin+"/api/updates").openConnection();
+  HttpURLConnection c=(HttpURLConnection)new URL(origin+"/api/updates").openConnection(PrivateNetwork.proxy());
   c.setInstanceFollowRedirects(false);c.setConnectTimeout(7000);c.setReadTimeout(45000);
   if(headers==null)c.setRequestProperty("Cookie",cookie);else for(java.util.Map.Entry<String,String> header:headers.read(c.getURL().toString()).entrySet())c.setRequestProperty(header.getKey(),header.getValue());c.setRequestProperty("Origin",GatewayURL.httpOrigin(origin));c.setRequestProperty("User-Agent",pending==null?USER_AGENT:pending.userAgent);
   try{
@@ -128,7 +128,7 @@ final class EventClient {
  static OfflineVerification verifyOffline(String origin,String path,String cookie,Headers headers)throws Exception {
   if(!GatewayURL.origin(origin).equals(origin)||(headers==null&&(cookie==null||cookie.isEmpty())))throw new IOException("Invalid binding");
   if(!GatewayURL.sameOrigin(origin+path,origin)||path.contains("#"))throw new IOException("Invalid binding");
-  HttpURLConnection c=(HttpURLConnection)new URL(origin+path).openConnection();
+  HttpURLConnection c=(HttpURLConnection)new URL(origin+path).openConnection(PrivateNetwork.proxy());
   c.setInstanceFollowRedirects(false);c.setConnectTimeout(7000);c.setReadTimeout(10000);
   if(headers!=null){for(java.util.Map.Entry<String,String> header:headers.read(origin+path).entrySet())c.setRequestProperty(header.getKey(),header.getValue());}
   else c.setRequestProperty("Cookie",cookie);
@@ -161,7 +161,7 @@ final class EventClient {
  }
  static JSONObject request(String origin,String path,JSONObject body,String csrf,Headers headers)throws Exception {
   if(!GatewayURL.origin(origin).equals(origin))throw new IOException("连接地址无效");
-  HttpURLConnection c=(HttpURLConnection)new URL(origin+path).openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(7000);c.setReadTimeout(10000);
+  HttpURLConnection c=(HttpURLConnection)new URL(origin+path).openConnection(PrivateNetwork.proxy());c.setInstanceFollowRedirects(false);c.setConnectTimeout(7000);c.setReadTimeout(10000);
   String cookie=headers==null?CookieManager.getInstance().getCookie(origin+"/"):null;if(cookie!=null)c.setRequestProperty("Cookie",cookie);if(headers!=null)for(java.util.Map.Entry<String,String> header:headers.read(c.getURL().toString()).entrySet())c.setRequestProperty(header.getKey(),header.getValue());c.setRequestProperty("Origin",GatewayURL.httpOrigin(origin));c.setRequestProperty("User-Agent",USER_AGENT);
   try{if(body!=null){c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");c.setRequestProperty("X-CSRF-Token",csrf);try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}}
    if(c.getResponseCode()!=200)throw new IOException("电脑未配置系统推送，或登录已失效");

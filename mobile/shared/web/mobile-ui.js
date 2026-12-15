@@ -1,5 +1,5 @@
 (function mountNativeLayout() {
-  if (document.documentElement.classList.contains('bridge-mobile')) return;
+  if (document.documentElement?.classList.contains('bridge-mobile')) return;
   const app = document.getElementById('app');
   if (!app) {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountNativeLayout, {once:true});

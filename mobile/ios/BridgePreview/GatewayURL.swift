@@ -4,11 +4,9 @@ enum GatewayURL {
     static func origin(_ input: String) throws -> String {
         guard let c = URLComponents(string: input.trimmingCharacters(in: .whitespacesAndNewlines)),
               let host = c.host, !host.isEmpty, let scheme = c.scheme?.lowercased(), c.user == nil, c.password == nil,
-              c.query == nil, c.percentEncodedPath.isEmpty || c.percentEncodedPath == "/" || c.percentEncodedPath.range(of: "^/d/[a-f0-9]{32}/?$", options: .regularExpression) != nil, c.port == nil || (1...65535).contains(c.port!) else { throw InvalidURL() }
-        guard scheme == "https" || (scheme == "http" && local(host)) else { throw InvalidURL() }
-        var clean = URLComponents(); clean.scheme = scheme; clean.host = host.lowercased(); clean.port = c.port
-        if c.path.hasPrefix("/d/") { clean.path = c.path.hasSuffix("/") ? String(c.path.dropLast()) : c.path }
-        guard let value = clean.string else { throw InvalidURL() }; return value
+              c.query == nil, c.percentEncodedPath.isEmpty || c.percentEncodedPath == "/", c.port == nil || c.port == 443,
+              scheme == "https", host.lowercased().range(of: "^[a-z0-9-]+\\.[a-z0-9-]+\\.ts\\.net$", options: .regularExpression) != nil else { throw InvalidURL() }
+        return "https://" + host.lowercased()
     }
     static func local(_ host: String) -> Bool {
         if host.lowercased() == "localhost" || host == "::1" || host == "[::1]" { return true }
@@ -19,8 +17,8 @@ enum GatewayURL {
     }
     static func connection(_ input: String) throws -> URL {
         let base = try origin(input), fragment = URLComponents(string: input.trimmingCharacters(in: .whitespacesAndNewlines))?.percentEncodedFragment
-        if let fragment, fragment.range(of: "^pair=[A-Za-z0-9_-]{43}(&transfer=local)?$", options: .regularExpression) == nil { throw InvalidURL() }
-        return URL(string: base + "/" + (fragment.map { "#" + $0 } ?? ""))!
+        guard fragment == nil, let url = URL(string: base + "/") else { throw InvalidURL() }
+        return url
     }
     static func httpOrigin(_ base: String) -> String {
         guard var c = URLComponents(string: base) else { return "" }; c.path = ""; c.query = nil; c.fragment = nil; return c.string ?? ""
@@ -43,5 +41,5 @@ enum GatewayURL {
         let identifier = desktop ? thread.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._"))! : thread
         return URL(string: origin + "/#" + identifier + "~" + (host.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "local"))!
     }
-    struct InvalidURL: LocalizedError { var errorDescription: String? { "请填写完整的 HTTPS 网关地址，或局域网 HTTP 地址，不含路径、账号和参数。" } }
+    struct InvalidURL: LocalizedError { var errorDescription: String? { "请填写 Tailscale 私网 HTTPS 根地址。" } }
 }

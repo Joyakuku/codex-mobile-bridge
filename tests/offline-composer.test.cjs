@@ -202,3 +202,35 @@ test('an old account observation already in flight cannot authorize the next acc
   assert.equal(await phone.store.get(route),null);
   await assert.rejects(phone.store.enqueue(route,body('wrong account')));
 });
+
+test('the scoped online ledger can veto offline dispatch before, during, or after its claim',async()=>{
+  for(const stopAt of [1,2,3]){
+    const native=archive(),api=gateway(),client=device(native);
+    let checks=0,scope;
+    client.store.bind(auth,api.request,null,current=>{scope=clone(current);return ++checks!==stopAt;});
+    await client.store.observe(route,meta);await client.store.enqueue(route,body('A'));
+    client.navigator.onLine=true;await client.store.flush();
+    assert.equal(api.posts.length,0);assert.equal(checks,stopAt);
+    assert.deepEqual(scope,{...route,gateway:meta.gateway,account:meta.account});
+    const [item]=(await client.store.get(route)).outbox;assert.equal(item.state,'pending');
+    await client.store.flush();assert.equal(api.posts.length,1);assert.equal(api.posts[0].id,item.id);
+  }
+});
+
+test('a ledger veto still allows read-only acknowledgement and blocks across provider scopes',async()=>{
+  const native=archive(),api=gateway(),client=device(native);
+  const next={...route,provider:'claude:'+'a'.repeat(32)};
+  const source=fs.readFileSync('web/shell/app.js','utf8');
+  const context={draftGateway:meta.gateway,sending:false,sessionStorage:{},composerDrafts:{pendingRecords:()=>[{}]},
+    desktopSessions:{draftGateway:meta.gateway,pending:new Map(),composerDrafts:{pendingSend:()=>true}}};
+  vm.runInNewContext(source.slice(source.indexOf('function mayDeliverOffline('),source.indexOf('async function enter(')),context);
+  client.store.bind(auth,api.request,null,context.mayDeliverOffline);
+  for(const target of [route,next]){await client.store.observe(target,meta);await client.store.enqueue(target,body('A'));}
+  client.navigator.onLine=true;await client.store.flush();assert.equal(api.posts.length,0);
+  const id=(await client.store.get(route)).outbox[0].id;
+  api.receipts.set(id,'accepted');await client.store.flush();assert.equal((await client.store.get(route)).outbox.length,0);
+  context.desktopSessions.composerDrafts.pendingSend=()=>null;
+  context.desktopSessions.pending.set(next.provider+':'+next.session+':send:text','pending');
+  await client.store.flush();assert.equal(api.posts.length,0);
+  context.desktopSessions.pending.clear();await client.store.flush();assert.equal(api.posts.length,1);
+});

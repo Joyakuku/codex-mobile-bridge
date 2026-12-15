@@ -1,0 +1,143 @@
+import { TypeScale, PageMetrics } from './TypeScale';
+import { LengthMetrics } from '@kit.ArkUI';
+import { ActionButton } from './ActionButton';
+import { webview } from '@kit.ArkWeb';
+import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
+import { OfflineArchive, ArchiveAccount, ArchiveObject } from '../services/OfflineArchive';
+import { OfflineShell } from '../services/OfflineShell';
+import { HistoryTransfer } from '../services/HistoryTransfer';
+import { OfflineDocument } from '../services/OfflineDocument';
+import { NativeBridge } from '../services/NativeBridge';
+import { NativePreferences } from '../services/NativePreferences';
+import { WebScriptLoader } from '../services/WebScriptLoader';
+import { MobileIdentity } from '../services/MobileIdentity';
+import { SystemBars } from '../services/SystemBars';
+
+@Component
+export struct OfflinePage {
+  archive: OfflineArchive | null = null;
+  transfers: HistoryTransfer | null = null;
+  prefs: NativePreferences = new NativePreferences();
+  account: ArchiveAccount = new ArchiveAccount();
+  onClose: () => void = () => {};
+  onReconnect: () => void = () => {};
+  @State error: string = '';
+  @State scripts: ScriptItem[] = [];
+  private controller: webview.WebviewController = new webview.WebviewController();
+  private shell: OfflineShell | null = null;
+  private token: string = util.generateRandomUUID();
+  private generation: number = 0;
+  private foreground: boolean = true;
+  private guard: OfflineDocument = new OfflineDocument();
+  private bridge: NativeBridge | null = null;
+  private lifecycle = (foreground: boolean): void => { this.foreground = foreground; this.guard.foreground = foreground; };
+
+  aboutToAppear(): void {
+    const context = getContext(this) as common.UIAbilityContext;
+    context.eventHub.on('bridge-foreground', this.lifecycle);
+    try {
+      this.shell = new OfflineShell(context);
+      this.guard.navigate(OfflineShell.ORIGIN);
+      this.bridge = new NativeBridge(this.controller, this.guard, this.prefs, this.token);
+      this.bridge.systemBars = (top, _bottom, current) => { SystemBars.apply(context, top, current).catch(() => {}); };
+      const script = '(function(){if(window!==window.top||location.origin!==' + JSON.stringify(OfflineShell.ORIGIN) + '||location.pathname!=="/offline-reader.html"||location.search)return;' +
+        'window.OfflineChatHost=Object.freeze({postMessage:value=>window.prompt(' + JSON.stringify('codexbridge-reader:' + this.token) + ',value)});})();';
+      // The offline reader has its own transport. Injecting mobile-offline here
+      // would incorrectly suspend that transport while no gateway is connected.
+      this.scripts = [{ script: WebScriptLoader.load(context, this.token, this.prefs.read('language') || 'zh', OfflineShell.ORIGIN, false) + script, scriptRules: ['*'] }];
+    } catch { this.error = '无法读取离线资源，请重新编译安装包'; }
+  }
+  aboutToDisappear(): void {
+    this.generation++; this.foreground = false; this.guard.foreground = false;
+    (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-foreground', this.lifecycle);
+  }
+  private async read(value: string, generation: number): Promise<void> {
+    const event = JSON.parse(value) as ArchiveObject, id = event['id'] as string;
+    const archive = this.archive;
+    if (!archive || !/^[0-9]{1,16}$/.test(id)) { return; }
+    try {
+      let result: Object | null;
+      const action = event['action'] as string;
+      if (action === 'close') { this.onClose(); return; }
+      if (action === 'reconnect') { this.onReconnect(); return; }
+      if (action === 'attachmentOpen' && this.transfers) {
+        if (!this.guard.consumeTouch()) { throw new Error('请点击附件后重试'); }
+        result = await this.transfers.exportAttachment(getContext(this) as common.UIAbilityContext, this.account, event,
+          () => generation === this.generation && this.foreground);
+      } else {
+        result = await archive.serial(async () => {
+          if (generation !== this.generation || !this.foreground) { throw new Error('离线页面已关闭'); }
+          const account = await archive.current(this.account, false);
+          if (OfflineArchive.composerAction(action)) { return archive.composer(account, action, event); }
+          if (action === 'list') {
+            const listing = await archive.list(account);
+            listing['appearance'] = await archive.appearance(account);
+            listing['lang'] = this.prefs.read('language') || 'zh';
+            listing['nativeTheme'] = { 'theme': this.prefs.read('theme') || 'system' } as ArchiveObject; return listing;
+          }
+          if (action === 'session') { return archive.page(account, event['sessionId'] as string, event); }
+          if (action === 'attachment' && this.transfers) { return this.transfers.attachment(account, event); }
+          throw new Error('此附件未保存到本机，请联网上看。');
+        });
+      }
+      if (generation === this.generation && this.foreground && OfflineShell.reader(this.controller.getUrl())) {
+        await this.controller.runJavaScript('window.OfflineChatReader?.receive(' + JSON.stringify(id) + ',' + JSON.stringify(result) + ')');
+      }
+    } catch {
+      if (generation === this.generation && this.foreground && OfflineShell.reader(this.controller.getUrl())) {
+        await this.controller.runJavaScript('window.OfflineChatReader?.receive(' + JSON.stringify(id) + ',{"error":"无法读取离线缓存"})');
+      }
+    }
+  }
+  build() {
+    Column() {
+      Scroll() {
+        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) },
+          alignItems: ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween }) {
+          ActionButton({ label: '返回', secondary: true, action: () => { this.controller.runJavaScript('window.OfflineChatReader?.back()').catch(() => { this.onClose(); }); } })
+          Text(this.account.status === 'valid' ? '离线' : '离线 · 只读').fontSize(TypeScale.note).fontColor($r('app.color.subtle')).padding(PageMetrics.pair)
+          ActionButton({ label: '显示设置', secondary: true, action: () => { this.controller.runJavaScript('document.querySelector("[data-open-appearance]")?.click()').catch(() => {}); } })
+          ActionButton({ label: '重新连接', secondary: true, action: () => { this.onReconnect(); } })
+        }.width('100%').padding(8)
+      }.width('100%').constraintSize({ maxHeight: '35%' })
+      if (this.error) { Scroll() { Text(this.error).fontSize(TypeScale.note).fontColor($r('app.color.danger')).padding(PageMetrics.control) }.constraintSize({ maxHeight: '25%' }) }
+      if (this.shell) {
+        Web({ src: OfflineShell.ORIGIN + '/offline-reader.html', controller: this.controller })
+          .width('100%').layoutWeight(1).javaScriptAccess(true).domStorageAccess(true).fileAccess(false).mixedMode(MixedMode.None)
+          .runJavaScriptOnDocumentStart(this.scripts)
+          .onControllerAttached(() => { this.controller.setCustomUserAgent(this.controller.getUserAgent() + ' ' + MobileIdentity.userAgent()); })
+          .onTouch(event => { if (event.type === TouchType.Up) { this.guard.touch(); } })
+          .onLoadIntercept(event => !event || (event.data.isMainFrame() ?
+            !OfflineShell.reader(event.data.getRequestUrl()) : !OfflineShell.contains(event.data.getRequestUrl())))
+          .onInterceptRequest(event => {
+            if (this.shell) { return this.shell.response(event?.request.getRequestUrl() || '', event?.request.getRequestMethod() || ''); }
+            const response = new WebResourceResponse();
+            response.setResponseCode(403); response.setReasonMessage('Forbidden'); response.setResponseData('');
+            return response;
+          })
+          .onPageBegin(() => { this.generation++; this.guard.navigate(OfflineShell.ORIGIN); })
+          .onPrompt(event => {
+            if (!event) { return false; }
+            try {
+              if (event.message === 'codexbridge-reader:' + this.token) {
+                if (event.value.length > 2000000 || !this.guard.accepts(event.url, this.controller.getUrl())) { event.result.handleCancel(); return true; }
+                event.result.handlePromptConfirm('queued'); this.read(event.value, this.generation).catch(() => {});
+              } else {
+                // The packaged reader has no display-sync HTTP or host-control bridge.
+                if (!['copy', 'system-bars', 'language', 'theme', 'modal', 'uu'].some((op: string) =>
+                  event.message === 'codexbridge-' + op + ':' + this.token)) {
+                  event.result.handleCancel(); return true;
+                }
+                const result = this.bridge?.prompt(event.url, event.message, event.value);
+                if (result === null || result === undefined) { event.result.handleCancel(); } else { event.result.handlePromptConfirm(result); }
+              }
+            } catch { event.result.handleCancel(); }
+            return true;
+          })
+          .onShowFileSelector(event => { event?.result.handleFileList([]); return true; })
+          .onSslErrorEventReceive(event => { event?.handler.handleCancel(); })
+      }
+    }.width('100%').height('100%').backgroundColor($r('app.color.paper'))
+  }
+}

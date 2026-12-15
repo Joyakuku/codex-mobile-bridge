@@ -50,7 +50,7 @@ final class ConnectionDiscovery {
   if(cancelled)throw new InterruptedIOException();
   long deadline=probeDeadline!=0?probeDeadline:System.nanoTime()+10_000_000_000L;
   int budget=probeDeadline!=0?remaining(deadline):0;
-  HttpURLConnection c=(HttpURLConnection)new URL(address).openConnection();active=c;
+  HttpURLConnection c=(HttpURLConnection)new URL(address).openConnection(PrivateNetwork.proxy());active=c;
   c.setInstanceFollowRedirects(false);c.setUseCaches(false);c.setConnectTimeout(probeDeadline!=0?budget:4000);c.setReadTimeout(probeDeadline!=0?budget:6000);c.setRequestProperty("Accept","application/json");
   if(discoveryKey!=null)c.setRequestProperty("X-Discovery-Key",discoveryKey);
   try{

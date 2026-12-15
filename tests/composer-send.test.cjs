@@ -24,7 +24,7 @@ function fixture({durable=true,request,local=storage(),temporary=storage(),coord
   const source=fs.readFileSync(path.join(__dirname,'../web/shell/app.js'),'utf8');
   const start=source.indexOf("$('composer').onsubmit=async event=>{"),end=source.indexOf("$('message').onkeydown",start);
   assert.ok(start>=0&&end>start,'Exercise the real composer submit handler');
-  vm.runInNewContext(source.slice(start,end),context);
+  vm.runInNewContext(fs.readFileSync(require.resolve('../web/features/chat/session-controller.js'),'utf8')+'\n'+source.slice(start,end),context);
   return {nodes,calls,drafts,scope,context,temporary,
     submit:()=>nodes.composer.onsubmit({preventDefault(){}}),
     pending:()=>durable?drafts.pendingSend(scope):JSON.parse(temporary.getItem('pending:local|fixture'))};
@@ -271,4 +271,16 @@ test('real handler blocks queue after an old page writes its second unknown',asy
   ui.nodes['send-mode'].value='send';await ui.submit();
   assert.equal(ui.calls.length,1);assert.equal(ui.calls[0].id,'second-unknown');
   assert.equal(ui.drafts.pendingSend(ui.scope).id,'second-unknown');
+});
+
+test('native follow-up is cancelled when the active turn changes during durable registration',async()=>{
+ let current=true;
+ const ui=fixture({coordinate:async update=>{const result=update(true);current=false;return result;}});
+ ui.context.composerToolbar.submitControl={onceGuard:()=>current};
+ ui.nodes['send-mode'].value='steer';
+ await ui.submit();
+ assert.equal(ui.calls.length,0);
+ assert.equal(ui.pending(),null);
+ assert.equal(ui.drafts.load(ui.scope).text,'same text');
+ assert.match(ui.nodes['send-error'].textContent,/任务已变化/);
 });

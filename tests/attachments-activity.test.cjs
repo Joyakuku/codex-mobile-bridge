@@ -26,12 +26,12 @@ test('temporarily missing turn history does not resurrect a read completion',()=
  a.update([{id:'a',host:'local',connected:true,status:'idle',turnId:null,turnStatus:null}]);
  a.update([status('a','local','idle')]);assert.equal(a.indicator('local|a'),null);
 });
-function fixture(){
+function fixture(overrides={}){
  let count=0,thumbCalls=[],upload=async(key,id,file)=>({id,name:file.name,size:file.size,image:null});
  const calls=[],saved=storage(),events=new Map();
  const node=tag=>({tag,children:[],dataset:{},append(...values){this.children.push(...values);},replaceChildren(){this.children=[];},setAttribute(){},addEventListener(type,handler){(events.get(type)||events.set(type,new Set()).get(type)).add(handler);}});
  const root=node('div'),button=node('button'),input=node('input'),paste=node('textarea'),drop=node('form');
- const ctx=vm.createContext({document:{createElement:node},sessionStorage:saved,root,button,input,paste,drop,uuid:()=>String(++count),BridgeI18n:{t:v=>v},preview:(key,id)=>key+'/preview/'+id,thumbnail:async(key,id,f)=>{thumbCalls.push([key,id,f.name]);return {id,thumb:'image/webp',thumbWidth:6,thumbHeight:6};},upload:(...args)=>{calls.push(args);return upload(...args);}});
+ const ctx=vm.createContext({window:{},...overrides,document:{createElement:node},sessionStorage:saved,root,button,input,paste,drop,uuid:()=>String(++count),BridgeI18n:{t:v=>v},preview:(key,id)=>key+'/preview/'+id,thumbnail:async(key,id,f)=>{thumbCalls.push([key,id,f.name]);return {id,thumb:'image/webp',thumbWidth:6,thumbHeight:6};},upload:(...args)=>{calls.push(args);return upload(...args);}});
  vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/features/chat/attachments.js'),'utf8'),ctx);
  const panel=vm.runInContext('new ChatAttachments({root,button,input,upload,paste,drop,preview,thumbnail})',ctx);panel.open('local|one');
  return {panel,calls,saved,root,button,input,events,thumbCalls,setUpload:f=>upload=f};
@@ -139,4 +139,106 @@ test('an add menu without upload capability cannot retry a failed attachment',()
  ui.panel.canUpload=()=>false;ui.panel.render();
  const retry=ui.root.children[0].children.find(n=>n.textContent==='重试');
  assert.equal(retry.disabled,true);retry.onclick();assert.equal(ui.calls.length,0);assert.equal(ui.panel.rows[0].status,'failed');
+});
+
+test('picker and stale chip actions cannot upload to a replacement editor or remove its next row',async()=>{
+ const ui=fixture();
+ ui.input.files=[file('picked.txt')];ui.input.onclick();ui.panel.open('remote|one');ui.input.onchange();
+ assert.equal(ui.calls.length,0);
+ ui.input.onclick();ui.panel.reset();ui.panel.open('remote|one');ui.input.onchange();
+ assert.equal(ui.calls.length,0);
+ ui.input.onclick();ui.input.onchange();await tick();
+ assert.equal(ui.calls.length,1);assert.equal(ui.calls[0][0],'remote|one');
+ const remove=ui.root.children[0].children.at(-1);
+ ui.panel.add([file('keep.txt')]);await tick();
+ ui.panel.setLocked(true);remove.onclick();assert.equal(ui.panel.rows.length,2);
+ ui.panel.setLocked(false);remove.onclick();remove.onclick();
+ assert.equal(ui.panel.rows.length,1);assert.equal(ui.panel.rows[0].name,'keep.txt');
+});
+
+test('removed pending image, failed retry, restored rows and logout release file handles exactly once',async()=>{
+ class File {constructor(name){this.name=name;this.size=32;}}
+ const revoked=[],ui=fixture({File,URL:{createObjectURL:f=>'blob:'+f.name,revokeObjectURL:url=>revoked.push(url)}});
+ let resolve;ui.setUpload(()=>new Promise(done=>resolve=done));
+ ui.panel.add([new File('pending')]);const stale=ui.panel.rows[0];
+ ui.root.children[0].children.at(-1).onclick();resolve({id:'1',image:'image/png'});await tick();
+ assert.equal(stale.file,undefined);assert.equal(ui.thumbCalls.length,0);
+ ui.setUpload(async()=>{throw Error('lost');});ui.panel.add([new File('failed')]);await tick();
+ const retry=ui.root.children[0].children.find(n=>n.textContent==='重试');
+ assert.equal(ui.panel.rows[0].file.name,'failed');ui.panel.restoreDraftRows([]);retry.onclick();
+ assert.equal(ui.calls.length,2);
+ ui.setUpload(()=>new Promise(done=>resolve=done));
+ ui.panel.add([new File('first'),new File('second')]);ui.panel.reset();
+ resolve({id:'3',image:'image/png'});await tick();
+ assert.equal(ui.calls.length,3);assert.equal(ui.thumbCalls.length,0);
+ assert.deepEqual(revoked,['blob:pending','blob:failed','blob:first','blob:second']);
+ ui.setUpload(async(_,id,f)=>({id,name:f.name,size:f.size}));ui.panel.open('local|one');ui.panel.add([new File('done')]);await tick();
+ assert.equal(ui.panel.rows[0].file,undefined);assert.equal(revoked.at(-1),'blob:done');
+});
+
+test('thumbnail bitmap and fallback object URL are released after a decode or draw error',async()=>{
+ let closed=0,revoked=0;
+ const bitmap=fixture({createImageBitmap:async()=>({width:9,height:9,close:()=>closed++})});
+ await assert.rejects(bitmap.panel.thumbnailBlob(file('a')));assert.equal(closed,1);
+ const fallback=fixture({Image:class {set src(value){this.onerror();}},URL:{createObjectURL:()=>'blob:a',revokeObjectURL:()=>revoked++}});
+ await assert.rejects(fallback.panel.thumbnailBlob(file('a')),/无法解码/);assert.equal(revoked,1);
+});
+
+test('unrelated upload and thumbnail receipts cannot replace the selected file or create a reference',async()=>{
+ for(const other of [{id:'other'},{name:'other'},{size:1},null]){
+  const ui=fixture();
+  ui.setUpload(async(_,id,f)=>other?{id,name:f.name,size:f.size,...other}:null);
+  ui.panel.add([file('original')]);await tick();
+  assert.equal(ui.panel.ready(),false);assert.equal(ui.panel.rows[0].status,'failed');
+  assert.equal(ui.panel.rows[0].name,'original');assert.equal(ui.panel.rows[0].id,'1');
+  assert.equal(ui.panel.rows[0].file.name,'original');assert.equal(ui.calls.length,1);
+ }
+ const ui=fixture();
+ ui.setUpload(async(_,id,f)=>({id,name:f.name,size:f.size,image:'image/png',reference:{path:'other'}}));
+ ui.panel.thumbnail=async()=>({id:'other',name:'other',thumb:'image/webp'});
+ ui.panel.add([file('original')]);await tick();
+ assert.equal(ui.panel.ready(),true);assert.equal(ui.panel.references().length,0);
+ assert.equal(ui.panel.rows[0].id,'1');assert.equal(ui.panel.rows[0].thumb,undefined);
+});
+
+test('same route with a new account isolates pending files, delayed picker, receipts and clearing',async()=>{
+ const ui=fixture(),panel=ui.panel,route='local|one';
+ panel.open(route,'scope-A');
+ let complete,selected;
+ ui.setUpload((_,id,file,valid)=>new Promise(resolve=>{
+  selected=valid;complete=()=>resolve({id,name:file.name,size:file.size,image:'image/png'});
+ }));
+ panel.add([file('A'),file('second')]);const id=panel.rows[0].id;
+ ui.input.onclick();ui.input.files=[file('late')];
+ panel.open(route,'scope-B');ui.input.onchange();assert.equal(selected(),false);
+ complete();await tick();assert.equal(ui.calls.length,1);assert.equal(ui.thumbCalls.length,0);
+ assert.equal(panel.rows.length,0);assert.equal(ui.saved.getItem('attachments:scope-B'),undefined);
+ assert.equal(panel.addReference({kind:'file',path:'b',absolutePath:'/b',name:'b'}),true);
+ panel.clear('scope-A',[id]);assert.equal(panel.rows[0].name,'b');
+ panel.open(route,'scope-A');assert.equal(panel.rows.length,1);assert.equal(panel.rows[0].status,'failed');
+ panel.open(null);assert.equal(panel.rows.length,0);assert.equal(panel.addReference({kind:'file',path:'a',absolutePath:'/a'}),false);
+ panel.open(route,'scope-B');assert.equal(panel.rows[0].name,'b');
+});
+
+test('Harmony materialized bytes cannot leave after the target changed while reading',async()=>{
+ let finish,calls=0,valid=true;
+ class Blob {arrayBuffer(){return new Promise(resolve=>finish=resolve);}}
+ const ui=fixture({Blob,BridgeHost:{kind:()=>'harmony'},AbortController,setTimeout,clearTimeout,fetch:()=>calls++});
+ const task=ui.panel.constructor.uploadBinary('/uploads',new Blob(),'','csrf',null,()=>valid);
+ valid=false;finish(new ArrayBuffer(8));
+ await assert.rejects(task,/上传中断/);assert.equal(calls,0);
+});
+
+test('restoring an unconfirmed native file keeps the same id and never promotes or reuploads it',()=>{
+ const ui=fixture({TextEncoder}),key='local|one',file={id:'97ab599a-d43a-42de-b488-b4322d8a49b3',name:'proof.txt',size:3,status:'checking',sha256:'a'.repeat(64)};
+ assert(ui.panel.changeNativeFile('prepareFile',file));
+ ui.panel.drafts.clear();ui.panel.open(key);
+ assert.equal(ui.panel.ready(),false);assert.equal(ui.panel.transferable(),true);
+ assert.deepEqual(JSON.parse(JSON.stringify(ui.panel.draftRows())),[file]);
+ assert.equal(ui.calls.length,0);assert.equal(ui.root.children[0].children.some(n=>n.textContent==='重试'),false);
+ for(const patch of [{name:'changed'},{size:5},{sha256:'f'.repeat(64)},{image:'text/html'}]){
+  assert.equal(ui.panel.changeNativeFile('confirmFile',{...file,...patch}),false);
+ }
+ assert(ui.panel.changeNativeFile('confirmFile',file));ui.panel.drafts.clear();ui.panel.open(key);
+ assert(ui.panel.ready());assert.equal(ui.panel.rows[0].id,file.id);assert.equal(ui.calls.length,0);
 });

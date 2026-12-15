@@ -61,11 +61,12 @@ test('product demos reuse the current light icons and resolve the web icon withi
   assert.equal(new URL(manifest.icons[0].src,location).pathname,'/project/demo-product/web/icon.png');
 });
 
-test('HarmonyOS uses the same layers in both resource scopes and the light icon at launch',()=>{
+test('HarmonyOS uses the same layers in both resource scopes and independent artwork at launch',()=>{
   const appMedia='mobile/harmony/AppScope/resources/base/media';
   const entryMedia='mobile/harmony/entry/src/main/resources/base/media';
   for(const layer of ['background','foreground']){
     assert.deepEqual(readAsset(`${appMedia}/${layer}.png`),readAsset(`${entryMedia}/${layer}.png`));
   }
-  assert.deepEqual(readAsset(`${entryMedia}/startIcon.png`),readAsset('desktop/assets/icon.png'));
+  assert.notDeepEqual(readAsset(entryMedia+'/startIcon.png'),readAsset('desktop/assets/icon.png'));
+  assert.doesNotMatch(readAsset('scripts/build-icons.cjs').toString(), /mobile\/harmony/);
 });

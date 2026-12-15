@@ -3,12 +3,12 @@ const test=require('node:test'),assert=require('node:assert/strict'),vm=require(
 const {stripTypeScriptTypes}=require('node:module');
 const root='mobile/harmony/entry/src/main/ets/services/';
 function load(name,context){
- const source=fs.readFileSync(root+name+'.ets','utf8').replace(/^import .*;\r?\n/gm,'').replaceAll('export class','class');
+ const source=fs.readFileSync((name==='NativeBridge'?'mobile/reference/harmony/services/':root)+name+'.ets','utf8').replace(/^import .*;\r?\n/gm,'').replaceAll('export class','class');
  vm.runInContext(stripTypeScriptTypes(source)+'\nglobalThis.'+name+'='+name+';',context);
  return context[name];
 }
 function fixture(){
- const copied=[],saved=new Map(),scripts=[],base='https://gateway.example/d/'+'a'.repeat(32);let current=base+'/';
+ const copied=[],saved=new Map(),scripts=[],base='https://gateway.example.ts.net';let current=base+'/';
  let gateway='a'.repeat(32),authWait=null,cookie='fixture-cookie';
  const context=vm.createContext({DeviceBinding:{cookies:()=>cookie},GatewayHttp:class {async json(){if(authWait)await authWait;return {authenticated:true,displayPreferences:{version:1,gatewayId:gateway}};}},url:{URL:{parseURL:value=>new URL(value)}},pasteboard:{MIMETYPE_TEXT_PLAIN:'text/plain',createData:(_type,value)=>value,getSystemPasteboard:()=>({setDataSync:value=>copied.push(value)})}});
  load('GatewayUrl',context);const Guard=load('DocumentGuard',context),guard=new Guard();guard.navigate(base);
@@ -33,9 +33,9 @@ test('Harmony preferences keep gateway styles isolated and preserve legacy bytes
 });
 test('Harmony native copy requires current origin, private token and one real touch',()=>{
  const f=fixture(),copy=(url=f.base,token='fixture-secret')=>f.bridge.prompt(url,'codexbridge-copy:'+token,'private text');
- assert.equal(copy(),null);f.guard.touch();assert.equal(copy('https://other.example'),null);
+ assert.equal(copy(),null);f.guard.touch();assert.equal(copy('https://other.example.ts.net'),null);
  assert.equal(copy(f.base,'wrong'),null);assert.equal(copy(),'copied');assert.deepEqual(f.copied,['private text']);assert.equal(copy(),null);
- f.guard.touch();f.current('https://other.example');assert.equal(copy(),null);
+ f.guard.touch();f.current('https://other.example.ts.net');assert.equal(copy(),null);
  f.current(f.base+'/');f.guard.foreground=false;assert.equal(copy(),null);
 });
 test('Harmony native preferences use shared display replies and discard old document results',async()=>{
@@ -44,16 +44,16 @@ test('Harmony native preferences use shared display replies and discard old docu
  await new Promise(setImmediate);assert.deepEqual(JSON.parse(f.saved.get('gateway:'+ 'a'.repeat(32)+':appearance')),command.value);assert.match(f.scripts[0],/BridgeMobileStorage/);
  f.scripts.length=0;
  assert.equal(f.bridge.prompt(f.base,'codexbridge-display:fixture-secret',JSON.stringify({...command,id:'2'})),'queued');
- f.guard.navigate('https://another.example');await new Promise(setImmediate);assert.equal(f.scripts.length,0);
- assert.equal(f.bridge.prompt('https://another.example','codexbridge-display:fixture-secret',JSON.stringify({...command,key:'password'})),null);
+ f.guard.navigate('https://another.example.ts.net');await new Promise(setImmediate);assert.equal(f.scripts.length,0);
+ assert.equal(f.bridge.prompt('https://another.example.ts.net','codexbridge-display:fixture-secret',JSON.stringify({...command,key:'password'})),null);
 });
-test('Harmony shares direct/cloud display cache only after native gateway verification',async()=>{
+test('Harmony shares private hosts’ display cache only after native gateway verification',async()=>{
  const f=fixture(),prompt=(op,value)=>f.bridge.prompt(f.guard.base,'codexbridge-display:fixture-secret',JSON.stringify({id:'1',op,key:'appearance',value}));
  prompt('write',{fontSize:18});await new Promise(setImmediate);
- const cloud='http://127.0.0.1:32123';f.guard.navigate(cloud);f.current(cloud+'/');prompt('read');await new Promise(setImmediate);
+ const second='https://second.example.ts.net';f.guard.navigate(second);f.current(second+'/');prompt('read');await new Promise(setImmediate);
  assert.match(f.scripts.at(-1),/fontSize.*18/);
- f.gateway('b'.repeat(32));f.guard.navigate(cloud);prompt('read');await new Promise(setImmediate);assert.match(f.scripts.at(-1),/"value":null/);
- let resolve;f.delay(new Promise(r=>resolve=r));f.guard.navigate(cloud);prompt('write',{fontSize:30});f.cookie('replaced');resolve();await new Promise(setImmediate);
+ f.gateway('b'.repeat(32));f.guard.navigate(second);prompt('read');await new Promise(setImmediate);assert.match(f.scripts.at(-1),/"value":null/);
+ let resolve;f.delay(new Promise(r=>resolve=r));f.guard.navigate(second);prompt('write',{fontSize:30});f.cookie('replaced');resolve();await new Promise(setImmediate);
  assert.equal(f.saved.size,1,'An old authentication response cannot write either gateway cache');
 });
 test('Harmony touch expires and navigation invalidates every prior document generation',()=>{
@@ -70,33 +70,34 @@ test('Harmony native system colors accept only bounded colors and recheck the ac
 
 function httpFixture({status=200,effectiveUrl,parts=[Buffer.from('{"ok":true}')]}={}){
  const requests=[],sessions=[];
- const context=vm.createContext({Uint8Array,MobileIdentity:{userAgent:()=> 'BridgeMobile/fixture-HarmonyOS'},url:{URL:{parseURL:value=>new URL(value)}},util:{TextDecoder:{create:()=>({decodeToString:data=>new TextDecoder().decode(data)})}},rcp:{
+ const context=vm.createContext({PrivateNetwork:{endpoint:base=>{assert.equal(base,'https://gateway.example.ts.net');return 'http://127.0.0.1:23456';}},Uint8Array,MobileIdentity:{userAgent:()=> 'BridgeMobile/fixture-HarmonyOS'},url:{URL:{parseURL:value=>new URL(value)}},util:{TextDecoder:{create:()=>({decodeToString:data=>new TextDecoder().decode(data)})}},rcp:{
   Request:class {constructor(url,method,headers){Object.assign(this,{url,method,headers});}},
   createSession(options){
    const session={options,closed:0,close(){this.closed++;},async fetch(request){requests.push(request);for(const part of parts)options.requestConfiguration.tracing.httpEventsHandler.onDataReceive(part.buffer.slice(part.byteOffset,part.byteOffset+part.byteLength));return {statusCode:status,headers:{},effectiveUrl};}};
    sessions.push(session);return session;
   }
  }});
- load('GatewayUrl',context);load('CloudScope',context);const Http=load('GatewayHttp',context);
+ load('GatewayUrl',context);const Http=load('GatewayHttp',context);
  return {http:new Http(),requests,sessions,context};
 }
 test('Harmony credential requests are bounded, exact-origin and explicitly refuse automatic redirects',async()=>{
- const f=httpFixture(),base='https://gateway.example/d/'+'a'.repeat(32);
+ const f=httpFixture(),base='https://gateway.example.ts.net';
  assert.deepEqual(JSON.parse(JSON.stringify(await f.http.json(base,'/api/auth','session=fixture'))),{ok:true});
+ assert.deepEqual({...f.sessions[0].options.requestConfiguration.proxy},{url:'http://127.0.0.1:23456',createTunnel:'always'});
  assert.equal(f.sessions[0].options.requestConfiguration.transfer.autoRedirect,false);assert.equal(f.sessions[0].closed,1);
- assert.equal(f.requests[0].headers.Origin,'https://gateway.example');assert.equal(f.requests[0].url,base+'/api/auth');
- for(const path of ['https://other.example/api/auth','//other.example/api/auth','/api/../auth','/api/%2e%2e/auth'])await assert.rejects(f.http.json(base,path,'session=fixture'));
- const changed=httpFixture({effectiveUrl:'https://other.example/'});await assert.rejects(changed.http.json(base,'/api/auth','session=fixture'));
+ assert.equal(f.requests[0].headers.Origin,'https://gateway.example.ts.net');assert.equal(f.requests[0].url,base+'/api/auth');
+ for(const path of ['https://other.example.ts.net/api/auth','//other.example/api/auth','/api/../auth','/api/%2e%2e/auth'])await assert.rejects(f.http.json(base,path,'session=fixture'));
+ const changed=httpFixture({effectiveUrl:'https://other.example.ts.net/'});await assert.rejects(changed.http.json(base,'/api/auth','session=fixture'));
  const redirect=httpFixture({status:302});await assert.rejects(redirect.http.json(base,'/api/auth','session=fixture'));assert.equal(redirect.requests.length,1);
  const large=httpFixture({parts:[Buffer.alloc(8)]});await assert.rejects(large.http.request(base,'/api/auth','session=fixture',4));assert.equal(large.sessions[0].closed,1);
 });
 test('Harmony streaming errors cannot turn a partially written attachment into a success',async()=>{
- const f=httpFixture();await assert.rejects(f.http.request('https://gateway.example','/api/auth','session=fixture',1024,()=>{throw Error('disk full');}));
+ const f=httpFixture();await assert.rejects(f.http.request('https://gateway.example.ts.net','/api/auth','session=fixture',1024,()=>{throw Error('disk full');}));
  assert.equal(f.sessions[0].closed,1);
- const Download=load('AttachmentDownload',f.context),base='https://gateway.example/d/'+'a'.repeat(32);
+ const Download=load('AttachmentDownload',f.context),base='https://gateway.example.ts.net';
  const target=base+'/api/sessions/12345678-1234-4234-9234-123456789012/workspace/download?path=notes.txt';
  assert.equal(Download.accepts(target,base),true);assert.equal(Download.accepts(target.replace('gateway.example','other.example'),base),false);
- assert.equal(Download.accepts('https://gateway.example/api/auth',base),false);
+ assert.equal(Download.accepts('https://gateway.example.ts.net/api/auth',base),false);
  assert.equal(Download.accepts(base+'/api/desktop-sessions/claude/images/'+'a'.repeat(64)+'?download=1',base),true);
  assert.equal(Download.accepts(base+'/api/desktop-sessions/claude/images/'+'a'.repeat(64)+'?download=1&download=1',base),false);
  assert.equal(Download.accepts(base+'/api/sessions/diagnostics?thread=12345678-1234-4234-9234-123456789012',base),true);
@@ -104,14 +105,93 @@ test('Harmony streaming errors cannot turn a partially written attachment into a
  assert.equal(Download.filename('attachment; filename="../../notes.txt"'),'notes.txt');assert.equal(Download.filename("attachment; filename*=UTF-8''%ZZ"),'download');
 });
 
-test('Harmony cloud requests use only current native capabilities at their exact loopback origin',async()=>{
- const f=httpFixture(),origin='http://127.0.0.1:32123',grant='a'.repeat(32);
- f.context.CloudScope.add({origin,authority:grant,archiveOrigin:'https://'+'b'.repeat(64)+'.cloud.codexbridge.invalid'});
- await f.http.json(origin,'/api/auth','cloud:'+grant);
- assert.equal(f.requests[0].headers['X-CMB-Cloud-View'],grant);
- assert.equal(f.requests[0].headers.Cookie,undefined);
- await assert.rejects(f.http.json('http://127.0.0.1:32124','/api/auth','cloud:'+grant));
- f.context.CloudScope.remove(origin);
- await assert.rejects(f.http.json(origin,'/api/auth','cloud:'+grant));
- assert.equal(f.requests.length,1);
+test('Harmony rejects legacy cloud grants before issuing a credentialed request',async()=>{
+ const f=httpFixture();
+ for(const origin of ['http://127.0.0.1:32123','http://127.0.0.1:32124','https://gateway.example']){
+  await assert.rejects(f.http.json(origin,'/api/auth','cloud:'+'a'.repeat(32)));
+ }
+ assert.equal(f.sessions.length,0);assert.equal(f.requests.length,0);
+});
+
+test('Harmony binary draft upload uses only the private route and does not replay redirects',async()=>{
+ const f=httpFixture(),base='https://gateway.example.ts.net',bytes=new Uint8Array([0,2,255]).buffer;
+ const path='/api/sessions/12345678-1234-4234-9234-123456789012/draft-upload?host=local&version='+'1'.repeat(24)+'&id=12345678-1234-4234-9234-123456789013&name=test';
+ const headers={'X-CSRF-Token':'fixture'};
+ const post=(client,url=path,body=bytes,h=headers)=>client.http.request(base,url,'session=fixture',8192,undefined,body,h);
+ await assert.rejects(post(f,'/api/auth'));await assert.rejects(post(f,path,bytes,{}));
+ await assert.rejects(post(f,path,new ArrayBuffer(0)));await assert.rejects(post(f,path,new ArrayBuffer(20971521)));
+ assert.equal(f.requests.length,0);
+ await post(f);assert.equal(f.requests.length,1);
+ const [request]=f.requests;assert.equal(request.content,bytes);assert.equal(request.method,'POST');
+ assert.equal(request.headers['Content-Type'],'application/octet-stream');assert.equal(request.headers['X-CSRF-Token'],'fixture');
+ const changed=httpFixture({effectiveUrl:'https://other.example.ts.net/'});
+ await assert.rejects(post(changed));assert.equal(changed.requests.length,1);
+ assert.equal(changed.sessions[0].options.requestConfiguration.transfer.autoRedirect,false);
+});
+
+test('Harmony project upload allows bounded blocks and empty controls only on the project routes',async()=>{
+ const f=httpFixture(),base='https://gateway.example.ts.net',id='12345678-1234-4234-9234-123456789012';
+ const url='/api/sessions/'+id+'/workspace/upload?host=local&path=a%26b&uploadId='+id+
+   '&uploadAction=start&total=3&offset=0&digest='+'0'.repeat(64);
+ const append=url.replace('=start','=append'),finish=url.replace('=start','=finish').replace('offset=0','offset=3');
+ const send=(path,n=0,h={'X-CSRF-Token':'fixture'})=>f.http.request(base,path,'session=fixture',2048,undefined,new ArrayBuffer(n),h);
+ for(const [path,n] of [[url,1],[append,0],[append,2],[append,4],[finish,1],[finish.replace('offset=3','offset=0'),0],
+    [url+'&scope=host',0],[url.replace('&path','&scope=host&path'),0],[url.replace('upload?','other?'),0],
+    [append.replace('total=3','total=1048577'),1048577],[url.replace('=start','=replay'),0]])await assert.rejects(send(path,n));
+ await assert.rejects(send(url,0,{}));assert.equal(f.requests.length,0);
+ await send(url);await send(append,3);await send(finish);await send(url.replace('=start','=cancel'));
+ await send(url.replace('sessions/'+id,'desktop-sessions/deepseek').replace('host=local','sessionId=a%2Fb&entry=deepseek%3A'+'b'.repeat(32)));
+ assert.equal(f.requests.length,5);assert(f.requests.every(r=>r.method==='POST'&&r.headers['Content-Type']==='application/octet-stream'));
+ assert(f.sessions.every(s=>s.closed===1&&!s.options.requestConfiguration.transfer.autoRedirect));
+});
+
+test('A14 recovery switches stay native, isolated and reversible across upgrades, a lost save disables only its feature',async()=>{
+ const data=new Map([['appearance','original'],['ca-start','empty']]);let flushes=0;
+ const gate=Promise.withResolvers();
+ const context=vm.createContext({setTimeout,clearTimeout,preferences:{getPreferences:async()=>({
+  getSync:(key,fallback)=>data.get(key)??fallback,putSync:(key,value)=>data.set(key,value),
+  flush:async()=>{if(++flushes===1)await gate.promise;if(flushes===4)throw Error('storage');}
+ })}});
+ const Prefs=load('NativePreferences',context),service=new Prefs();await service.init({});
+ for(const name of ['preview','delta','compose'])assert(service.enabled(name));
+ const pending=service.setEnabled('delta',true,false);
+ await assert.rejects(service.setEnabled('compose',true,false));
+ gate.resolve();await pending;
+ const restart=new Prefs();await restart.init({});
+ assert.equal(restart.enabled('delta'),false);assert(restart.enabled('compose'));assert(restart.enabled('preview'));
+ await restart.setEnabled('delta',false,true);
+ await restart.setEnabled('compose',true,false);
+ await assert.rejects(restart.setEnabled('compose',false,true),/待确认/);
+ assert(!restart.enabled('compose'));assert(restart.enabled('delta'));
+ await assert.rejects(restart.setEnabled('compose',false,true));assert.equal(flushes,4);
+ await assert.rejects(restart.setEnabled('appearance',false,true));
+ assert.equal(restart.read('native-recovery-v1:preview'),'');
+ await assert.rejects(restart.save('native-recovery-v1:preview','false'));
+ assert.equal(data.get('appearance'),'original');assert.equal(data.get('ca-start'),'empty');
+});
+
+test('A14 hung recovery storage releases the panel, late success never restores a grant or retries',async()=>{
+ const data=new Map([['native-recovery-v1:compose',false]]),wait=Promise.withResolvers(),timers=new Map();
+ let writes=0;
+ const context=vm.createContext({setTimeout:(fn,ms)=>{assert.equal(ms,4000);timers.set(1,fn);return 1;},
+  clearTimeout:id=>timers.delete(id),preferences:{getPreferences:async()=>({
+   getSync:(key,fallback)=>data.get(key)??fallback,putSync:(key,v)=>{writes++;data.set(key,v);},
+   flush:()=>writes===1?wait.promise:Promise.resolve()
+  })}});
+ const Prefs=load('NativePreferences',context),service=new Prefs();await service.init({});
+ const source=fs.readFileSync(root+'../pages/RecoveryPanel.ets','utf8');
+ const methods=source.slice(source.indexOf('  aboutToAppear()'),source.indexOf('  @Builder'));
+ vm.runInContext(stripTypeScriptTypes('class Panel {'+methods+'} globalThis.panel=new Panel();'),context);
+ const panel=Object.assign(context.panel,{prefs:service,expanded:true,generation:0,saving:false});
+ panel.aboutToAppear();const pending=panel.change('compose',true);
+ assert(panel.saving);assert(!service.enabled('compose'));timers.get(1)();await pending;
+ assert(!panel.saving);assert.match(panel.message,/待确认/);assert(panel.unavailable.includes('compose'));
+ assert.equal(timers.size,0);assert(!panel.choices.compose);
+ wait.resolve();await new Promise(setImmediate);assert(!service.enabled('compose'));
+ await panel.change('compose',true);assert.equal(writes,1);
+ await panel.change('delta',false);assert.equal(writes,2);assert(!panel.choices.delta);
+ assert.equal(timers.size,0);assert(!service.enabled('compose'));assert(service.enabled('preview'));
+ panel.aboutToDisappear();panel.aboutToAppear();assert(panel.unavailable.includes('compose'));
+ const restart=new Prefs();await restart.init({});assert(restart.enabled('compose'));
+ assert(!restart.enabled('delta'));assert(restart.enabled('preview'));
 });

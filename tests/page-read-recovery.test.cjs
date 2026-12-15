@@ -51,6 +51,55 @@ test('rapid route changes keep one read active and eventually render the newest 
   f.respond(f.requests[1],f.page(2));await tick();assert.deepEqual(f.painted,[0,1,2]);f.close();
 });
 
+for(const stage of ['fetch','body'])test('private route retires a stuck '+stage+' without waiting for the old reader',async()=>{
+  const f=fixture();await f.open();f.sockets[0].push();await tick();
+  const old=f.requests[0];
+  let late=()=>f.respond(old,f.page(1));
+  if(stage==='body'){
+    f.respond(old,new Promise(resolve=>{late=()=>resolve({authStatus:'revoked'});}),401);await tick();
+  }
+  f.window.dispatchEvent(new Event('bridge-private-ready'));
+  f.window.dispatchEvent(new Event('online'));await tick();
+  assert.equal(old.options.signal.aborted,true);
+  assert.equal(f.sockets[0].closed,true);
+  assert.equal(f.requests.length,2,'refresh starts while the old transport still ignores abort');
+  assert.equal(f.requests[1].options.method,undefined);
+  f.respond(f.requests[1],f.page(2));await tick();await f.open();
+  assert.equal(f.sockets.length,2);
+  f.sockets[0].push();late();await tick();
+  assert.deepEqual(f.painted,[0,2]);assert.deepEqual(f.notices,[]);
+  f.sockets[1].push();await tick();assert.equal(f.requests.length,3);
+  f.respond(f.requests[2],f.page(3));await tick();
+  assert.deepEqual(f.painted,[0,2,3],'a late 401 cannot retire the replacement');
+  f.close();
+});
+
+test('private readiness does not revive a hidden page or invalidate a surviving navigation paint',async()=>{
+  const f=fixture();await f.open();
+  f.window.dispatchEvent(new Event('beforeunload'));
+  f.window.dispatchEvent(new Event('bridge-private-ready'));
+  assert.equal(f.requests.length,0);await f.frame();
+  assert.equal(f.requests.length,1);f.respond(f.requests[0],f.page(1));await tick();
+  f.window.dispatchEvent(new Event('pagehide'));
+  f.window.dispatchEvent(new Event('bridge-private-ready'));await f.frame();
+  assert.equal(f.requests.length,1);assert.equal(f.timers.size,0);f.close();
+});
+
+test('private readiness cancels activity reads and leaves in-flight mutations untouched',async()=>{
+  const f=fixture();f.window.BridgeUpdates.suspend();
+  const api=f.window.apiForTest;
+  const mutations=['send','respond','stop','reconnect'].map(action=>api('/api/sessions/fixture/'+action,{id:'fixture'}));
+  const activity=assert.rejects(api('/api/activity',{hosts:{}}),{code:'page_read_cancelled'});
+  f.window.dispatchEvent(new Event('bridge-private-ready'));await activity;
+  assert.equal(f.requests.length,5);
+  for(const request of f.requests.slice(0,4)){
+    assert.equal(request.options.signal,undefined);
+    f.respond(request,{status:'accepted'});
+  }
+  assert.ok((await Promise.all(mutations)).every(result=>result.status==='accepted'));
+  assert.equal(f.requests.length,5);f.close();
+});
+
 test('actual pagehide cannot be undone by native foreground or channel success',async()=>{
   const f=fixture();await f.open();
   f.window.dispatchEvent(new Event('pagehide'));

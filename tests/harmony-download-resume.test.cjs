@@ -9,10 +9,10 @@ function fixture(t){
  const fileIo={OpenMode:{CREATE:1,READ_WRITE:2,TRUNC:4,APPEND:8,READ_ONLY:16},mkdirSync:fs.mkdirSync,listFileSync:fs.readdirSync,
   statSync:fs.statSync,readTextSync:p=>fs.readFileSync(p,'utf8'),unlinkSync:fs.unlinkSync,renameSync:fs.renameSync,fsyncSync:fs.fsyncSync,
   openSync(p,flags){return {fd:fs.openSync(p,flags&4?'w+':flags&8?'a+':flags&16?'r':'r+')};},closeSync:f=>fs.closeSync(typeof f==='number'?f:f.fd),
-  writeSync:(fd,b)=>typeof b==='string'?fs.writeSync(fd,b):fs.writeSync(fd,Buffer.from(b)),readSync:(fd,b)=>fs.readSync(fd,Buffer.from(b),0,b.byteLength,null),copyFileSync:(p,fd)=>fs.writeSync(fd,fs.readFileSync(p))};
+  writeSync:(fd,b)=>typeof b==='string'?fs.writeSync(fd,b):fs.writeSync(fd,Buffer.from(b)),readSync:(fd,b)=>fs.readSync(fd,Buffer.from(b),0,b.byteLength,null),copyFile:async(p,fd)=>fs.writeSync(fd,fs.readFileSync(p))};
  const c=vm.createContext({Uint8Array,ArrayBuffer,Date,Map,Set,fileIo,url:{URL:{parseURL:v=>new URL(v)}},
   util:{TextEncoder:class{encodeInto(v){return Buffer.from(v);}},TextDecoder:{create:()=>({decodeToString:d=>Buffer.from(d).toString()})}},
-  CloudScope:{get:()=>null,address:v=>v,resolve:v=>v},Digest:{sha256:async b=>crypto.createHash('sha256').update(b).digest('hex')},DeviceBinding:{cookies:()=>cookie},
+  Digest:{sha256:async b=>crypto.createHash('sha256').update(b).digest('hex')},DeviceBinding:{cookies:()=>cookie},
   GatewayHttp:class{cancel(){} async json(){return {authenticated:!!cookie,sessionSync:{gatewayId:'gateway',identity}};} async request(base,path,credential,limit,consume,body,headers){
    requests.push({base,path,credential,headers});const offset=Number(headers.Range.match(/=(\d+)/)[1]),last=Math.min(offset+1048576,data.length);
    let result={status:206,headers:{etag:'"one"','content-range':`bytes ${offset}-${last-1}/${data.length}`,'content-length':String(last-offset)},data:data.subarray(offset,last)};
@@ -21,7 +21,7 @@ function fixture(t){
   }}});
  load('GatewayUrl',c);const Download=load('AttachmentDownload',c),d=new Download(s=>changed.push({...s}));d.init({filesDir:dir});
  return {d,Download,dir,data,requests,changed,c,cookie:v=>cookie=v,identity:v=>identity=v,hook:v=>hook=v,reply:v=>reply=v,
- start:()=>d.start({filesDir:dir},'https://gateway.example/api/sessions/12345678-1234-4234-9234-123456789012/workspace/download?path=a','https://gateway.example','attachment; filename="a.bin"',data.length)};
+ start:()=>d.start({filesDir:dir},'https://gateway.example.ts.net/api/sessions/12345678-1234-4234-9234-123456789012/workspace/download?path=a','https://gateway.example.ts.net','attachment; filename="a.bin"',data.length)};
 }
 test('ordinary attachment pause/restart resumes validated chunks with Range and If-Range, no persisted credential',async t=>{
  const f=fixture(t);f.hook(offset=>{if(offset)f.d.pause();});await f.start();assert.equal(f.d.state.phase,'paused');assert.equal(f.d.state.bytes,1048576);
@@ -38,7 +38,7 @@ test('changed file and invalid ranges never append a mismatching suffix',async t
 });
 test('late response after pause and account switch cannot append or resume another account',async t=>{
  const f=fixture(t);let release;f.hook(offset=>offset?new Promise(done=>release=done):null);
- const work=f.start();while(!release)await new Promise(setImmediate);f.d.pause();release();await work;assert.equal(f.d.state.bytes,1048576);
+ const work=f.start();for(let i=0;!release&&i<1000;i++)await new Promise(setImmediate);assert.ok(release);f.d.pause();release();await work;assert.equal(f.d.state.bytes,1048576);
  f.identity('another-account');f.hook(null);const before=f.requests.length;await f.d.resume();assert.equal(f.requests.length,before);assert.match(f.d.state.error,/身份已变化/);
  f.d.cancel();assert.equal(fs.existsSync(f.dir+'/bridge-download/attachment.part'),false);
 });
@@ -52,4 +52,62 @@ test('401 retains progress and corrupted checkpoint cannot select an arbitrary f
  assert.equal(f.d.state.bytes,1048576);assert.match(f.d.state.error,/重新登录/);
  const manifest=f.dir+'/bridge-download/attachment.json',row=JSON.parse(fs.readFileSync(manifest));row.route='/api/auth';fs.writeFileSync(manifest,JSON.stringify(row));
  const restored=new f.Download(()=>{});restored.init({filesDir:f.dir});assert.equal(restored.state.phase,'cancelled');assert.equal(fs.existsSync(f.dir+'/bridge-download/attachment.part'),false);
+});
+test('A04 A12 restarting under the wrong account keeps the original ETag, checkpoint and partial bytes',async t=>{
+ const f=fixture(t),base='https://gateway.example.ts.net';
+ f.reply((r,offset)=>offset?{...r,headers:{...r.headers,etag:'"changed"'}}:r);await f.start();
+ assert.equal(f.d.state.restart,true);
+ const owner=await f.Download.identityFor('gateway','identity');
+ assert(f.d.belongs(base,owner));assert(!f.d.belongs('https://other.example.ts.net',owner));
+ assert(!f.d.belongs(base,'different'));assert(!f.d.belongs(base,''));
+ const before=f.requests.length;f.identity('other');await f.d.resume(true);
+ assert.equal(f.requests.length,before);assert.equal(f.d.state.bytes,1048576);assert.equal(f.d.state.restart,true);
+ const copy=new f.Download(()=>{});copy.init({filesDir:f.dir});assert.equal(copy.state.bytes,1048576);
+ assert.equal(copy.state.restart,true);assert(copy.belongs(base,owner));
+ f.identity('identity');f.reply(null);await copy.resume(true);
+ assert.equal(copy.state.phase,'complete');assert.equal(f.requests[before].headers.Range,'bytes=0-1048575');
+ assert.deepEqual(fs.readFileSync(f.dir+'/bridge-download/attachment.part'),f.data);
+ await copy.resume(true);assert.equal(f.requests.length,before+2);
+});
+test('A04 A12 owner changes before the first byte cannot authorize a new project download or replace a checkpoint',async t=>{
+ const f=fixture(t),base='https://gateway.example.ts.net',url=base+'/api/sessions/12345678-1234-4234-9234-123456789012/workspace/download?host=local&path=a';
+ const hash=await f.Download.identityFor('gateway','identity');f.identity('other');
+ await f.d.start({filesDir:f.dir},url,base,"attachment; filename*=UTF-8''%E5%9B%BE.png",f.data.length,hash);
+ assert.equal(f.requests.length,0);assert.equal(f.d.state.phase,'paused');assert.equal(f.d.state.name,'图.png');
+ assert(f.d.belongs(base,hash));assert(!f.d.belongs(base,await f.Download.identityFor('gateway','other')));
+ const fresh=new f.Download(()=>{});
+ await assert.rejects(fresh.start({filesDir:f.dir},url,base,'',0,hash));
+ assert.equal(fresh.state.name,'图.png');f.identity('identity');await fresh.resume();
+ assert.equal(fresh.state.phase,'complete');assert.equal(f.requests.length,2);
+});
+test('A12 a picker cannot save a different account or replacement file, and duplicate taps open one picker',async t=>{
+ const f=fixture(t);await f.start();
+ const target=f.dir+'/output.bin';let open=0,finish;
+ fs.writeFileSync(target,'');
+ f.c.picker={DocumentSaveOptions:class{},DocumentViewPicker:class{save(){open++;return new Promise(r=>finish=r);}}};
+ const save=async()=>{
+  const work=f.d.save({});await new Promise(setImmediate);await f.d.save({});return {work};
+ };
+ const first=await save();assert.equal(open,1);f.identity('switched');finish([target]);
+ await assert.rejects(first.work);assert.equal(fs.statSync(target).size,0);assert.equal(f.d.state.phase,'complete');
+ f.identity('identity');const second=await save();finish([]);await second.work;assert.equal(f.d.state.phase,'complete');
+ const third=await save();finish([target]);await third.work;assert.deepEqual(fs.readFileSync(target),f.data);assert.equal(f.d.state.phase,'cancelled');
+});
+test('A05 A12 last-chunk checkpoint failure keeps a validated file available for immediate export',async t=>{
+ const f=fixture(t),rename=f.c.fileIo.renameSync;
+ f.c.fileIo.renameSync=(from,to)=>{
+  if(JSON.parse(fs.readFileSync(from,'utf8')).state.phase==='complete')throw Error('disk full');
+  return rename(from,to);
+ };
+ await f.start();assert.equal(f.d.state.phase,'complete');assert.match(f.d.state.error,/立即保存/);
+ assert.deepEqual(fs.readFileSync(f.dir+'/bridge-download/attachment.part'),f.data);
+ const before=f.requests.length;await f.d.resume();assert.equal(f.requests.length,before);
+});
+test('A02 A04 download fallback independently binds the current cookie if the archive is unavailable',async t=>{
+ const f=fixture(t),base='https://gateway.example.ts.net';
+ assert.equal(await f.d.confirmIdentity(base),await f.Download.identityFor('gateway','identity'));
+ f.d.http.json=async()=>({authenticated:true});
+ assert.equal(await f.d.confirmIdentity(base),crypto.createHash('sha256').update('valid-cookie').digest('hex'));
+ f.d.http.json=async()=>{f.cookie('other');return {authenticated:true};};
+ await assert.rejects(f.d.confirmIdentity(base));assert.equal(f.requests.length,0);
 });

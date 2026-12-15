@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const {stripTypeScriptTypes}=require('node:module');
-const source=fs.readFileSync('mobile/harmony/entry/src/main/ets/pages/Index.ets','utf8');
+const source=fs.readFileSync('mobile/reference/harmony/pages/PickerMethods.ets.txt','utf8');
 function fixture(){
  const files=new Map(),sources=new Map(),closed=[],removed=[];let serial=0,valid=true;
  const fileIo={OpenMode:{READ_ONLY:0},
@@ -12,7 +12,7 @@ function fixture(){
  const statfs={getFreeSizeSync:()=>100*1024*1024};
  const context=vm.createContext({fileIo,statfs,util:{generateRandomUUID:()=>String(++serial)}});
  const methods=source.slice(source.indexOf('  private cleanupStagedUploads'),source.indexOf('  private toast'))+
-  source.slice(source.indexOf('  private showWebDialog'),source.indexOf('  private async connect'));
+  source.slice(source.indexOf('  private showWebDialog'),source.length);
  vm.runInContext(stripTypeScriptTypes('class Picker { '+methods+' };globalThis.Picker=Picker;'),context);
  const picker=new context.Picker();picker.stagedUploads=[];
  picker.guard={generation:1,accepts:()=>valid};picker.controller={getUrl:()=> 'https://gateway.example'};

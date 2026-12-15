@@ -1,5 +1,7 @@
 # 验证入口
 
+隔离测试包括上游的云、配对和中继协议。相关依赖只用于相应夹具，实际部署遵守[个人私网说明](../docs/tailscale.md)。鸿蒙原生界面按[验收矩阵](../docs/architecture/harmony-native-coverage.md)单独核验。
+
 测试应匹配改动的功能和平台。源码测试不等于已经编译、安装或在三个系统上完成真实客户端联调。
 
 ## Python 后端
@@ -107,3 +109,5 @@ Android 设置页资源合约：`node --test mobile/tests/settings.test.cjs mobi
 Android 原生电脑选项菜单：`python3 scripts/test-android-gateway-menu.py --adb <已有adb路径> --serial emulator-5556 --apk <本轮Test包> --keystore <同签名密钥> --application-id <Test应用标识>`。签名密码由 `CMB_ANDROID_STORE_PASSWORD` 传入。仅对明确可丢弃的模拟器运行，会清空该模拟器中 Test 的偏好、保存合成连接并授予通知权限；拒绝真机序列号。使用生产 Activity/WebView 检查页面颜色、原生主题回退、系统和逐级返回、晚回调取消、导航与生命周期清理、草稿保留以及通知来源偏好。结果位于 `.tmp/android-gateway-menu-tests/`，不等于真机或真实客户端会话验收。
 
 设置页动效另外检查进入和返回、开关与权限布局、主题弹层及浅深色交叉淡化的中间帧；同时覆盖快速反向操作、系统动画时长为零时的直接呈现，以及关闭窗口后的动画和临时画面清理。
+
+鸿蒙原生版运行 `node --test tests/harmony*.test.cjs` 和 `python3 -B -m unittest discover -s tests -p test_mobile_harmony_build.py`。修改节点还要在 `mobile/harmony/tsnet/` 执行 `go test -mod=readonly ./...`。按[鸿蒙说明](../mobile/harmony/README.md)另验签名包与真机，按[验收矩阵](../docs/architecture/harmony-native-coverage.md)区分已验与缺口。[浏览器夹具](browser/README.md)只覆盖 Web 行为，不能代替 ArkUI 真机对照。

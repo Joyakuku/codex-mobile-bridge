@@ -275,6 +275,40 @@ export class HistoryTransfer {
     }
     return { 'version': version, 'bytes': item['bytes'], 'mediaType': item['mediaType'], 'questionTime': item['questionTime'], 'chunkBytes': HistoryTransfer.CHUNK };
   }
+  // Read verified local chunks directly. Never pass a file path, web URL or
+  // encoded image through the online transport for a native preview.
+  async previewRetained(account: ArchiveAccount, event: ArchiveObject, version: string,
+    current: () => boolean): Promise<boolean> {
+    if (!current() || !version) { return false; }
+    const retained = await this.archive.serial(async () => {
+      const owner = await this.archive.current(account, false);
+      if (!current() || owner.revision !== account.revision || owner.status !== account.status) { return null; }
+      return this.attachment(account, event);
+    }) as ArchiveObject | null;
+    return current() && retained?.['version'] === version;
+  }
+  async previewImage(account: ArchiveAccount, event: ArchiveObject, current: () => boolean, expected: string = ''): Promise<Uint8Array | null> {
+    if (!current()) { return null; }
+    const meta = await this.archive.serial(() => this.attachment(account, event)) as ArchiveObject;
+    const size = meta['bytes'] as number, version = meta['version'] as string;
+    if (!current() || !version || (expected && expected !== version) || !Number.isSafeInteger(size) || size <= 0 || size > 8 * 1024 * 1024 ||
+      !['image/png', 'image/jpeg', 'image/webp'].includes(meta['mediaType'] as string)) { return null; }
+    const data = new Uint8Array(size);
+    for (let offset = 0; offset < size; offset += HistoryTransfer.CHUNK) {
+      if (!current()) { return null; }
+      const chunk = await this.archive.serial(async () => {
+        const owner = await this.archive.current(account, false);
+        if (!current() || owner.revision !== account.revision || owner.status !== account.status) { return null; }
+        return this.chunk(account, version, offset / HistoryTransfer.CHUNK);
+      }) as Uint8Array | null;
+      if (!chunk || chunk.length !== Math.min(HistoryTransfer.CHUNK, size - offset)) { return null; }
+      data.set(chunk, offset);
+    }
+    if (!current() || await Digest.sha256(data) !== version) { return null; }
+    if (!await this.previewRetained(account, event, version, current)) { return null; }
+    return data;
+  }
+
   async exportAttachment(context: common.UIAbilityContext, account: ArchiveAccount, event: ArchiveObject, current: () => boolean): Promise<ArchiveObject> {
     const meta = await this.archive.serial(() => this.attachment(account, event)) as ArchiveObject;
     if (!meta['version'] || !current() || this.freeBytes() < (meta['bytes'] as number) + 1048576) { return { 'opened': false }; }

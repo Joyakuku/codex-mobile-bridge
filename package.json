@@ -11,6 +11,7 @@
     "desktop": "electron .",
     "test:desktop": "node scripts/test-frontend.cjs",
     "test:windows-app": "node scripts/smoke-windows.cjs",
+    "icons:harmony": "python3 scripts/harmony-icons.py",
     "icons:desktop": "electron scripts/build-icons.cjs",
     "pack:desktop": "electron-builder --dir --publish never",
     "build:mac": "electron-builder --mac dmg zip --publish never",

@@ -1,0 +1,88 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { stripTypeScriptTypes } = require('node:module');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const source = fs.readFileSync('mobile/harmony/entry/src/main/ets/pages/SidePanel.ets', 'utf8');
+const controller = source.split('  build() {')[0].replace(/^import .*;$/gm, '').replace('@Component', '')
+  .replace('export struct SidePanel', 'class SidePanel').replace(/@(State|Prop) /g, '')
+  .replaceAll("@Watch('publishAction') ", '') + '}';
+const SidePanel = vm.runInNewContext(stripTypeScriptTypes(controller) + '\nSidePanel', {
+  ProjectBookmark: class {}, SidePosition: class {}
+});
+const thread = (session, type = 'saved') => ({
+  session, parent: 'parent', title: session, archived: type === 'archived',
+  temporary: type === 'temporary', closeVersion: type === 'temporary' ? 'a'.repeat(24) : '',
+  matches(other) {
+    return other.session === this.session && other.parent === this.parent &&
+      other.temporary === this.temporary && other.archived === this.archived;
+  }
+});
+
+function directory(rows = []) {
+  const panel = new SidePanel(), calls = [];
+  panel.root = { verifiedSession: 'parent', sideVersion: 'b'.repeat(24) };
+  panel.editableRoot = session => session === 'parent';
+  panel.visible = () => true;
+  panel.canManage = true; panel.threads.replace(rows);
+  panel.hasTemporary = !!panel.threads.temporary();
+  panel.close = () => calls.push('hide');
+  panel.manage = (action, selected) => calls.push([action, selected?.session]);
+  return { panel, calls };
+}
+
+test('A11 side sections preserve gateway order within groups, skip redundant headings and never mutate the source', () => {
+  const rows = [thread('saved-1'), thread('old', 'archived'), thread('temp', 'temporary'), thread('saved-2')];
+  const { panel } = directory(rows);
+  assert.deepEqual(rows.map(row => row.session), ['saved-1', 'old', 'temp', 'saved-2']);
+  assert.deepEqual(rows.map((_, index) => panel.threads.getData(index).session), ['temp', 'saved-1', 'saved-2', 'old']);
+  assert.deepEqual(rows.map((_, index) => panel.threads.heading(index)), ['临时侧聊', '已保存', '', '已归档']);
+  panel.threads.replace([rows[0], rows[3]]);
+  assert.equal(panel.threads.heading(0), ''); assert.equal(panel.threads.heading(3), '');
+});
+
+test('A11 new side choices are explicit and Back dismisses only the open choice before hiding the tool', () => {
+  for (const temporary of [true, false]) {
+    const { panel, calls } = directory();
+    panel.chooseCreation(); assert.equal(panel.options, 'new'); assert.deepEqual(calls, []);
+    panel.back(); assert.equal(panel.options, ''); panel.creationChoice(temporary); assert.deepEqual(calls, []);
+    panel.chooseCreation(); panel.creationChoice(temporary); panel.creationChoice(temporary);
+    assert.deepEqual(calls, [[temporary ? 'create-temporary' : 'create', undefined]]);
+    panel.back(); assert.equal(calls[1], 'hide');
+  }
+  const { panel, calls } = directory([thread('temp', 'temporary')]);
+  panel.chooseCreation(); panel.creationChoice(true);
+  assert.deepEqual(calls, [['create', undefined]]);
+});
+
+test('A08 A11 temporary end requires its own selected row, rejects stale and hidden actions after a refresh', async () => {
+  const first = thread('temp', 'temporary'), replacement = thread('temp', 'temporary');
+  const { panel, calls } = directory([first]);
+  const originalKey = panel.threads.key(first);
+  panel.requestEnd(first); assert.deepEqual(calls, []);
+  panel.temporaryOptions(first); panel.back(); panel.requestEnd(first); assert.deepEqual(calls, []);
+  panel.temporaryOptions(first);
+  panel.reader = { sideDirectory: async () => ({ items: [replacement], message: '' }) };
+  await panel.list(); assert.equal(panel.options, ''); assert.notEqual(panel.threads.key(replacement), originalKey);
+  panel.temporaryOptions(first); assert.equal(panel.options, '');
+  panel.temporaryOptions(replacement); panel.requestEnd(first); assert.deepEqual(calls, []);
+  panel.presented = false; panel.requestEnd(replacement); assert.deepEqual(calls, []);
+  panel.presented = true; panel.requestEnd(replacement); panel.requestEnd(replacement);
+  assert.deepEqual(calls, [['end-temporary', 'temp']]);
+});
+
+test('A08 A11 archived, expired, busy and read-only records cannot expose a destructive action', () => {
+  for (const change of [{ archived: true }, { closeVersion: '' }, { temporary: false }]) {
+    const item = Object.assign(thread('temp', 'temporary'), change), { panel, calls } = directory([item]);
+    panel.temporaryOptions(item); assert.equal(panel.options, ''); panel.requestEnd(item); assert.deepEqual(calls, []);
+  }
+  for (const state of [{ canManage: false }, { presented: false }, { changing: 'create' }, { opening: 'other' }, { loading: true }]) {
+    const item = thread('temp', 'temporary'), { panel, calls } = directory([item]); Object.assign(panel, state);
+    panel.temporaryOptions(item); panel.chooseCreation(); assert.equal(panel.options, ''); assert.deepEqual(calls, []);
+  }
+  const { panel, calls } = directory([thread('temp', 'temporary')]);
+  panel.expire(true); assert.equal(panel.canManage, false); assert.equal(panel.hasTemporary, false);
+  panel.chooseCreation(); assert.deepEqual(calls, []);
+});
