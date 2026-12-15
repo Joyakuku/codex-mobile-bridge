@@ -404,8 +404,12 @@ export struct ReadingMessage {
           if (this.item.role === 'activity' || this.item.role === 'event') {
             ActionButton({ label: '查看执行详情', secondary: true, quiet: true, action: () => this.open(this.item) })
           } else {
-            Text(this.online ? '正文未能完整加载' : '本机未保存完整正文')
-              .fontSize(TypeScale.note).fontColor($r('app.color.subtle'))
+            if (this.online) {
+              Text('正文未完整加载').fontSize(TypeScale.note).fontColor($r('app.color.subtle'))
+              ActionButton({ label: '重新读取正文', secondary: true, quiet: true, action: () => this.open(this.item) })
+            } else {
+              Text('本机未保存完整正文').fontSize(TypeScale.note).fontColor($r('app.color.subtle'))
+            }
           }
         }
       }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: this.item.role === 'user' ?

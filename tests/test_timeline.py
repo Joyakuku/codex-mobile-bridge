@@ -608,3 +608,23 @@ class TimelineTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class BodyLengthTests(unittest.TestCase):
+    def test_transport_length_counts_points_across_preview_and_chunk_boundaries(self):
+        from bridge.features.sessions import sync
+        for size in (5999, 6000, 6001, 15999, 16000, 16001, 100000, 1048576):
+            text = 'a' * (size - 1) + '📚中é\n~~~\n终点'
+            timeline = Timeline()
+            data = view(1)
+            data['turns'][0]['messages'][0]['text'] = text
+            timeline.update(data, conversation=True)
+            row = sync.read(timeline, 'recent')['rows'][0]
+            self.assertTrue(row['truncated'])
+            offset, chunks = 0, []
+            while offset is not None:
+                part = sync.read(timeline, 'body', key=row['key'], version=row['version'], offset=offset)
+                self.assertEqual((part['bodyLength'], part['offset']), (len(text), offset))
+                chunks.append(part['text'])
+                offset = part['next']
+            self.assertEqual(''.join(chunks), text)

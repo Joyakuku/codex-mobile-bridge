@@ -602,13 +602,15 @@ export class ReadingRow {
   outputOffset: number = -1;
   pagedActivity: boolean = false;
   bodyOffset: number = 0;
+  bodyLength: number = -1;
+  resumeOffset: number = 0;
   bodyNext: string = '';
   synced: number;
   private markup: ReadingMarkup | null = null;
   // Only a complete, contiguous body may enable Markdown, copy and quote.
   finishBody(text: string): void {
     if (!this.truncated || !text || !text.startsWith(this.text)) { return; }
-    this.text = text; this.truncated = false; this.markup = null;
+    this.text = text; this.truncated = false; this.markup = null; this.resumeOffset = 0;
     if (this.response) {
       const lines = text.split('\n');
       if (lines.length === 2 && lines[0].trim() && lines[1].trim()) {
@@ -1129,6 +1131,11 @@ export class ReadingPage {
       const row = new ReadingRow(data, 'body', route.bodyRole, route.bodyKind);
       this.next = data['next'] === null ? '' : String(data['next']);
       row.bodyOffset = Number(route.cursor); row.bodyNext = this.next;
+      const length = data['bodyLength'];
+      if (length !== undefined) {
+        if (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 0) { throw new Error('正文长度无效'); }
+        row.bodyLength = length;
+      }
       row.kind = route.bodyKind; row.command = route.activity && row.kind === 'commandExecution';
       row.turn = route.bodyTurn; row.status = route.bodyStatus;
       row.phase = route.bodyPhase; row.response = route.bodyResponse;
@@ -1315,16 +1322,30 @@ export async function completeReadingBody(row: ReadingRow, session: string, onli
   read: (route: ReadingRoute) => Promise<ReadingPage | null>): Promise<void> {
   if (!row.truncated || !row.key || !row.version || !['user', 'assistant', 'error'].includes(row.role)) { return; }
   const route = new ReadingRoute('recent', session).detail(row);
-  const parts: string[] = [];
-  let cursor = '', points = 0, units = 0, byPoints = true, byUnits = !online;
+  const start = online ? row.resumeOffset : 0;
+  const parts: string[] = start ? [row.text] : [];
+  let cursor = start ? String(start) : '', points = start, units = start ? row.text.length : 0;
+  let byPoints = true, byUnits = !online, expected = row.bodyLength;
   while (true) {
     const page = await read(route.advance(cursor));
-    if (!page || page.session !== session || page.cursor !== cursor || page.rows.length !== 1) { return; }
+    if (!page) {
+      if (online && points > start) {
+        const prefix = parts.join('');
+        if (prefix.startsWith(row.text)) {
+          row.text = prefix; row.resumeOffset = points; row.bodyLength = expected;
+        }
+      }
+      return;
+    }
+    if (page.session !== session || page.cursor !== cursor || page.rows.length !== 1) { return; }
     const part = page.rows[0], text = part.text;
     if (part.key !== row.key || part.version !== row.version || part.bodyOffset !== Number(cursor) ||
         part.truncated || part.bodyNext !== page.next || !text || text.length > 65536 ||
         /[\ud800-\udbff](?![\udc00-\udfff])|(?:^|[^\ud800-\udbff])[\udc00-\udfff]/.test(text)) { return; }
+    if (online && expected >= 0 && part.bodyLength !== expected) { return; }
+    expected = part.bodyLength;
     parts.push(text); points += Array.from(text).length; units += text.length;
+    if (online && expected >= 0 && (page.next ? points >= expected : points !== expected)) { return; }
     if (!page.next) { row.finishBody(parts.join('')); return; }
     byPoints = byPoints && page.next === String(points);
     byUnits = byUnits && page.next === String(units);

@@ -1932,14 +1932,26 @@ export class OnlineReader {
         for (const row of snapshot.page.rows) {
           if (!row.truncated || !['assistant', 'user', 'error'].includes(row.role)) { continue; }
           const previous = prior?.page?.rows.find((old: ReadingRow) => old.key === row.key && old.version === row.version &&
-            old.role === row.role && old.turn === row.turn && !old.truncated && !old.files.length);
-          if (previous) { row.finishBody(previous.text); }
+            old.role === row.role && old.turn === row.turn && !old.files.length);
+          if (previous && !previous.truncated) { row.finishBody(previous.text); }
+          else if (previous && previous.resumeOffset > 0 && previous.text.startsWith(row.text)) {
+            row.text = previous.text; row.resumeOffset = previous.resumeOffset; row.bodyLength = previous.bodyLength;
+          }
           if (!row.truncated) { continue; }
           const descriptors: ArchiveObject[] = [];
           await completeReadingBody(row, session, true, async (part: ReadingRoute): Promise<ReadingPage | null> => {
             fetched = true;
             try {
-              const data = await get(target.sync(queryFor(part)));
+              const path = target.sync(queryFor(part));
+              let data: ArchiveObject;
+              try { data = await get(path); }
+              catch (error) {
+                // Retry this idempotent chunk only, never an authorization or format failure.
+                const message = (error as Error).message;
+                if (!current() || !(/ (408|502|503|504)$/.test(message) ||
+                    /timeout|timed out|connection reset|network (?:error|unavailable)/i.test(message))) { throw error as Error; }
+                data = await get(path);
+              }
               if (data['sourceVersion'] && data['sourceVersion'] !== snapshot.sourceVersion) { return null; }
               const chunk = this.page(part, target, data, new ReaderSnapshot(), snapshot.page!.synced);
               if (chunk.denied) { snapshot.deny(); return null; }
@@ -1956,6 +1968,8 @@ export class OnlineReader {
           });
           if (!current()) { return null; }
           if (snapshot.denied) { return snapshot; }
+          // File grants are never carried forward by a text checkpoint.
+          if (row.truncated && descriptors.length) { row.resumeOffset = 0; }
           if (!row.truncated && descriptors.length) {
             const single = new ReadingPage(route, { 'id': session, 'rows': [], 'turns': [] } as ArchiveObject);
             single.rows = [row];

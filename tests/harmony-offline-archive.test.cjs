@@ -735,7 +735,7 @@ test('Long native replies join verified Unicode chunks inline, reuse matching re
   assert.equal((await reader.refresh(initial)).page.rows[1].text,row.text);assert.equal(calls,3);
   for(mode of ['gap','throw','stale']){
    const page=(await reader.recent(session)).page;
-   assert.equal(page.rows[0].text,'Q');assert.equal(page.rows[1].text,'## 书');assert(page.rows[1].truncated);
+   assert.equal(page.rows[0].text,'Q');assert.equal(page.rows[1].text,parts[0]);assert(page.rows[1].truncated);
   }
   mode='auth';assert((await reader.recent(session)).denied);
   mode='cancel';assert.equal(await reader.recent(session),null);
@@ -6183,4 +6183,42 @@ test('A03 manual unread survives recreation and stays scoped to the full session
   live=false;await assert.rejects(open().unread(remote,false));live=true;
   assert.deepEqual(Array.from(await open().unread()),[remote]);
  }finally{f.close();}
+});
+
+test('P0 interrupted response retains verified chunks, retries only the missing offset and gates whole-answer actions', async () => {
+ const f=await fixture();
+ try {
+  const {reader,wire,respond,target}=snapshotFixture(f);
+  const key='a'.repeat(24)+'-0',version='b'.repeat(24),session=target();
+  wire.sourceVersion='c'.repeat(24);
+  const parts=['首段📕\n\n','~~~js\n42\n~~~\n','终点👩‍💻'], offsets=[0];
+  for(const part of parts) offsets.push(offsets.at(-1)+Array.from(part).length);
+  Object.assign(wire.rows[1],{key,version,detailCursor:key,truncated:true,text:'首段',phase:'final_answer',turnStatus:'completed'});
+  Object.assign(wire.index[1],wire.rows[1]);
+  let faults=1,mode='drop'; const calls=[];
+  reader.http.json=async(...args)=>{
+   if(!args[1].includes('mode=body'))return respond(...args);
+   const offset=Number(args[1].split('&offset=')[1]), i=offsets.indexOf(offset);
+   calls.push(i);
+   if(i===2 && mode==='drop' && faults-->0)throw new Error('transport 502');
+   return {key,version,offset,text:parts[i],next:i===2||mode==='short'?null:offsets[i+1],bodyLength:offsets.at(-1)};
+  };
+  const first=await reader.recent(session);
+  assert.equal(first.page.rows[1].text,parts.join(''));
+  assert.deepEqual(calls,[0,1,2,2]);
+  faults=5;calls.length=0;
+  const partial=await reader.recent(session);
+  assert(partial.page.rows[1].truncated);
+  assert.equal(partial.page.rows[1].text,parts.slice(0,2).join(''));
+  assert.equal(partial.page.rows[1].answer,'');
+  assert.deepEqual(calls,[0,1,2,2]);
+  faults=0;calls.length=0;
+  const full=await reader.refresh(partial);
+  assert.equal(full.page.rows[1].text,parts.join(''));
+  assert.deepEqual(calls,[2]);
+  mode='short';calls.length=0;
+  const short=await reader.recent(session);
+  assert(short.page.rows[1].truncated);
+  assert.deepEqual(calls,[0]);
+ } finally {f.close();}
 });

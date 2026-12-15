@@ -1371,6 +1371,10 @@ export struct NativeReadingPage {
     if (this.finding) { this.endFind(true); }
     if (this.initialPage || this.loading || this.paging || this.checking || !this.source.contains(item)) { return; }
     if (this.snapshot) {
+      if (item.truncated && this.liveRead && this.canPrepend && !this.historyOpen &&
+          ['assistant', 'user', 'error'].includes(item.role)) {
+        this.refreshRecent(false); return;
+      }
       this.detailPage(this.route.detail(item), 'open');
       return;
     }

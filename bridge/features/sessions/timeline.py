@@ -422,6 +422,7 @@ class Timeline:
         offset = max(0, min(offset, size)) if version == row['version'] else 0
         end = min(size, offset + DETAIL_CHARS)
         return {'key': row['key'], 'version': row['version'], 'text': _text_slice(parts, offset, end),
+                'bodyLength': size,
                 **{field: row[field] for field in ('activityType', 'commandActions') if field in row},
                 **{key: row[key] for key in ('activityInputLength', 'activityOutputOffset') if key in row},
                 **({'attachments': row['attachments']} if row.get('attachments') else {}),
