@@ -49,6 +49,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
+      - run: python3 scripts/test-mobile-urls.py --android-only
+      - run: python3 scripts/test-mobile-session.py
+      - run: python3 scripts/test-mobile-downloads.py
       - run: bash scripts/ci-android-build.sh
   ios-compile:
     needs: change-scope
@@ -149,6 +152,11 @@ jobs:
   browser-tests:
     needs: change-scope
     if: needs.change-scope.outputs.browser == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+        layout: [wide, narrow]
     runs-on: ubuntu-24.04
     env:
       PLAYWRIGHT_BROWSERS_PATH: .local/tools/playwright
@@ -159,13 +167,13 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium webkit
-      - run: npm run test:browser
+      - run: npx playwright install --with-deps ${{ matrix.engine }}
+      - run: npm run test:browser -- --project=${{ matrix.engine }}-${{ matrix.layout }}
       - name: Save browser failure evidence
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: browser-failure-evidence
+          name: browser-failure-evidence-${{ matrix.engine }}-${{ matrix.layout }}
           path: .tmp/browser-results/
           if-no-files-found: ignore
           include-hidden-files: true

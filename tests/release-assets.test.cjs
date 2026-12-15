@@ -122,6 +122,19 @@ test('release caller grants reusable desktop read permissions and keeps ordinary
   assert.equal(matrix.match(/macos-15-intel/g).length,2);
   assert.ok(matrix.includes('macos-26')&&matrix.includes('windows-latest'));
 });
+test('browser CI runs each configured engine and layout with a separate fixture and report',()=>{
+  const yaml=require('js-yaml');
+  const workflow=yaml.load(fs.readFileSync(path.join(__dirname,'../.github/workflows/tests.yml'),'utf8'));
+  const job=workflow.jobs['browser-tests'],matrix=job.strategy.matrix;
+  assert.equal(job.strategy['fail-fast'],false);
+  const projects=matrix.engine.flatMap(engine=>matrix.layout.map(layout=>engine+'-'+layout));
+  assert.deepEqual(projects,['chromium-wide','chromium-narrow','webkit-wide','webkit-narrow']);
+  const project='${{ matrix.engine }}-${{ matrix.layout }}';
+  assert.ok(job.steps.some(step=>step.run==='npm run test:browser -- --project='+project));
+  assert.ok(job.steps.some(step=>step.with?.name==='browser-failure-evidence-'+project));
+  assert.ok(workflow.jobs['desktop-tests'].needs.includes('browser-tests'));
+});
+
 test('mobile Intel build and supplement keep the same archive and regression checks',()=>{
   const yaml=require('js-yaml'),load=name=>yaml.load(fs.readFileSync(path.join(__dirname,'../.github/workflows/'+name),'utf8'));
   const mobile=load('mobile.yml'),ci=load('tests.yml');
