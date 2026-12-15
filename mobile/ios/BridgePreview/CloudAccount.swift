@@ -14,8 +14,7 @@ enum MobileCloud {
     }
 }
 
-// The stable archive identity comes from the verified account and desktop key in
-// Rust. The loopback capability authorizes only this native view's API traffic.
+// Compatibility for retained offline records and their original authority.
 struct CloudConnection {
     let profile: String
     let binding: String
@@ -59,88 +58,6 @@ struct CloudConnection {
     var credential: HTTPCookie? {
         HTTPCookie(properties: [.name: "cmb_cloud_view", .value: authority,
             .domain: URL(string: archiveOrigin)!.host!, .path: "/"])
-    }
-}
-
-final class CloudLoginForm: UIViewController {
-    private let type = UISegmentedControl(items: [MobileStrings.text("官方云服务"), MobileStrings.text("自建云服务")])
-    private let server = UITextField(), login = UITextField(), password = UITextField()
-    private var serverRow: UIStackView?
-    private var customOrigin = ""
-    var profile: [String: Any]?
-    var submit: (([String: Any]) -> Void)?
-    override func viewDidLoad() {
-        super.viewDidLoad(); title = MobileStrings.text("登录云账号"); view.backgroundColor = .systemBackground
-        navigationItem.leftBarButtonItem = UIBarButtonItem(title: MobileStrings.text("取消"), style: .plain, target: self, action: #selector(cancel))
-        navigationItem.rightBarButtonItem = UIBarButtonItem(title: MobileStrings.text("登录"), style: .done, target: self, action: #selector(send))
-        let scroll = UIScrollView(); scroll.keyboardDismissMode = .interactive
-        scroll.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(scroll)
-        let serverRow = fieldRow(server, title: "服务器地址"); self.serverRow = serverRow
-        let stack = UIStackView(arrangedSubviews: [type, serverRow, fieldRow(login, title: "账号"), fieldRow(password, title: "密码")])
-        stack.axis = .vertical; stack.spacing = 20; stack.translatesAutoresizingMaskIntoConstraints = false; scroll.addSubview(stack)
-        NSLayoutConstraint.activate([scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 22),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -22),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -20),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -40)])
-        for (field, hint) in [(server, "服务器地址"), (login, "账号"), (password, "密码")] {
-            field.borderStyle = .none
-            field.attributedPlaceholder = NSAttributedString(string: MobileStrings.text(hint),
-                attributes: [.foregroundColor: UIColor.label.withAlphaComponent(0.65)])
-            field.backgroundColor = .secondarySystemBackground; field.layer.cornerRadius = 12; field.layer.borderWidth = 1
-            field.font = .preferredFont(forTextStyle: .body); field.adjustsFontForContentSizeCategory = true
-            field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1)); field.leftViewMode = .always
-            field.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1)); field.rightViewMode = .always
-            field.autocorrectionType = .no; field.autocapitalizationType = .none
-            field.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
-            field.addTarget(self, action: #selector(validateForm), for: .editingChanged)
-        }
-        server.keyboardType = .URL; login.textContentType = .username; password.textContentType = .password; password.isSecureTextEntry = true
-        type.selectedSegmentIndex = profile?["serverType"] as? String == "custom" ? 1 : 0
-        customOrigin = profile?["customOrigin"] as? String ?? ""; server.text = customOrigin
-        serverRow.isHidden = type.selectedSegmentIndex == 0; login.text = profile?["login"] as? String
-        updateFieldBorders()
-        type.addTarget(self, action: #selector(modeChanged), for: .valueChanged); validateForm()
-    }
-    private func fieldRow(_ field: UITextField, title: String) -> UIStackView {
-        let label = UILabel(); label.text = MobileStrings.text(title); label.font = .preferredFont(forTextStyle: .subheadline)
-        label.adjustsFontForContentSizeCategory = true
-        field.accessibilityLabel = label.text
-        let row = UIStackView(arrangedSubviews: [label, field]); row.axis = .vertical; row.spacing = 8; return row
-    }
-    private func updateFieldBorders() {
-        for field in [server, login, password] { field.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor }
-    }
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection); updateFieldBorders()
-    }
-    @objc private func modeChanged() {
-        if type.selectedSegmentIndex == 0 { customOrigin = server.text ?? "" }
-        else { server.text = customOrigin }
-        serverRow?.isHidden = type.selectedSegmentIndex == 0; password.text = ""; validateForm()
-    }
-    @objc private func validateForm() {
-        navigationItem.rightBarButtonItem?.isEnabled = login.hasText && password.hasText && (type.selectedSegmentIndex == 0 || server.hasText)
-    }
-    @objc private func cancel() { password.text = ""; dismiss(animated: true) }
-    @objc private func send() {
-        var input: [String: Any] = ["op": "login", "serverType": type.selectedSegmentIndex == 0 ? "official" : "custom",
-            "login": (login.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines), "password": password.text ?? ""]
-        if type.selectedSegmentIndex == 1 { input["origin"] = (server.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
-        if let id = profile?["id"] as? String {
-            input["replaceProfile"] = id
-            let confirmation = UIAlertController(title: MobileStrings.text("更新登录配置？"),
-                message: MobileStrings.text("验证成功后替换此配置；更换服务器或账号需重新配对。"), preferredStyle: .alert)
-            confirmation.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
-            confirmation.addAction(UIAlertAction(title: MobileStrings.text("继续"), style: .default) { [weak self] _ in self?.finish(input) })
-            present(confirmation, animated: true)
-        } else { finish(input) }
-    }
-    private func finish(_ input: [String: Any]) {
-        password.text = ""; let callback = submit; dismiss(animated: true) { callback?(input) }
     }
 }
 

@@ -71,7 +71,7 @@ test('Android menu reads the active page palette including custom theme colors',
  }
 });
 
-test('iOS replaces tunnel error pages with a native way back to the computer list',()=>{
+test('iOS replaces private connection error pages with a native way back to the computer list',()=>{
  const swift=fs.readFileSync(path.join(root,'mobile/ios/BridgePreview/App.swift'),'utf8');
  const policy=swift.slice(swift.indexOf('decidePolicyFor response: WKNavigationResponse'),swift.indexOf('decidePolicyFor action: WKNavigationAction'));
  assert.match(policy,/ConnectionDiscovery\.retryableStatus\(status\)/);
@@ -83,8 +83,8 @@ test('iOS replaces tunnel error pages with a native way back to the computer lis
  const view=swift.slice(swift.indexOf('private func showConnectionError'),swift.indexOf('didFail navigation: WKNavigation!'));
  assert.match(view,/MobileStrings\.text\("返回电脑列表"\)[^\n]*self\?\.home\(\)/);
  assert.match(view,/guard let self, ticket == self\.generation else \{ return \}/);
- assert.match(view,/else if self\.saved\.contains\(address\) \{ self\.openComputer\(address,route\) \}/);
- assert.match(view,/if let cloud = self\.cloudConnection \{ self\.openCloud\(cloud\.profile, cloud\.binding, cloud\.name\) \}/);
+ assert.match(view,/if self\.saved\.contains\(address\) \{ self\.openComputer\(address,route\) \}/);
+ assert.doesNotMatch(view,/openCloud|cloudDirectory/);
  assert.match(view,/self\.openComputer\(address,route\)/);
  assert.match(swift,/private func clear\(\) \{[^\n]*connectionError = nil/);
  const finished=swift.slice(swift.indexOf('didFinish navigation: WKNavigation!'),swift.indexOf('didFailProvisionalNavigation'));

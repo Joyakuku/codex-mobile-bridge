@@ -127,7 +127,7 @@ start = app_source.index('    private func cookieName(')
 end = app_source.index('    private let page =', start)
 cookie_policy = app_source[start:end]
 account_source = (ROOT/'mobile/ios/BridgePreview/CloudAccount.swift').read_text()
-cloud_type = account_source[account_source.index('struct CloudConnection {'):account_source.index('final class CloudLoginForm:')]
+cloud_type = account_source[account_source.index('struct CloudConnection {'):account_source.index('private struct CloudFailure:')]
 start = app_source.index('            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in', app_source.index('    private func finishRemoveConnection('))
 end = app_source.index('            if self.origin == target', start)
 cookie_cleanup = app_source[start:end]

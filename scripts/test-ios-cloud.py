@@ -59,11 +59,11 @@ def section(start, end):
     return source[offset:source.index(end, offset)]
 
 
-cloud = account[account.index('struct CloudConnection {'):account.index('final class CloudLoginForm:')]
+cloud = account[account.index('struct CloudConnection {'):account.index('private struct CloudFailure:')]
 redirect = section('final class NoRedirect:', '// Foreground-only')
 methods = section('    private func fetchCloud(', '    private func sheet(')
-methods += section('    private func retireCloud()', '    private func restoreCloud()')
-methods += section('    private func offlineGateway(', '    private func cloudAction(')
+methods += section('    private func retireCloud()', '    private var web: WKWebView?')
+methods += section('    private func offlineGateway(', '    private func retireCloud(')
 methods = methods.replace('private func', 'func')
 fixture = '''import Foundation
 enum MobileStrings { static func text(_ value: String) -> String { value } }

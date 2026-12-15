@@ -14,24 +14,14 @@ curl --fail --location --silent --show-error --retry 4 --retry-delay 15 --retry-
   "$(python3 scripts/build_dependencies.py url android-zxing)" \
   --output "$tools/zxing-core-3.5.3.jar"
 python3 scripts/build_dependencies.py verify android-zxing "$tools/zxing-core-3.5.3.jar"
-rustup toolchain install 1.95.0 --profile minimal --target aarch64-linux-android
-export RUSTUP_TOOLCHAIN=1.95.0
-export CARGO_TARGET_DIR="$PWD/.tmp/native-ci/rust-target"
-export BRIDGE_MOBILE_CLOUD_WORK="$PWD/.tmp/native-ci/cloud-build"
-curl --fail --location --silent --show-error --retry 2 \
-  "$(python3 scripts/build_dependencies.py url android-platform-verifier)" \
-  --output "$tools/rustls-platform-verifier.aar"
-python3 scripts/build_dependencies.py verify android-platform-verifier "$tools/rustls-platform-verifier.aar"
-kotlin_jars=("$ANDROID_HOME"/cmdline-tools/latest/lib/external/org/jetbrains/kotlin/kotlin-stdlib/*/kotlin-stdlib-*.jar)
-test "${#kotlin_jars[@]}" = 1
-test -f "${kotlin_jars[0]}"
-python3 scripts/build-mobile-cloud-prototype.py android --ndk "$ANDROID_HOME/ndk/27.2.12479018" \
-  --verifier-aar "$tools/rustls-platform-verifier.aar" --kotlin-jar "${kotlin_jars[0]}" \
-  --output-dir .tmp/native-ci/cloud
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+cp scripts/android-webkit.gradle "$tools/build.gradle"
+touch "$tools/settings.gradle"
+gradle --no-daemon --project-dir "$tools" webkitJar
 export CMB_ANDROID_STORE_PASSWORD=ci-fixture-only
 "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$tools/ci-fixture.p12" \
   -storepass:env CMB_ANDROID_STORE_PASSWORD -keypass:env CMB_ANDROID_STORE_PASSWORD \
   -alias fixture -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=CI Fixture'
 python3 scripts/build-mobile-android.py --keystore "$tools/ci-fixture.p12" --isolated-preview \
-  --cloud-libs .tmp/native-ci/cloud/android-libs --work-dir .tmp/native-ci/android-build --output-dir .tmp/native-ci/android
+  --webkit-jar "$tools/build/webkit.jar" --work-dir .tmp/native-ci/android-build --output-dir .tmp/native-ci/android
 python3 scripts/check-artifact-privacy.py .tmp/native-ci/android --report .tmp/native-ci/privacy.json

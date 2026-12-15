@@ -169,7 +169,7 @@ enum MobileCloud {
 platform += "\nfinal class UILabel { var text: String?; var isHidden = false; var alpha = 1.0 }\n"
 platform += section("enum ComputerNotificationSummary {", "enum MobileStrings {")
 cloud_source = (ROOT / 'mobile/ios/BridgePreview/CloudAccount.swift').read_text()
-platform += cloud_source[cloud_source.index('struct CloudConnection {'):cloud_source.index('final class CloudLoginForm:')]
+platform += cloud_source[cloud_source.index('struct CloudConnection {'):cloud_source.index('private struct CloudFailure:')]
 fields = '''
 var routeDiscovery: ConnectionDiscovery?
 var routeAttempted = false

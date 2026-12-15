@@ -21,7 +21,7 @@ on:
         default: false
   push:
     branches: [release/v2.0.0]
-    paths: ['mobile/**', 'native/bridge-vnt/**', 'web/client-icons/**', 'scripts/build-mobile-ios.py', 'scripts/build-mobile-cloud-prototype.py', 'scripts/build_dependencies.py', 'scripts/build-dependencies.json', 'tests/test_mobile_ios_build.py', 'package.json', '.github/workflows/mobile.yml']
+    paths: ['mobile/**', 'web/client-icons/**', 'scripts/build-mobile-ios.py', 'scripts/build-mobile-tsnet.py', 'scripts/build_dependencies.py', 'scripts/build-dependencies.json', 'tests/test_mobile_ios_build.py', 'package.json', '.github/workflows/mobile.yml']
 permissions:
   contents: read
 jobs:
@@ -63,12 +63,12 @@ jobs:
         run: |
           node --test mobile/tests/*.test.cjs
           python -B -m unittest discover -s tests -p test_mobile_ios_build.py -v
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: mobile/harmony/tsnet/go.mod
+          cache-dependency-path: mobile/harmony/tsnet/go.sum
       - name: Build unsigned iPhone app and tracked Xcode source
-        env:
-          RUSTUP_TOOLCHAIN: '1.95.0'
-        run: |
-          rustup toolchain install 1.95.0 --profile minimal --target aarch64-apple-ios
-          python scripts/build-mobile-ios.py
+        run: python scripts/build-mobile-ios.py
       - name: Reject builder paths in both iOS deliverables
         run: python scripts/check-artifact-privacy.py dist/mobile-preview --report .tmp/ios-path-privacy.json
       - uses: actions/upload-artifact@v4

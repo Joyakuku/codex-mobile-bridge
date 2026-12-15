@@ -1,0 +1,38 @@
+// Resolve the same AndroidX WebKit runtime as the push app for the standalone APK.
+plugins { id 'base' }
+
+repositories {
+    google()
+    mavenCentral()
+}
+
+configurations {
+    webkit {
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_RUNTIME))
+            attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category, Category.LIBRARY))
+        }
+    }
+}
+
+dependencies { webkit 'androidx.webkit:webkit:1.12.1' }
+
+tasks.register('webkitJar', Jar) {
+    archiveFileName = 'webkit.jar'
+    destinationDirectory = layout.buildDirectory
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    include '**/*.class'
+    exclude '**/module-info.class', 'META-INF/**'
+    from {
+        configurations.webkit.files.collect { dependency ->
+            if (dependency.name.endsWith('.jar')) return zipTree(dependency)
+            def classes = zipTree(dependency).matching { include 'classes.jar', 'libs/*.jar' }
+            classes.files.collect { zipTree(it) }
+        }
+    }
+    doLast {
+        if (zipTree(archiveFile.get().asFile).matching { include 'androidx/webkit/ProxyController.class' }.empty) {
+            throw new GradleException('AndroidX WebKit proxy API missing from standalone runtime')
+        }
+    }
+}

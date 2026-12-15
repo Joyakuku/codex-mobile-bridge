@@ -24,36 +24,19 @@ test('iOS links the embedded private network library and packages its source and
   assert.match(builder, /'LICENSE', 'NOTICE', 'LICENSE\.tailscale'/);
 });
 
-test('iOS settings opens the independent cloud page and pairing is an explicit device action', () => {
-  const settings = method('@objc private func settings()', 'private func checkUpdate(');
-  assert.match(settings, /MobileStrings\.text\("云服务"\)[^\n]+/);
-  assert.match(settings, /self\?\.cloudDirectory\(\)/);
-  const directory = method('private func cloudDirectory()', 'private func addCloud(');
-  assert.match(directory, /MobileStrings\.text\("国内直连最佳"\)/);
-  assert.match(app, /"国内直连最佳": "Best for direct access in China"/);
-  const refresh = method('private func refreshCloud()', 'private func renderCloud(');
-  assert.doesNotMatch(refresh, /requestPairing|"op": "pair"/);
-  const pairing = method('private func pairCloud(', 'private func openCloud(');
-  assert.match(pairing, /"op": "requestPairing"/);
-  assert.match(pairing, /"op": "pair"/);
-  assert.match(pairing, /scan\(result: pair\)/);
-  assert.match(pairing, /"binding": binding, "code": code/);
-});
-
 test('iOS home has one private connection entry with a scalable touch target', () => {
-  const connections = method('private func homeConnections()', 'private func computerManagement(');
+  const connections = method('private func homeConnections()', 'private func computerHeading(');
   assert.match(connections, /button\("Tailscale 私网", symbol: "network", primary: true\).*self\?\.manualAddress\(\)/);
   assert.match(connections, /address\.heightAnchor\.constraint\(greaterThanOrEqualToConstant: 48\)\.isActive = true/);
   assert.match(connections, /return card\(\[address\]\)/);
   assert.doesNotMatch(connections, /icloud|qrcode|scan\(|cloudDirectory\(/);
 });
 
-test('a verified cloud loopback view keeps direct gateway settings and uses a private WebView', () => {
+test('settings, saved connections and notifications only open the private route', () => {
+  assert.doesNotMatch(app, /func (cloudDirectory|pairCloud|openCloud|addCloud)\(|CloudLoginForm/);
+  const settings = method('@objc private func settings()', 'private func checkUpdate(');
+  assert.doesNotMatch(settings, /"云服务"|"管理云服务"|symbol: "icloud"/);
   const connect = method('private func connect(', '@objc private func refresh()');
-  assert.match(connect, /if cloud == nil \{ var all = saved;[^\n]+defaults\.set\(address, forKey: "active"\)/);
-  assert.match(connect, /cloudView \? \.nonPersistent\(\) : \.default\(\)/);
-  const open = method('private func openCloud(', 'private var web: WKWebView?');
-  assert.match(open, /CloudConnection\(value: value/);
-  assert.match(open, /self\.connect\(target, address: connection\.archiveOrigin, cloud: connection\)/);
-  assert.doesNotMatch(open, /UIApplication\.shared\.open|SFSafariViewController/);
+  assert.match(connect, /guard cloud == nil, .*GatewayURL\.origin\(address\).*GatewayURL\.same\(url, address\)/);
+  assert.match(method('func openSaved(', 'private func binding('), /guard !CloudConnection\.isArchiveOrigin\(address\), saved\.contains\(address\)/);
 });

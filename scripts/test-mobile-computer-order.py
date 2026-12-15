@@ -134,14 +134,8 @@ ios = (ROOT / "mobile/ios/BridgePreview/App.swift").read_text()
 start = ios.index("    private var pendingRecentConnection: String?")
 end = ios.index("    private func renderHomeComputers()", start)
 helpers = ios[start:end].replace("private ", "")
-cloud_source = (ROOT / "mobile/ios/BridgePreview/CloudAccount.swift").read_text()
-archive_start = cloud_source.index("    static func isArchiveOrigin(")
-archive_end = cloud_source.index("    init?(value:", archive_start)
-archive_helper = cloud_source[archive_start:archive_end]
 swift = r'''import Foundation
 
-enum DshMobileStore { static var ids = ["old", "new"] }
-struct CloudConnection { ARCHIVE_HELPER }
 final class Defaults {
     var values: [String: Double] = [:]
     func object(forKey key: String) -> Any? { values[key] }
@@ -152,8 +146,6 @@ final class ComputerOrderTests {
     var saved = ["https://gateway-a", "https://gateway-b"]
     let defaults: Defaults
     var pageReady = true
-    var cloudLastDirectory: [String: Any]?
-    var hideUnpairedCloudDevices = true
     var records: [String: [String: Any]] = [:]
     init(_ defaults: Defaults) { self.defaults = defaults }
     func channelRecord(_ address: String) -> [String: Any]? { records[address] }
@@ -162,29 +154,9 @@ final class ComputerOrderTests {
 
 let defaults = Defaults()
 let t = ComputerOrderTests(defaults)
-let cloud = "https://" + String(repeating: "a", count: 64) + ".cloud.codexbridge.invalid"
-let disabled = "https://" + String(repeating: "b", count: 64) + ".cloud.codexbridge.invalid"
-let pending = "https://" + String(repeating: "c", count: 64) + ".cloud.codexbridge.invalid"
-let revoked = "https://" + String(repeating: "d", count: 64) + ".cloud.codexbridge.invalid"
 defaults.set(0.1, forKey: "last-opened:https://gateway-a")
 defaults.set(0.2, forKey: "last-opened:https://gateway-b")
-defaults.set(0.3, forKey: "last-opened:dsh:new")
-precondition(t.recentComputers == ["dsh:new", "https://gateway-b", "https://gateway-a", "dsh:old"])
-
-t.cloudLastDirectory = ["devices": [
-    ["profile": "p", "gateway": ["id": "active"], "status": "active", "archiveOrigin": cloud],
-    ["profile": "p", "gateway": ["id": "disabled"], "status": "disabled", "archiveOrigin": disabled],
-    ["profile": "p", "gateway": ["id": "pending"], "status": "pending", "archiveOrigin": pending],
-    ["profile": "p", "gateway": ["id": "unpaired"], "status": "unpaired"],
-    ["profile": "p", "gateway": ["id": "revoked"], "status": "revoked", "archiveOrigin": revoked]
-]]
-defaults.set(250.0, forKey: "recent-connected:" + cloud)
-precondition(t.recentComputers == ["dsh:new", cloud, "https://gateway-b", "https://gateway-a", "dsh:old", disabled])
-precondition(t.homeCloudDevices.count == 2)
-t.hideUnpairedCloudDevices = false
-precondition(t.homeCloudDevices.count == 5)
-t.hideUnpairedCloudDevices = true
-
+precondition(t.recentComputers == ["https://gateway-b", "https://gateway-a"])
 t.records["https://gateway-a"] = ["deviceId": "device-a"]
 t.records["https://gateway-a-next"] = ["deviceId": "device-a"]
 defaults.set(400.0, forKey: "recent-connected:device-a")
@@ -195,32 +167,32 @@ precondition(t.lastComputerConnection("https://gateway-a") == 450,
              "Enrollment must retain a newer address connection when the stable device record is older")
 defaults.values.removeValue(forKey: "recent-connected:https://gateway-a")
 t.rememberRecentConnection()
-precondition(t.lastComputerConnection(cloud) == 250)
-t.pendingRecentConnection = cloud
+precondition(t.lastComputerConnection("https://gateway-b") == 200)
+t.pendingRecentConnection = "https://gateway-b"
 t.recentAuthenticated = true
 t.recentDocumentFailed = true
 t.rememberRecentConnection()
-precondition(t.lastComputerConnection(cloud) == 250 && t.pendingRecentConnection == cloud)
+precondition(t.lastComputerConnection("https://gateway-b") == 200 && t.pendingRecentConnection == "https://gateway-b")
 t.recentDocumentFailed = false
 t.recentAuthenticated = false
 t.rememberRecentConnection()
-precondition(t.lastComputerConnection(cloud) == 250 && t.pendingRecentConnection == cloud)
+precondition(t.lastComputerConnection("https://gateway-b") == 200 && t.pendingRecentConnection == "https://gateway-b")
 t.recentAuthenticated = true
 t.pageReady = false
 t.rememberRecentConnection()
-precondition(t.lastComputerConnection(cloud) == 250 && t.pendingRecentConnection == cloud)
+precondition(t.lastComputerConnection("https://gateway-b") == 200 && t.pendingRecentConnection == "https://gateway-b")
 t.pageReady = true
 t.rememberRecentConnection()
-let connected = t.lastComputerConnection(cloud)
+let connected = t.lastComputerConnection("https://gateway-b")
 precondition(connected > 400 && t.pendingRecentConnection == nil)
-precondition(t.recentComputers.first == cloud)
+precondition(t.recentComputers.first == "https://gateway-b")
 t.rememberRecentConnection()
-precondition(t.lastComputerConnection(cloud) == connected)
+precondition(t.lastComputerConnection("https://gateway-b") == connected)
 defaults.set(connected, forKey: "recent-connected:device-a")
-precondition(t.recentComputers.prefix(2) == ["https://gateway-a", cloud])
+precondition(t.recentComputers.prefix(2) == ["https://gateway-a", "https://gateway-b"])
 precondition(t.saved.count == 2)
-print("iOS: mixed home order, pairing filter, legacy units, stable identity, consumed intent and ties passed")
-'''.replace("HELPERS", helpers).replace("ARCHIVE_HELPER", archive_helper)
+print("iOS: private home order, legacy units, stable identity, consumed intent and ties passed")
+'''.replace("HELPERS", helpers)
 (WORK / "main.swift").write_text(swift)
 subprocess.run(
     [
