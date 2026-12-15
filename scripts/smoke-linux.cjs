@@ -71,8 +71,8 @@ async function main(){
   for(const key of ['CMB_PYTHON','PYTHONPATH','PYTHONHOME','ELECTRON_RUN_AS_NODE'])delete env[key];
   const worker=(action,payload)=>runWorker({executable:runtime,dataDir:data},action,payload);
   const settings=await worker('snapshot');
-  Object.assign(settings.preferences,{port,lan:false,tunnel:false,connections:[],autoStart:false,codexHome:data,ipcPath:path.join(data,'missing.sock')});
-  settings.auth.password='synthetic-linux-smoke-password';await worker('save',settings);
+  Object.assign(settings.preferences,{port,autoStart:false,codexHome:data,ipcPath:path.join(data,'missing.sock')});
+  assert.equal(settings.auth.mode,'tailscale');await worker('save',settings);
   let child,exited,client,errors='',launchError;
   async function launch(){
     child=spawn(executable,['--remote-debugging-address=127.0.0.1','--remote-debugging-port='+debugPort],{env,stdio:['ignore','ignore','pipe']});
@@ -113,19 +113,14 @@ async function main(){
     verifyUpdateDiscovery(await client.evaluate('snapshot.update'),metadata.version);
     assert.equal(child.pid,originalPid);assert.equal(child.exitCode,null);assert.equal(child.signalCode,null,'Discovery must not restart the controller');
     assert.equal(await client.evaluate('snapshot.runtime.running'),false,'Discovery must not start the gateway');
-    await client.evaluate("document.getElementById('start').click()");
-    await until(()=>client.evaluate('snapshot.runtime.running'),'Gateway startup');
-    const base='http://127.0.0.1:'+port;
-    assert.equal((await fetch(base+'/api/sessions',{signal:AbortSignal.timeout(3000)})).status,401);
-    for(const route of ['/','/app.js','/i18n.js'])assert.equal((await fetch(base+route,{signal:AbortSignal.timeout(3000)})).status,200,route);
-    // GNOME may not expose a tray: closing the controller must not stop the gateway.
-    await stopController();assert.equal((await worker('snapshot')).runtime.running,true);
+    await client.evaluate("document.querySelector('[data-tab=network]').click()");
+    assert.equal(await client.evaluate("!!document.getElementById('private-address')"),true);
+    assert.equal(await client.evaluate("document.querySelector('#lan,#cloud-account,#tunnel')"),null);
+    await stopController();assert.equal((await worker('snapshot')).runtime.running,false);
     await launch();assert.equal(await client.evaluate('document.documentElement.lang'),'en');
-    assert.equal(await client.evaluate('snapshot.runtime.running'),true);
-    await client.evaluate("document.getElementById('stop').click()");
-    await until(()=>client.evaluate('!snapshot.runtime.running'),'Gateway shutdown');
+    assert.equal(await client.evaluate('snapshot.auth.mode'),'tailscale');
     await stopController();
-    console.log('PASS: Linux '+process.arch+' packaged GUI, ELF architecture, gateway, authentication, language persistence, close/reopen. Screenshots: '+data);
+    console.log('PASS: Linux '+process.arch+' packaged GUI, ELF architecture, private settings, language persistence, close/reopen. Screenshots: '+data);
   }finally{
     client?.close();
     if(child&&child.exitCode===null&&child.signalCode===null){

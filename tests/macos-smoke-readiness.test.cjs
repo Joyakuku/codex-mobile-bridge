@@ -62,7 +62,7 @@ test('readiness requires the selected complete document and a worker snapshot',a
 async function runSmoke(source){
   const vm=require('node:vm'),path=require('node:path'),{EventEmitter}=require('node:events');
   const directory='/fixture/private-data',url='file:///fixture/desktop/index.html',calls=[];
-  const state={directory,running:false,notifications:false,node:'undefined',accounts:true,sessionHours:'12',
+  const state={directory,running:false,notifications:false,node:'undefined',accounts:true,mode:'tailscale',
     devices:{sessions:[],policy:{allowlistEnabled:true,allowlist:['192.0.2.7']}},deviceOverflow:false,
     barkEnabled:false,barkServer:'https://api.day.app',barkKeyType:'password',barkTest:true,
     pushplusEnabled:false,pushplusToken:'',pushplusTokenType:'password',pushplusTest:true};

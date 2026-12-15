@@ -29,4 +29,3 @@ dist/
 /mobile/android-push/local.properties
 /.idea/
 /.venv/
-/native/bridge-vnt/target/

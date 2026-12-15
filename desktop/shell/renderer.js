@@ -38,7 +38,6 @@ async function updateAppearance(theme){
 for(const button of appearanceButtons)button.onclick=()=>updateAppearance(button.dataset.setTheme);
 let snapshot,dirty=false,loading,startingUntil=0,startingTimer,activeTab='overview',activeMaintenanceTab='general',savedFields={},lastFeedback;
 let gatewayStartFailure=null,startingFor=null;
-let networkAdaptationState,networkAdaptationBusy=false,networkAdaptationRevision=0,networkAdaptationError='';
 const defaultWebhookBodyTemplate=JSON.stringify({event:'{{event}}',title:'{{title}}',body:'{{body}}',session_name:'{{session_name}}',url:'{{url}}'},null,2);
 let webhookTemplates={},revealedWebhookUrl='',webhookRevealRequest=0;
 let webhookSelectedId='legacy',webhookCreating=false,webhookSavedFields=null,webhookSaving=false,webhookRenderedRowSignature='';
@@ -88,7 +87,7 @@ function webhookHeaders(){
   return value;
 }
 const busyActions=new Set();
-let saving=false,startPending=false,stopPending=false,cloudflaredBusy=false,cloudflaredResult=null,cloudflaredProgress=null;
+let saving=false,startPending=false,stopPending=false;
 const titles={'desktop-sessions':'桌面会话',harness:'Harness 官方 Web',overview:t('概览'),network:t('网络访问'),devices:t('登录与设备'),notifications:t('消息通知'),advanced:t('应用与维护'),accounts:t('客户端与接入'),account:t('账户与额度'),updates:t('应用更新'),logs:t('运行日志')};
 const watchPanel=new WatchPanel({root:$('watches'),read:dataDir=>api.notificationWatches({action:'list',dataDir}),change:value=>api.notificationWatches(value)});
 const harnessPanel=typeof HarnessPanel==='undefined'?null:new HarnessPanel({root:$('harness-panel'),api,t,feedback});
@@ -103,7 +102,7 @@ $('codex-home').placeholder=codexPathExample;
 // panels may mount inside the same form but own their values and validation.
 const gatewayFieldIds=new Set([
   'login-startup','auto-start','codex-home','ipc-path','codex-bin',
-  'auth-mode','username','password','revoke-bound-devices','session-hours','mobile-enabled','mobile-app-links',
+  'mobile-enabled','mobile-app-links',
   'security-enabled','address-enabled','address-name','pushplus-enabled','pushplus-token','clear-pushplus-token',
   'ntfy-enabled','ntfy-server','ntfy-topic','ntfy-token','clear-token','bark-enabled','bark-server','bark-key',
   'clear-bark-key','click-base','include-title'
@@ -153,9 +152,6 @@ function updateDirty(){
   $('dirty-dot').hidden=!dirty;
   $('dirty-label').textContent=dirty?t('有未保存的修改')+' ('+changes.length+')':t('配置已保存');
   renderSaveBar();
-  refreshConnectionControls();
-  renderCredentialMigration();
-  $('choose-data').disabled=cloudflaredBusy||credentialMigrationBusy;
 }
 function renderSaveBar(){
   const bar=$('save-bar'),hidden=!dirty||activeTab==='network';
@@ -193,35 +189,12 @@ function focusField(node){
 function unwrapValidation(value){if(value?.validationError)throw Object.assign(Error(value.validationError.message),{validation:value.validationError});return value;}
 function showError(error){
   const location=error.validation;
-  if(location?.connectionId&&editedConnection?.id!==location.connectionId&&!$('connection-'+location.connectionId+'-'+location.field)){
-    const row=snapshot?.preferences.connections.find(item=>item.id===location.connectionId);
-    if(row)openConnectionEditor(row);
-  }
-  if(location)focusField($(location.connectionId?'connection-'+location.connectionId+'-'+location.field:location.field));
+  if(location)focusField($(location.field));
   feedback(error.message,true);
 }
 
 function moduleName(name){return ({account:'accounts','desktop-sessions':'accounts',harness:'accounts',updates:'advanced',logs:'advanced'})[name]||name;}
-let cloudPanelScript;
-function openCloudPanel(){
-  if(window.CloudPanel||cloudPanelScript||!api.cloudStatus||document.hidden)return;
-  const script=document.createElement('script');
-  cloudPanelScript=script;
-  const failed=()=>{
-    cloudPanelScript=null;
-    script.remove();
-    if(activeTab==='network')feedback('云服务界面加载失败，请重新打开「网络访问」。',true);
-  };
-  script.src='features/connections/cloud.js';
-  script.onerror=failed;
-  script.onload=()=>{
-    if(!window.CloudPanel){failed();return;}
-    if(snapshot)void window.CloudPanel.refreshStatus(snapshot);
-  };
-  document.head.append(script);
-}
 function tab(name){const requested=name,previous=activeTab;name=moduleName(name);
-  if(name!==previous)closeNetworkPairing();
   activeTab=name;
   document.body.dataset.activeTab=name;
   if(name==='advanced')activeMaintenanceTab=['updates','logs'].includes(requested)?requested:'general';
@@ -229,7 +202,6 @@ function tab(name){const requested=name,previous=activeTab;name=moduleName(name)
   if(name!=='accounts'&&typeof claudeCliAccessPanel!=='undefined')claudeCliAccessPanel?.clear();
   document.querySelectorAll('[data-panel]').forEach(node=>node.hidden=moduleName(node.dataset.panel)!==name);
   desktopConnections?.syncPolling();
-  if(name==='network')void window.CloudPanel?.refreshDirectory();
   if(name==='accounts'){
     if(!desktopConnections?.clients)desktopConnections?.loadClients();
     else {desktopConnections.refresh();desktopConnections.refreshClients();}
@@ -256,53 +228,25 @@ function tab(name){const requested=name,previous=activeTab;name=moduleName(name)
   if(name==='overview')desktopOverview.refreshClients();
   desktopOverview.widgets.syncVisibility();
   if(snapshot&&(name==='notifications'||name==='advanced'))renderNotificationStatus(snapshot);
-  if(snapshot&&name==='network')renderTransferEntries(snapshot);
   refreshSnapshotDetails();
   if(['desktop-sessions','harness'].includes(requested))document.querySelectorAll('[data-panel="'+requested+'"] > details').forEach(node=>node.open=true);
 }
 document.querySelectorAll('[data-tab]').forEach(button=>button.onclick=()=>tab(button.dataset.tab));
 document.querySelectorAll('[data-jump]').forEach(button=>button.onclick=()=>tab(button.dataset.jump));
-$('settings').oninput=$('settings').onchange=()=>{if(snapshot){$('revoke-bound-devices-option').hidden=!$('password').value;updateDirty();}};
+$('settings').oninput=$('settings').onchange=()=>{if(snapshot)updateDirty();};
 $('login-startup').onchange=()=>{if($('login-startup').checked)$('auto-start').checked=true;$('auto-start').disabled=$('login-startup').checked;updateDirty();};
-function renderNetworkAdaptation(value=networkAdaptationState){
-  if(value!==undefined)networkAdaptationState=value;
-  const box=$('network-adaptation-enabled'),known=typeof networkAdaptationState?.enabled==='boolean';
-  box.checked=networkAdaptationState?.enabled===true;
-  box.disabled=networkAdaptationBusy||!snapshot||!known||typeof api.networkAdaptation!=='function';
-  box.setAttribute('aria-busy',String(networkAdaptationBusy));
-  const status=$('network-adaptation-state');
-  status.textContent=t(networkAdaptationBusy?'正在保存…':networkAdaptationError||(!known?'请更新网关以使用网络变化自动恢复。':''));
-  status.hidden=!status.textContent;
-}
-$('network-adaptation-enabled').onchange=async event=>{
-  event?.stopPropagation();
-  if(networkAdaptationBusy)return;
-  const enabled=$('network-adaptation-enabled').checked;
-  networkAdaptationBusy=true;networkAdaptationRevision++;networkAdaptationError='';renderNetworkAdaptation();
-  try{networkAdaptationState=unwrapValidation(await api.networkAdaptation({action:'set',enabled}));}
-  catch(error){
-    // A timeout may follow a successful save. Read the result; never replay it.
-    try{networkAdaptationState=await api.networkAdaptation({action:'status'});}
-    catch{networkAdaptationState=undefined;networkAdaptationError='网络恢复设置尚未确认，请刷新状态后重试。';}
-    if(networkAdaptationState?.enabled!==enabled)feedback(error.message,true);
-  }finally{
-    networkAdaptationBusy=false;networkAdaptationRevision++;
-    if(snapshot)snapshot.networkAdaptation=networkAdaptationState;
-    renderNetworkAdaptation();
-  }
-};
 function input(id,value){$(id).value=value??'';}
 function renderGatewayActions(){
   if(startingFor&&snapshot&&(startingFor.dataDir!==snapshot.dataDir||startingFor.port!==snapshot.preferences.port)){
     startingFor=null;startingUntil=0;clearTimeout(startingTimer);
   }
   const running=!!snapshot?.runtime.running,starting=!running&&(startPending||Date.now()<startingUntil);
-  const blocked=networkApplying||saving||cloudflaredBusy||stopPending;
+  const blocked=saving||stopPending;
   $('start').disabled=blocked||!snapshot||running||starting;
   $('start').setAttribute('aria-busy',String(starting));
-  $('stop').disabled=networkApplying||!running||startPending||stopPending;
+  $('stop').disabled=!running||startPending||stopPending;
   $('stop').setAttribute('aria-busy',String(stopPending));
-  $('overview-workbench').disabled=!running||!snapshot.urls?.length;
+  $('overview-workbench').disabled=!running||!privateAddress(snapshot.urls);
   if(!snapshot)return;
   if(gatewayStartFailure&&(running||gatewayStartFailure.dataDir!==snapshot.dataDir||gatewayStartFailure.port!==snapshot.preferences.port)){
     gatewayStartFailure=null;
@@ -324,7 +268,7 @@ function renderNotificationStatus(value){
   const securityFailed=Object.values(value.securityNotificationStatus||{}).some(row=>Object.values(row).some(delivery=>delivery?.error));
   $('security-notification-state').textContent=securityFailed?t('封禁通知发送失败，将自动重试。'):!notificationsEnabled?t('请启用至少一个通知通道，并发送测试通知。'):'';
   $('address-notification-state').textContent=addressHint+(addressReady&&addressFailed?' '+t('部分入口通知发送失败，将自动重试。'):'');
-  $('update-address-state').hidden=!value.preferences.tunnel;
+  $('update-address-state').hidden=false;
   $('update-address-state').textContent=addressHint;
   for(const [channel,id] of [['ntfy','notification-detail'],['bark','bark-detail'],['pushplus','pushplus-detail'],['webhook','webhook-detail']]){
     const status=value.notificationStatus[channel]||(channel==='ntfy'?value.notificationStatus:{});
@@ -334,32 +278,21 @@ function renderNotificationStatus(value){
 }
 function refreshSnapshotDetails(){
   if(!snapshot)return;
-  if(activeTab==='network'||activeTab==='overview')openCloudPanel();
-  void window.CloudPanel?.refreshStatus(snapshot);
   if(activeTab==='notifications')void watchPanel.refresh(snapshot);
 }
 function render(value){
   $('login-startup-setting').hidden=$('login-startup-hint').hidden=!value.loginStartup?.supported;
   $('login-startup-hint').textContent=t(value.loginStartup?.requiresApproval?'请在系统设置的登录项中允许此应用。':'开启后，登录电脑时自动启动网关。');
-  if(snapshot&&(snapshot.runtime.instanceId!==value.runtime.instanceId||snapshot.dataDir!==value.dataDir)){resetPairing();connectionSetupState.clear();}
   if(snapshot&&snapshot.dataDir!==value.dataDir){hideWebhookUrl();webhookSavedFields=null;webhookCreating=false;webhookSelectedId='legacy';resetSecretFields();harnessPanel?.clear();if(activeTab==='accounts'&&!$('harness-panel').classList.contains('client-config-hidden'))harnessPanel?.refresh();watchPanel.clear();devicesState=null;devicesDirty=false;$('device-list').replaceChildren();$('auto-blocks').replaceChildren();}
   const appearanceChanged=snapshot?.dataDir!==value.dataDir;
   snapshot=value;if(appearanceChanged)void updateAppearance();const running=value.runtime.running;
-  if(appearanceChanged)credentialMigrationError='';
-  renderCredentialMigration();
-  if(!networkAdaptationBusy){if(typeof value.networkAdaptation?.enabled==='boolean')networkAdaptationError='';renderNetworkAdaptation(value.networkAdaptation??null);}
   if(running||value.runtime.portOccupied){startingUntil=0;clearTimeout(startingTimer);}
-  $('credentials').disabled=!value.credentialsAvailable;
   renderNotificationStatus(value);
   $('data-dir').textContent=value.dataDir;
-  if(!running||networkPairing?.transfer&&!value.preferences.lan)closeNetworkPairing();
-  prunePairing(value.urls);
-  if(activeTab==='network')renderTransferEntries(value);
   if(!dirty){
     const p=value.preferences,n=value.notifications;
     for(const [id,key] of [['codex-home','codexHome'],['ipc-path','ipcPath'],['codex-bin','codexBin']])input(id,p[key]);
     $('login-startup').checked=!!(value.loginStartup?.enabled||value.loginStartup?.requiresApproval);$('auto-start').checked=p.autoStart;$('auto-start').disabled=!!(value.loginStartup?.enabled||value.loginStartup?.requiresApproval);
-    input('auth-mode',value.auth.mode);input('session-hours',value.auth.sessionHours??12);input('username',value.auth.username);$('revoke-bound-devices').checked=true;$('revoke-bound-devices-option').hidden=!$('password').value;
     $('mobile-enabled').checked=!!n.mobileEnabled;$('mobile-app-links').checked=!!n.mobileAppLinks;
     $('ntfy-enabled').checked=n.enabled;input('ntfy-server',n.server);input('ntfy-topic',n.topic);input('click-base',n.clickBase);$('include-title').checked=n.includeTitle;$('include-answer').checked=!!n.includeAnswer;
     $('bark-enabled').checked=!!n.barkEnabled;input('bark-server',n.barkServer||'https://api.day.app');
@@ -373,92 +306,76 @@ function render(value){
   if(!webhookCreating){if(!webhookRows().some(row=>row.webhookId===webhookSelectedId)&&(!webhookSavedFields||!webhookDirty()))webhookSelectedId=webhookRows()[0]?.webhookId||'legacy';const row=webhookRow();if(!webhookSavedFields||(JSON.stringify(row)!==webhookRenderedRowSignature&&!webhookDirty()))renderWebhookEditor(row);}
   renderWebhookCopy(webhookCreating?{}:webhookRow());
   renderWebhookList();
-  syncNetwork(value);
+  $('private-address').textContent=privateAddress(value.urls)||t('未连接');
   updateDirty();
   for(const id of ['codex-home','ipc-path','codex-bin'])$(id).disabled=running;
-  document.querySelectorAll('[data-pick]').forEach(button=>button.disabled=running&&button.dataset.pick!=='cloudflared');
-  renderCloudflared();
+  document.querySelectorAll('[data-pick]').forEach(button=>button.disabled=running);
   renderUpdate();
   loadVisibleSecrets();
   refreshSnapshotDetails();
 }
 let renderedSnapshot='',renderedValue,renderedDirty=false,snapshotEvent=0,refreshAfterSave=false;
-function snapshotSettingsSignature({notificationStatus,addressNotificationStatus,securityNotificationStatus,networkStatus,
-  urls,notificationUrls,externalStatus,quickTunnel,...settings}){
+function snapshotSettingsSignature({notificationStatus,addressNotificationStatus,securityNotificationStatus,
+  urls,notificationUrls,...settings}){
   return JSON.stringify(settings);
 }
 function applySnapshot(value){
   const signature=snapshotSettingsSignature(value);
   if(signature===renderedSnapshot&&renderedDirty===dirty&&!startingUntil){
-    // Network saves can render their result directly while an older event is on its way.
     if(snapshot!==renderedValue&&snapshotSettingsSignature(snapshot)!==signature)return;
     renderedValue=snapshot;
-    const {notificationStatus,addressNotificationStatus,securityNotificationStatus,networkStatus,
-      urls,notificationUrls,externalStatus,quickTunnel}=value;
+    const {notificationStatus,addressNotificationStatus,securityNotificationStatus,
+      urls,notificationUrls}=value;
     const addressesChanged=JSON.stringify(urls)!==JSON.stringify(snapshot.urls);
     const notificationUrlsChanged=JSON.stringify(notificationUrls)!==JSON.stringify(snapshot.notificationUrls);
-    const externalStatusChanged=JSON.stringify(externalStatus)!==JSON.stringify(snapshot.externalStatus);
-    const tunnelChanged=JSON.stringify(quickTunnel)!==JSON.stringify(snapshot.quickTunnel);
     Object.assign(snapshot,{notificationStatus,addressNotificationStatus,securityNotificationStatus,
-      networkStatus,urls,notificationUrls,externalStatus,quickTunnel});
+      urls,notificationUrls});
     if(activeTab==='notifications'||activeTab==='advanced')renderNotificationStatus(snapshot);
     if(addressesChanged){
-      prunePairing(urls);
-      if(activeTab==='network')renderTransferEntries(snapshot);
-      $('overview-workbench').disabled=!snapshot.runtime.running||!urls.length;
+      $('private-address').textContent=privateAddress(urls)||t('未连接');
+      $('overview-workbench').disabled=!snapshot.runtime.running||!privateAddress(urls);
     }
     if(addressesChanged||notificationUrlsChanged)desktopOverview.renderAddressStatus(snapshot);
-    if(addressesChanged||tunnelChanged)renderNetworkAddresses(snapshot);
-    if(externalStatusChanged){
-      renderConnectionStatus(snapshot);
-      for(const dialog of document.querySelectorAll('.tailscale-editor'))dialog.refreshControls();
-    }
-    if(tunnelChanged)renderQuickTunnelStatus();
     refreshSnapshotDetails();
   }else{
     render(value);renderedSnapshot=signature;renderedValue=value;renderedDirty=dirty;
   }
 }
 function refresh(force=false){
-  if(saving||networkApplying){refreshAfterSave=true;return Promise.resolve();}
+  if(saving){refreshAfterSave=true;return Promise.resolve();}
   if(loading)return loading;
   if(document.hidden&&force!==true)return Promise.resolve();
-  const event=snapshotEvent,networkRevision=networkAdaptationRevision;
+  const event=snapshotEvent;
   loading=api.snapshot().then(value=>{
-    if(event!==snapshotEvent||networkApplying)return;
-    if(networkRevision!==networkAdaptationRevision)value.networkAdaptation=networkAdaptationState;
+    if(event!==snapshotEvent)return;
     applySnapshot(value);
   }).catch(error=>{if(event===snapshotEvent)feedback(error.message,true);}).finally(()=>{loading=null;});
   return loading;
 }
-function collect(){return {...(snapshot?.loginStartup?.supported?{loginStartup:$('login-startup').checked}:{}),preferences:{autoStart:$('auto-start').checked,codexHome:$('codex-home').value.trim(),ipcPath:$('ipc-path').value.trim(),codexBin:$('codex-bin').value.trim()},auth:{sessionHours:Number($('session-hours').value),mode:$('auth-mode').value,username:$('username').value.trim(),password:submittedSecret('password'),revokeBoundDevices:$('revoke-bound-devices').checked},notifications:{mobileEnabled:$('mobile-enabled').checked,mobileAppLinks:$('mobile-app-links').checked,securityEnabled:$('security-enabled').checked,addressEnabled:$('address-enabled').checked,addressName:$('address-name').value.trim(),pushplusEnabled:$('pushplus-enabled').checked,pushplusToken:submittedSecret('pushplus-token'),clearPushplusToken:$('clear-pushplus-token').checked,enabled:$('ntfy-enabled').checked,server:$('ntfy-server').value.trim(),topic:$('ntfy-topic').value.trim(),token:submittedSecret('ntfy-token'),clearToken:$('clear-token').checked,barkEnabled:$('bark-enabled').checked,barkServer:$('bark-server').value.trim(),barkKey:submittedSecret('bark-key'),clearBarkKey:$('clear-bark-key').checked,clickBase:$('click-base').value.trim(),includeTitle:$('include-title').checked,includeAnswer:$('include-answer').checked}};}
+function collect(){return {...(snapshot?.loginStartup?.supported?{loginStartup:$('login-startup').checked}:{}),preferences:{autoStart:$('auto-start').checked,codexHome:$('codex-home').value.trim(),ipcPath:$('ipc-path').value.trim(),codexBin:$('codex-bin').value.trim()},notifications:{mobileEnabled:$('mobile-enabled').checked,mobileAppLinks:$('mobile-app-links').checked,securityEnabled:$('security-enabled').checked,addressEnabled:$('address-enabled').checked,addressName:$('address-name').value.trim(),pushplusEnabled:$('pushplus-enabled').checked,pushplusToken:submittedSecret('pushplus-token'),clearPushplusToken:$('clear-pushplus-token').checked,enabled:$('ntfy-enabled').checked,server:$('ntfy-server').value.trim(),topic:$('ntfy-topic').value.trim(),token:submittedSecret('ntfy-token'),clearToken:$('clear-token').checked,barkEnabled:$('bark-enabled').checked,barkServer:$('bark-server').value.trim(),barkKey:submittedSecret('bark-key'),clearBarkKey:$('clear-bark-key').checked,clickBase:$('click-base').value.trim(),includeTitle:$('include-title').checked,includeAnswer:$('include-answer').checked}};}
 $('settings').onsubmit=async event=>{
-  event.preventDefault();if(activeTab==='network'||networkApplying||saving||busyActions.size)return;const invalid=[...$('settings').querySelectorAll('input,textarea,select')].find(node=>gatewayFieldIds.has(node.id)&&!node.disabled&&!node.validity.valid);if(invalid){focusField(invalid);feedback(invalid.validationMessage,true);return;}saving=true;$('save').disabled=true;const submitted=fieldValues();
+  event.preventDefault();if(activeTab==='network'||saving||busyActions.size)return;const invalid=[...$('settings').querySelectorAll('input,textarea,select')].find(node=>gatewayFieldIds.has(node.id)&&!node.disabled&&!node.validity.valid);if(invalid){focusField(invalid);feedback(invalid.validationMessage,true);return;}saving=true;$('save').disabled=true;const submitted=fieldValues();
   snapshotEvent++;
   try{
     const value=unwrapValidation(await api.save(collect()));savedFields={...submitted};
     // Edits made while saving must remain visibly unsaved.
-    for(const id of ['password','ntfy-token','bark-key','pushplus-token'])savedSecretValues.set(id,submitted[id]);
+    for(const id of ['ntfy-token','bark-key','pushplus-token'])savedSecretValues.set(id,submitted[id]);
     for(const id of ['clear-token','clear-bark-key','clear-pushplus-token']){if($(id).checked===submitted[id])$(id).checked=false;savedFields[id]=false;}
     updateDirty();applySnapshot(value);await loadSavedSecrets(true);
-    feedback(dirty?t('已保存提交的配置，仍有新修改待保存。'):t('配置已保存。通知设置由新版网关自动读取，登录设置在下次启动生效。'));
+    feedback(dirty?t('已保存提交的配置，仍有新修改待保存。'):t('配置已保存。'));
   }catch(e){showError(e);}finally{
     saving=false;updateDirty();renderGatewayActions();
     if(refreshAfterSave){refreshAfterSave=false;void Promise.resolve(loading).then(()=>refresh());}
   }
 };
 async function startGateway(){
-  if(!snapshot||networkApplying||saving||cloudflaredBusy||startPending||stopPending||snapshot.runtime.running||Date.now()<startingUntil)return;
+  if(!snapshot||saving||startPending||stopPending||snapshot.runtime.running||Date.now()<startingUntil)return;
   if(dirty){feedback(t('请先保存配置，再启动网关。'),true);return;}
   const dataDir=snapshot.dataDir,port=snapshot.preferences.port;
   gatewayStartFailure=null;
   startPending=true;
   renderGatewayActions();
   try{
-    if(snapshot.preferences.tunnel){
-      try{await api.checkCloudflared(snapshot.preferences.cloudflared);}
-      catch(error){if(activeTab!=='overview')openCloudflareSetup();throw error;}
-    }
     const result=unwrapValidation(await api.start());
     startingFor={dataDir,port};
     startingUntil=result.started?Date.now()+70000:0;
@@ -474,12 +391,12 @@ async function startGateway(){
     renderGatewayActions();
   }
 }
-async function stopGateway(){if(networkApplying||startPending||stopPending||!snapshot?.runtime.running)return;stopPending=true;renderGatewayActions();try{await api.stop();startingUntil=0;await refresh();}catch(e){feedback(e.message,true);}finally{stopPending=false;renderGatewayActions();}}
+async function stopGateway(){if(startPending||stopPending||!snapshot?.runtime.running)return;stopPending=true;renderGatewayActions();try{await api.stop();startingUntil=0;await refresh();}catch(e){feedback(e.message,true);}finally{stopPending=false;renderGatewayActions();}}
 $('start').onclick=startGateway;
 $('stop').onclick=stopGateway;
 $('overview-workbench').onclick=()=>{
   if(!snapshot?.runtime.running)return;
-  const url=snapshot.urls?.find(url=>url.startsWith('https:'))||snapshot.urls?.[0];
+  const url=privateAddress(snapshot.urls);
   if(url)api.open(url).catch(error=>feedback(error.message,true));
 };
 for(const [id,channel] of [['test-notification','ntfy'],['test-bark','bark'],['test-pushplus','pushplus'],['test-address','address']])$(id).onclick=async()=>{if(dirty){feedback(t('请先保存通知配置，再发送测试通知。'),true);return;}$(id).disabled=true;try{feedback((await api.testNotification({channel})).message);}catch(e){feedback(e.message,true);}finally{$(id).disabled=false;}};
@@ -517,69 +434,21 @@ $('bark-help').onclick=()=>api.open('bark-help').catch(e=>feedback(e.message,tru
 for(const id of ['project-home'])$(id).onclick=()=>api.open(id).catch(e=>feedback(e.message,true));
 for(const id of ['pushplus-home','pushplus-verify','pushplus-limits'])$(id).onclick=()=>api.open(id).catch(e=>feedback(e.message,true));
 $('generate-topic').onclick=()=>{input('ntfy-topic','codex-'+crypto.randomUUID().replaceAll('-',''));updateDirty();};
-$('credentials').onclick=()=>api.open('credentials').catch(e=>feedback(e.message,true));
-$('migrate-all-credentials').onclick=migrateAllCredentials;
 $('open-data').onclick=()=>api.open('data').catch(e=>feedback(e.message,true));
 $('choose-data').onclick=async()=>{try{if(await api.choose('data')){dirty=false;await refresh();feedback(t('已切换网关目录，原来的网关进程继续运行。'));}}catch(e){feedback(e.message,true);}};
 for(const button of document.querySelectorAll('[data-pick]'))button.onclick=async()=>{try{const selected=await api.choose(button.dataset.kind);if(selected){input(button.dataset.pick,selected);updateDirty();}}catch(e){feedback(e.message,true);}};
-function quickTunnelMessage(){
-  if(snapshot?.quickTunnel?.message&&snapshot.runtime.running)return t(snapshot.quickTunnel.message);
-  return snapshot?.cloudflared?.available?t('程序已找到；保存配置并启动网关后建立临时 HTTPS。'):t('未找到 cloudflared，请先完成安装与配置。');
-}
-function renderQuickTunnelStatus(){
-  document.querySelectorAll('[data-quick-status]').forEach(node=>node.textContent=quickTunnelMessage());
-}
-function renderCloudflared(){
-  const current=$('cloudflared').value.trim(),verified=cloudflaredResult?.path===current?cloudflaredResult:null;
-  const available=current===snapshot?.cloudflared?.path&&snapshot?.cloudflared?.available;
-  $('cloudflared-state').textContent=verified?verified.version:t(available?'组件已就绪':'未找到组件');
-  const progress=cloudflaredProgress||snapshot?.cloudflaredInstall;
-  $('cloudflared-progress').hidden=!progress?.message;
-  $('cloudflared-progress').textContent=progress?.message?t(progress.message)+(progress.total?' '+Math.floor(100*progress.received/progress.total)+'%':''):'';
-  $('install-cloudflared').disabled=cloudflaredBusy||!!snapshot?.runtime.running;
-  $('check-cloudflared').disabled=cloudflaredBusy;
-  $('choose-data').disabled=cloudflaredBusy||credentialMigrationBusy;
-  renderQuickTunnelStatus();
-  renderGatewayActions();
-}
-async function setupCloudflared(install){
-  if(cloudflaredBusy)return;
-  cloudflaredBusy=true;cloudflaredProgress={message:install?'正在获取 Cloudflare 官方版本…':'正在检测 cloudflared…'};renderCloudflared();
-  try{
-    // Only fill this field. Other unsaved settings, passwords and tokens remain in the form.
-    cloudflaredProgress=null;
-    const result=install?await api.installCloudflared():await api.checkCloudflared($('cloudflared').value.trim());
-    cloudflaredResult=result;input('cloudflared',result.path);updateDirty();
-    cloudflaredProgress={message:install?'已安装并验证 cloudflared，请保存配置后启动网关。':'cloudflared 检测通过。路径有变更时请保存配置。'};
-    feedback(cloudflaredProgress.message);
-  }catch(error){cloudflaredProgress={message:error.message};feedback(error.message,true);}
-  finally{cloudflaredBusy=false;renderCloudflared();await refresh();}
-}
-$('install-cloudflared').onclick=()=>setupCloudflared(true);
-$('check-cloudflared').onclick=()=>setupCloudflared(false);
-$('cloudflare-help').onclick=()=>api.open('cloudflare-help').catch(error=>feedback(error.message,true));
-function openCloudflareSetup(){
-  tab('network');
-  const setup=$('cloudflared-repair');
-  $('network-advanced').open=setup.open=true;
-  setup.querySelector('summary')?.focus();
-  setup.scrollIntoView({block:'nearest'});
-}
-$('cloudflared').oninput=()=>{renderCloudflared();updateDirty();};
 async function loadLogs(){try{$('log-output').textContent=(await api.logs()).text||t('暂无运行日志');$('log-output').scrollTop=0;}catch(e){feedback(e.message,true);}}
 $('refresh-logs').onclick=loadLogs;
-for(const id of ['password','ntfy-token','bark-key','pushplus-token'])secretControl($(id));
+for(const id of ['ntfy-token','bark-key','pushplus-token'])secretControl($(id));
 const offEvents=api.onEvents?.(event=>{
-  if(event.directory)window.CloudPanel?.directoryChanged();
   if(document.hidden)return;
-  if(event.snapshot){snapshotEvent++;if(saving)refreshAfterSave=true;else if(!networkApplying)applySnapshot(event.snapshot);}
+  if(event.snapshot){snapshotEvent++;if(saving)refreshAfterSave=true;else applySnapshot(event.snapshot);}
   if(event.clients){
     void desktopConnections?.readVisibleClients(true);
     desktopOverview.refreshClients();
   }
   if(event.accounts)desktopOverview.widgets.accountStatusChanged();
   if(event.update&&snapshot){snapshot.update=event.update;renderUpdate();}
-  if(event.cloudflaredInstall&&snapshot){snapshot.cloudflaredInstall=event.cloudflaredInstall;renderCloudflared();}
 });
 window.addEventListener('pagehide',()=>offEvents?.(),{once:true});
 api.language().then(applyLanguage).catch(error=>feedback(error.message,true)).then(()=>refresh(true)).then(()=>{if(snapshot?.preferences.autoStart&&!snapshot.updateManaged&&!snapshot.runtime.running&&!snapshot.runtime.portOccupied)$('start').click();});
@@ -600,10 +469,10 @@ function applyLanguage(value){
   BridgeI18n.setLanguage(value==='en'?'en':'zh');BridgeI18n.apply();if(typeof accountsPanel!=="undefined")accountsPanel?.render();
   syncLanguageButtons();
   document.title=t('Codex 手机网关');
-  if(snapshot){const pending=dirty;dirty=true;render(snapshot);dirty=pending;renderConnections();if(editedConnection)renderConnectionEditor(editedConnection);else updateDirty();}
+  if(snapshot){const pending=dirty;dirty=true;render(snapshot);dirty=pending;updateDirty();}
   if(lastFeedback)feedback(...lastFeedback);
   tab(activeTab==='advanced'&&activeMaintenanceTab!=='general'?activeMaintenanceTab:activeTab);
-  renderPairing();if(devicesState)renderDevices(devicesState);
+  if(devicesState)renderDevices(devicesState);
 }
 for(const button of languageButtons)button.onclick=async()=>{
   if(button.dataset.setLanguage===BridgeI18n.language())return;
@@ -614,8 +483,6 @@ for(const button of languageButtons)button.onclick=async()=>{
 };
 syncLanguageButtons();
 BridgeI18n.apply();
-bindNetworkSettings();
-bindNetworkPairing();
 
 const updateMessages={idle:'检查是否有新版本。',checking:'正在检查更新…',current:'当前已是最新可用版本。',available:'有新版本可用。',skipped:'已跳过此版本。手动检查仍可更新。',downloading:'正在下载更新…',preparing:'正在验证并准备更新…',restarting:'即将重启应用…',downloaded:'更新包已校验并保存，请手动完成安装或替换。当前版本仍在运行。','installer-handoff':'更新包已校验并交给系统打开，请在安装器中完成安装。当前版本仍在运行。','manual-release':'已打开官方发布页，请手动下载并安装此版本。',unsupported:'当前系统或运行方式不支持应用内更新，请从发布页面下载新版。'};
 let updateBusy=false,updateChannel;
@@ -746,6 +613,7 @@ function renderUpdateBanner(value){
   if(banner.hidden!==hidden)banner.hidden=hidden;
 }
 function renderUpdate(){
+  renderGatewayActions();
   const value=snapshot?.update;if(!value)return;
   const busy=['downloading','preparing','restarting'].includes(value.state)||updateBusy||updateCacheState.deleting;
   updateChannel??=value.channel||(value.current.includes('-')?'preview':'stable');
@@ -772,9 +640,10 @@ function renderUpdate(){
   if(result?.state==='updated'&&result.version!==value.current)result=null;
   $('update-result').hidden=!result;
   $('update-result').textContent=result?(result.state==='updated'?t('已更新到 ')+result.version:result.recovered?t('上次更新未完成，已恢复原版本。')+' '+t(result.message):t('更新恢复未完成，请查看数据目录中的 desktop-update.log。')):'';
+  $('choose-data').disabled=busy;
   if(busy){
     $('settings').inert=true;
-    for(const id of ['start','stop','choose-data','install-cloudflared'])$(id).disabled=true;
+    for(const id of ['start','stop','choose-data'])$(id).disabled=true;
   }else $('settings').inert=false;
   const cacheSnapshot=JSON.stringify([value.state,value.path]);
   if(updateCacheSnapshot!==undefined&&updateCacheSnapshot!==cacheSnapshot&&['downloading','preparing','restarting','downloaded','installer-handoff','error'].includes(value.state))updateCacheState.stale=true;
@@ -802,8 +671,8 @@ $('skip-update').onclick=async()=>{
 };
 $('install-update').onclick=async()=>{
   if(updateBusy||updateCacheState.deleting)return;
-  if(dirty||devicesDirty||networkApplying||editedConnection&&connectionEdited(editedConnection)){feedback('请先保存配置，再更新应用。',true);return;}
-  if(cloudflaredBusy||startPending||$('save').disabled||busyActions.size){feedback('请等待当前操作完成后再更新。',true);return;}
+  if(dirty||devicesDirty){feedback('请先保存配置，再更新应用。',true);return;}
+  if(startPending||$('save').disabled||busyActions.size){feedback('请等待当前操作完成后再更新。',true);return;}
   updateBusy=true;renderUpdate();
   try{await api.installUpdate({candidateId:snapshot?.update?.candidateId});await refresh();}catch(error){feedback(error.message,true);}
   finally{updateBusy=false;updateCacheState.stale=true;renderUpdate();}

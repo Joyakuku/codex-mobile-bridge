@@ -12,23 +12,19 @@ import certifi
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
 from bridge.features.updates.gateway import DATA_FORMAT
-runtime_packages = {'keyring': 'keyring', 'aiohttp': 'aiohttp', 'noise': 'noise.connection'}
+runtime_packages = {'keyring': 'keyring'}
 for module in runtime_packages.values():
     try:
         import_module(module)
     except ImportError:
         raise SystemExit('Missing desktop runtime dependency: '+module+'. Install requirements-desktop.txt with this Python before building.') from None
 subprocess.run([sys.executable, str(root/'scripts/build-client-helpers.py')], check=True)
-subprocess.run([sys.executable, str(root/'scripts/build-vnt.py')], check=True)
-subprocess.run([sys.executable, str(root/'scripts/bundle-cloudflared.py')], check=True)
 if sys.platform == 'win32':
     subprocess.run([sys.executable, str(root/'scripts/bundle-conpty.py')], check=True)
 command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--onedir', '--name', 'codex-mobile-gateway',
            '--distpath', str(root/'dist'), '--workpath', str(root/'.tmp/pyinstaller'), '--specpath', str(root/'.tmp'),
            '--add-data', str(root/'web')+':web']
-command.extend(['--add-data', str(root/'dist/cloudflared')+':cloudflared', '--collect-all', 'paramiko', '--collect-all', 'keyring', '--collect-all', 'aiohttp'])
-command.extend(['--add-data', str(root/'dist/vnt')+':vnt'])
-command.extend(['--collect-all', 'noise'])
+command.extend(['--collect-all', 'paramiko', '--collect-all', 'keyring'])
 if sys.platform == 'darwin':
     command.extend(['--target-arch', platform.machine()])
 if sys.platform == 'win32':

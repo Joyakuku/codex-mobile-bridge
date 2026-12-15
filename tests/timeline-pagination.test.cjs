@@ -103,9 +103,9 @@ test('temporary pages never persist while fresh empty history replaces the old p
 
 test('showLogin clears persistent history even before the timeline feature has loaded',()=>{
  const source=fs.readFileSync('web/shell/app.js','utf8'),entry=source.slice(source.indexOf('function showLogin('),source.indexOf('\nasync function start('));let forgotten=0,replaced='',contextState='previous';
- const context=vm.createContext({attachments:{reset(){}},window:{BridgeSharedRelay:true,BridgeChatHistoryCache:{forget(){forgotten++;}}},sessionPins:{suspend(){}},renderCodexContext:value=>{contextState=value;},clearQuoteComposer(){},clearCodexProvisionalDrafts(){},claudeCliAccessPanel:null,draftGateway:'old',codexDraftScope:'old',codexActiveAccountId:'old',$:()=>({}),location:{replace:value=>replaced=value}});
+ const context=vm.createContext({attachments:{reset(){}},desktopSessions:{clear(){}},clientNavigation:{},modelCatalogGeneration:0,modelCatalogs:new Map(),catalogData:{},catalogResults:{},catalogTasks:{},workbench:{reset(){}},chatTimeline:null,document:{querySelectorAll:()=>[]},t:text=>text,window:{BridgeChatHistoryCache:{forget(){forgotten++;}}},sessionPins:{suspend(){}},renderCodexContext:value=>{contextState=value;},clearQuoteComposer(){},clearCodexProvisionalDrafts(){},claudeCliAccessPanel:null,draftGateway:'old',codexDraftScope:'old',codexActiveAccountId:'old',$:()=>({}),location:{replace:value=>replaced=value}});
  vm.runInContext("'use strict';"+entry,context);assert.equal(vm.runInContext('typeof ChatTimeline',context),'undefined');vm.runInContext('showLogin()',context);
- assert.equal(forgotten,1);assert.equal(contextState,null);assert.equal(replaced,'/relay/');
+ assert.equal(forgotten,1);assert.equal(contextState,null);assert.equal(replaced,'');
 });
 
 test('history intent survives a live reset while page is in flight',async()=>{

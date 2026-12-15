@@ -2,6 +2,7 @@
 // UI messages only. Never translate chat content, commands, model IDs or user input.
 const BridgeI18n=(()=>{
 const en={
+"使用同一私网中的设备访问。请在 Linux 主机上管理 Tailscale Serve。":"Use a device on the same private network. Manage Tailscale Serve on the Linux host.",
 "自定义界面":"Customize layout",
 "自定义会话界面":"Customize chat layout",
 "窄屏":"Narrow",

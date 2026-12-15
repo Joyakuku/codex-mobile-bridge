@@ -1,12 +1,8 @@
 'use strict';
 const fs=require('node:fs');
 
-const snapshotFiles=new Set(['config.json','desktop.json','gateway-control.json','network-status.json','network-adaptation.json',
-  'cloudflare-status.json','首次登录.txt','外网地址.txt','notifications.json','notification-watches.json','notification-status.json',
-  'security-notifications.json','address-notifications.json','desktop-update-result.json',
-  'cloud-account.json','cloud-profiles.json','cloud-entitlement.json','cloud-status.json','cloud-status-event.json',
-  'cloud-access.json','cloud-bindings.json','cloud-web-access.json']);
-const directoryFiles=new Set(['cloud-directory-event.json','cloud-device-proofs.json','cloud-account.json','cloud-profiles.json']);
+const snapshotFiles=new Set(['config.json','desktop.json','gateway-control.json','notifications.json',
+  'notification-watches.json','notification-status.json','security-notifications.json','desktop-update-result.json']);
 const clientFiles=new Set(['settings.json','settings.user.json','gateway-control.json']);
 const completionFiles=new Map([['client-status-event.json','clients'],['account-status-event.json','accounts']]);
 
@@ -78,7 +74,6 @@ function createDesktopEvents(deliver,{watch=fs.watch,delay=75,alive=pid=>{
           if(completionFiles.has(file))return publishCompletion(completionFiles.get(file));
           if(!file||snapshotFiles.has(file)||/^ssh-status(?:-[a-z0-9-]+)?\.json$/i.test(file))publish('snapshot');
           if(!file||clientFiles.has(file))publish('clients');
-          if(!file||directoryFiles.has(file))publish('directory');
         });
         handle.once('error',failed);handle.once('close',failed);
       }catch{failed();}

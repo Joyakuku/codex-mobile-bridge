@@ -98,8 +98,6 @@ test('development launch keeps script as its own argument',()=>{
   const result=workerFor({packaged:false,root:'/source path',dataDir:'/data'});assert.deepEqual(result.prefix,['-B',path.join('/source path','desktop.py')]);
 });
 
-function editorNodes(ui){return descendants(ui.nodes.get('connection-editor-host'));}
-function openFirstConnection(ui){return descendants(ui.nodes.get('connections')).find(node=>node.className==='network-gear').click();}
 function descendants(node){return [node,...(node.children||[]).flatMap(descendants)];}
 
 // Exercise the real renderer's start and polling handlers with a controlled
@@ -121,7 +119,7 @@ async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,lo
   let now=1000,subscriber,gateway;
   const calls=[];
   const api={platform,account:async()=>({visible:false}),language:async()=>initialLanguage,setLanguage:async value=>value,snapshot:async()=>{calls.push('snapshot');return structuredClone(value);},start:async()=>{calls.push('start');return {started:true,message:'正在启动网关'};},
-    save:async payload=>{value.preferences={...value.preferences,...payload.preferences};value.auth={...value.auth,...payload.auth};return structuredClone(value);},logs:async()=>({text:''}),notificationWatches:async()=>({watches:[]}),onEvents:callback=>{subscriber=callback;}};
+    save:async payload=>{value.preferences={...value.preferences,...payload.preferences};value.notifications={...value.notifications,...payload.notifications};return structuredClone(value);},logs:async()=>({text:''}),notificationWatches:async()=>({watches:[]}),onEvents:callback=>{subscriber=callback;}};
   api.cliAccess=async payload=>{calls.push({cliAccess:structuredClone(payload)});return payload.operation==='environments'?{provider:payload.provider,environments:[]}:{provider:payload.provider,entry:payload.entry,identity:'fixture-identity',available:true,accounts:[],blockers:[],capabilities:{switch:true,models:true}};};
   const DesktopOverview=class{
     widgets={syncVisibility(){}};
@@ -129,10 +127,10 @@ async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,lo
     renderAddressStatus(){}
     render(snapshot,actions){gateway={running:snapshot.runtime.running,...actions};}
   };
-  const context=vm.createContext({window:{bridgeDesktop:api,addEventListener(){}},AccountsPanel,DesktopConnectionsPanel,DesktopOverview,Option:function(text,value){return Object.assign(node(),{textContent:text,value});},
+  const context=vm.createContext({privateAddress:urls=>urls?.[0],window:{bridgeDesktop:api,addEventListener(){}},AccountsPanel,DesktopConnectionsPanel,DesktopOverview,Option:function(text,value){return Object.assign(node(),{textContent:text,value});},
     localStorage:{getItem(){return null;},setItem(){}},document:{body:node(),head:{append(script){script.onload?.();}},hidden,addEventListener(name,fn){this[name]=fn;},documentElement:{},getElementById:id=>nodes.get(id),createElement:node,querySelector:()=>node(),querySelectorAll:selector=>selector==='[data-set-language]'?languageButtons:[]},
     URL,Date:class extends Date{static now(){return now;}},setTimeout(){},clearTimeout(){},clearInterval(){},setInterval(){}});
-  for(const name of ['web/shared/i18n.js','desktop/shared/secret-fields.js','desktop/shared/controls.js','desktop/features/connections/tailscale-editor.js','desktop/features/connections/credentials.js','desktop/features/connections/connection-editor.js','desktop/features/connections/network-settings.js','desktop/features/connections/connections.js','desktop/features/connections/pairing.js','web/features/accounts/account.js','desktop/features/notifications/watches.js','web/features/accounts/wsl-accounts.js','web/shared/quota-continuation.js','desktop/shell/renderer.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',name),'utf8'),context);
+  for(const name of ['web/shared/i18n.js','desktop/shared/secret-fields.js','desktop/shared/controls.js','web/features/accounts/account.js','desktop/features/notifications/watches.js','web/features/accounts/wsl-accounts.js','web/shared/quota-continuation.js','desktop/shell/renderer.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',name),'utf8'),context);
   await new Promise(setImmediate);
   const run=code=>vm.runInContext(code,context);
   return {nodes,value,context,api,calls,run,languageButtons,get gateway(){return gateway;},publish:event=>subscriber(structuredClone(event)),poll:()=>run('refresh()'),advance:ms=>{now+=ms;},start:()=>nodes.get('start').onclick()};
@@ -146,23 +144,6 @@ test('a new desktop event supersedes an older pending snapshot without refetchin
   ui.publish({snapshot:{...before,runtime:{running:true,supportsNotifications:true},urls:['http://localhost:8787/']}});
   resolve(before);await old;
   assert.equal(ui.run('snapshot.runtime.running'),true);
-});
-
-test('event snapshots cannot replace the active profile while network settings are being saved',async()=>{
-  const ui=await renderer();let finish;const calls=[];
-  const previous=structuredClone(ui.value);
-  ui.api.networkSettings=payload=>{calls.push(payload);return new Promise(resolve=>finish=resolve);};
-  const pending=ui.run("applyNetwork({setting:'port',value:8888})");
-  ui.publish({snapshot:{...structuredClone(ui.value),dataDir:'/stale-profile',preferences:{...ui.value.preferences,port:9999}}});
-  assert.equal(ui.run('snapshot.dataDir'),'/test');assert.equal(ui.run('snapshot.preferences.port'),8787);
-  assert.equal(ui.nodes.get('start').disabled,true,'saving keeps the network action guard');
-  ui.value.preferences.port=8888;
-  ui.value.urls=['http://127.0.0.1:8888/'];
-  finish({applied:true});await pending;
-  ui.publish({snapshot:previous});
-  assert.equal(calls[0].dataDir,'/test');assert.equal(ui.run('snapshot.preferences.port'),8888);
-  assert.equal(ui.run('snapshot.urls[0]'),'http://127.0.0.1:8888/');
-  assert.equal(ui.nodes.get('start').disabled,false);
 });
 
 test('a snapshot started before saving general settings cannot replace the saved result',async()=>{
@@ -232,9 +213,9 @@ for(const transferFirst of [false,true])test(`independent transfer settings ${tr
 
 test('client account controls cannot dirty or block saving the gateway, and a gateway draft links to its field',async()=>{
   const ui=await renderer();
-  const port=ui.nodes.get('session-hours'),settings=ui.nodes.get('settings');
+  const port=ui.nodes.get('address-name'),settings=ui.nodes.get('settings');
   const network={dataset:{panel:'devices'}},client={dataset:{panel:'accounts'}};
-  port.id='session-hours';port.type='number';port.closest=selector=>selector==='[data-panel]'?network:null;
+  port.id='address-name';port.type='number';port.closest=selector=>selector==='[data-panel]'?network:null;
   port.validity={valid:true};
   // Agent account editors mount after the first snapshot. Their required name and auth fields
   // share an empty DOM id, have different defaults and are saved by the account API.
@@ -255,265 +236,11 @@ test('client account controls cannot dirty or block saving the gateway, and a ga
   ui.context.tab('overview');
   assert.equal(ui.nodes.get('save-bar').hidden,false);
   assert.equal(list.children.length,1);
-  port.value=12;ui.run('updateDirty()');assert.equal(ui.run('dirty'),false);
+  port.value='';ui.run('updateDirty()');assert.equal(ui.run('dirty'),false);
   port.value='24';ui.run('updateDirty()');
   await settings.onsubmit({preventDefault(){}});
-  assert.equal(ui.context.collect().auth.sessionHours,24);assert.equal(ui.run('dirty'),false);
+  assert.equal(ui.context.collect().notifications.addressName,'24');assert.equal(ui.run('dirty'),false);
   assert.equal(port.dataset.unsaved,undefined);assert.equal(independent[1].value,'bearer');
-});
-
-test('Tailscale detection fills a read-only URL and preserves its unsaved identity across polls',async()=>{
-  const ui=await renderer('en');
-  ui.value.preferences.connections=[{id:'ts',name:'',enabled:true,accessMode:'tailscale',publicUrl:'',tailscaleMode:'funnel',tailscalePort:443,tailscaleNodeId:''}];
-  await ui.poll();
-  ui.api.tailscaleSetup=async ({draftPort})=>{
-    assert.equal(draftPort,443);
-    return {state:'ready',url:'https://mac.example.ts.net',nodeId:'n123'};
-  };
-  await openFirstConnection(ui);
-  await ui.poll();
-  const url=editorNodes(ui).find(node=>node.dataset.connectionField==='publicUrl');
-  assert.equal(url.readOnly,true);
-  assert.equal(url.value,'https://mac.example.ts.net');
-  assert.equal(ui.run('editedConnection.tailscaleNodeId'),'n123');
-});
-
-test('existing tunnels normalize addresses and expose the NAS upstream when selected',async()=>{
-  const ui=await renderer();
-  ui.run("openConnectionEditor({id:'entry',accessMode:'external',publicUrl:''})");
-  const controls=editorNodes(ui);
-  const url=controls.find(node=>node.dataset.connectionField==='publicUrl');
-  assert.equal(url.required,true);
-  for(const [input,expected] of [
-    ['http://bridge.example.com','http://bridge.example.com'],
-    ['bridge.example.com/path','bridge.example.com/path'],
-    ['[192.0.2.42]','[192.0.2.42]'],
-    ['[2001:db8::42]:8443','https://[2001:db8::42]:8443'],
-    ['2001:db8::42','https://[2001:db8::42]'],
-    ['192.0.2.42','https://192.0.2.42'],
-  ]){
-    url.value=input;url.oninput();url.onblur();
-    assert.equal(ui.run('editedConnection.publicUrl'),expected);
-  }
-  assert.equal(controls.some(node=>node.dataset.connectionField==='proxyUpstream'),false);
-  const location=controls.find(node=>node.dataset.connectionField==='targetLocation');
-  location.value='nas';location.onchange();
-  assert.ok(editorNodes(ui).some(node=>node.dataset.connectionField==='proxyUpstream'));
-});
-
-test('Windows packaged smoke disables each connection through its live network transaction',async()=>{
-  const fs=require('node:fs'),vm=require('node:vm'),ui=await renderer();
-  ui.value.preferences.connections=[
-    {id:'smoke-server',enabled:true,accessMode:'server'},
-    {id:'smoke-nas',enabled:true,accessMode:'nas'},
-    {id:'smoke-quick',enabled:false,accessMode:'quick'}
-  ];
-  await ui.poll();
-  const requests=[];
-  ui.api.networkSettings=async edit=>{
-    requests.push(edit);
-    await new Promise(setImmediate);
-    if(edit.setting==='connection')ui.value.preferences.connections=ui.value.preferences.connections.map(row=>row.id===edit.id?edit.value:row);
-    else ui.value.preferences[edit.setting]=edit.value;
-    return {applied:true};
-  };
-  const document=ui.context.document,lookup=document.getElementById;
-  const interactive=node=>{
-    if(node?.type==='checkbox'||node===ui.nodes.get('lan')){
-      node.click=()=>{node.checked=!node.checked;return node.onchange?.();};
-      node.dispatchEvent=event=>node['on'+event.type]?.(event);
-    }
-    return node;
-  };
-  document.getElementById=id=>interactive(lookup(id)||descendants(ui.nodes.get('connections')).find(node=>node.id===id));
-  document.querySelectorAll=selector=>selector==='[data-connection-field=enabled]'?descendants(ui.nodes.get('connections')).filter(node=>node.dataset?.connectionField==='enabled').map(interactive):[];
-  const select=document.querySelector;
-  document.querySelector=selector=>selector==='[data-tab=network]'?{click(){}}:select(selector);
-  ui.nodes.get('settings').requestSubmit=()=>ui.nodes.get('settings').onsubmit({preventDefault(){}});
-  ui.context.Event=class{constructor(type){this.type=type;}};
-  const source=fs.readFileSync(path.join(__dirname,'../scripts/smoke-windows.cjs'),'utf8');
-  const start=source.indexOf('    // Only local access is started.');
-  const end=source.indexOf("    assert.equal(await client.evaluate('snapshot.preferences.lan'),false);",start);
-  assert.ok(start>=0&&end>start);
-  await vm.runInNewContext('(async()=>{'+source.slice(start,end)+'})()',{
-    client:{evaluate:async expression=>ui.run(expression)},
-    until:async(callback,label)=>{for(let n=0;n<20;n++){if(await callback())return;await new Promise(setImmediate);}throw Error(label+' timed out');}
-  });
-  assert.deepEqual(requests.map(row=>row.id||row.setting),['smoke-server','smoke-nas','lan']);
-  assert.equal(ui.value.preferences.connections.every(row=>!row.enabled),true);
-  assert.equal(ui.value.preferences.lan,false);
-});
-
-test('cancelling the restart prompt leaves the running network switch untouched',async()=>{
-  const ui=await renderer();
-  ui.value.runtime.running=true;await ui.poll();
-  let requests=0;
-  ui.api.networkSettings=async edit=>{
-    assert.equal(edit.setting,'lan');assert.equal(edit.value,false);requests++;
-    return {impact:['手机终端'],confirmation:'reviewed'};
-  };
-  ui.context.window.confirm=message=>{assert.match(message,/手机终端/);return false;};
-  ui.nodes.get('lan').checked=false;
-  await ui.nodes.get('lan').onchange();
-  assert.equal(requests,1);
-  assert.equal(ui.nodes.get('lan').checked,true);
-  assert.equal(ui.value.runtime.running,true);
-});
-
-test('retry after cancelling a restart saves the normalized URL against the original connection',async()=>{
-  const ui=await renderer();
-  const original={id:'entry',name:'Home',enabled:true,accessMode:'external',publicUrl:'https://old.example.com'};
-  ui.value.preferences.connections=[original];
-  ui.value.runtime.running=true;
-  await ui.poll();
-  openFirstConnection(ui);
-  const url=editorNodes(ui).find(node=>node.dataset.connectionField==='publicUrl');
-  url.value='bridge.example.com:8443';url.oninput();
-  const requests=[];
-  ui.api.networkSettings=async edit=>{
-    requests.push(structuredClone(edit));
-    if(!edit.confirmation)return {impact:['手机终端'],confirmation:'reviewed'};
-    ui.value.preferences.connections=[edit.value];
-    return {applied:true};
-  };
-  ui.context.window.confirm=()=>false;
-  const save=editorNodes(ui).find(node=>node.textContent==='保存');
-  await save.click();
-  assert.deepEqual(ui.value.preferences.connections,[original]);
-  ui.context.window.confirm=()=>true;
-  await save.click();
-  assert.deepEqual(requests.map(edit=>edit.confirmation),[undefined,undefined,'reviewed']);
-  for(const edit of requests)assert.deepEqual(edit.previous,original);
-  assert.equal(ui.value.preferences.connections[0].publicUrl,'https://bridge.example.com:8443');
-});
-
-test('external status updates detail while the row shows its address and switch',async()=>{
-  const ui=await renderer();
-  ui.value.preferences.connections=[{id:'entry',name:'Home',enabled:true,accessMode:'external',publicUrl:'https://bridge.example.com'}];
-  await ui.poll();
-  const card=ui.nodes.get('connections').children[0],items=descendants(card);
-  assert.equal(ui.nodes.get('connection-editor-host').children?.length||0,0);
-  openFirstConnection(ui);
-  assert.equal(ui.nodes.get('connection-editor-host').children.length,1);
-  const status=editorNodes(ui).find(node=>node.dataset.connectionStatus==='entry');
-  const summary=items.find(node=>node.className==='connection-summary');
-  ui.context.document.querySelectorAll=selector=>selector==='[data-connection-status]'?[status]:[];
-  await ui.poll();
-  assert.match(status.textContent,/保存并启动网关后可检测入口/);
-  ui.value.externalStatus={entry:{message:'入口已连接'}};
-  await ui.poll();
-  assert.equal(summary.children[0].children[0].textContent,'https://bridge.example.com');
-  assert.equal(summary.children[0].children[0].href,undefined);
-  assert.equal(items.find(node=>node.dataset.connectionField==='enabled').checked,true);
-  assert.match(status.textContent,/入口已连接/);
-  ui.nodes.get('connections').querySelectorAll=selector=>selector==='[data-fixed-entry]'?[summary]:[];
-  ui.value.runtime.running=true;
-  ui.value.urls=['https://bridge.example.com/'];await ui.poll();
-  assert.equal(summary.children[0].children[0].href,ui.value.urls[0]);
-  assert.equal(summary.children[0].children[1].children[1].title,'手机配对二维码');
-});
-
-test('disabled connection ignores stale online status',async()=>{
-  const ui=await renderer();ui.value.preferences.connections=[{id:'entry',name:'Home',enabled:false,accessMode:'external',publicUrl:'https://bridge.example.com'}];
-  ui.value.externalStatus={entry:{message:'入口已连接'}};await ui.poll();
-  const card=ui.nodes.get('connections').children[0],items=descendants(card);
-  assert.equal(items.find(node=>node.dataset.connectionField==='enabled').checked,false);
-  openFirstConnection(ui);
-  const status=editorNodes(ui).find(node=>node.dataset.connectionStatus==='entry');
-  ui.context.document.querySelectorAll=selector=>selector==='[data-connection-status]'?[status]:[];
-  ui.value.externalStatus={entry:{message:'入口仍显示已连接'}};
-  await ui.poll();assert.equal(status.textContent,'已配置但未启用');
-});
-
-test('migration notice is visible before startup and disappears after verified migration',async()=>{
-  for(const language of ['zh-CN','en']){
-    const ui=await renderer(language),notice=ui.nodes.get('credential-migration');
-    assert.equal(notice.hidden,true);
-    ui.value.credentialMigrations=['legacy'];
-    await ui.poll();assert.equal(notice.hidden,false);
-    assert.match(ui.nodes.get('migrate-all-credentials').textContent,language==='en'?/Migrate/:/一键迁移/);
-    const calls=[];
-    ui.api.connectionCredentials=async value=>{calls.push(value);ui.value.credentialMigrations=[];return {};};
-    await ui.nodes.get('migrate-all-credentials').click();
-    assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{id:'legacy',migrate:true}]);
-    assert.equal(notice.hidden,true);
-    assert.equal(ui.value.runtime.running,false,'migration must not start or stop the gateway');
-    ui.value.runtime.running=true;ui.value.externalStatus={legacy:{state:'credentials-required'}};
-    await ui.poll();assert.equal(notice.hidden,true,'old connector status cannot resurrect a completed migration');
-  }
-});
-
-test('one-click migration is serial, keeps partial success, and retries only remaining entries',async()=>{
-  const ui=await renderer();ui.value.credentialMigrations=['one','two'];await ui.poll();
-  const calls=[];let release;
-  ui.api.connectionCredentials=async({id})=>{calls.push(id);if(id==='one'){await new Promise(resolve=>release=resolve);ui.value.credentialMigrations=['two'];return {};}throw Error('Keychain cancelled');};
-  const button=ui.nodes.get('migrate-all-credentials'),pending=button.click();
-  await new Promise(setImmediate);await button.click();assert.deepEqual(calls,['one']);assert.equal(button.disabled,true);
-  release();await pending;
-  assert.deepEqual(calls,['one','two']);assert.equal(ui.nodes.get('credential-migration').hidden,false);
-  assert.match(ui.nodes.get('credential-migration-state').textContent,/Keychain cancelled/);
-  assert.equal(button.disabled,false);
-  ui.api.connectionCredentials=async({id})=>{calls.push(id);ui.value.credentialMigrations=[];return {};};
-  await button.click();assert.deepEqual(calls,['one','two','two']);assert.equal(ui.nodes.get('credential-migration').hidden,true);
-});
-
-test('migration preserves unsaved credential drafts and does not overwrite them',async()=>{
-  const ui=await renderer();ui.value.credentialMigrations=['one'];await ui.poll();
-  ui.run("connectionSecretDraft.set('one',{changed:true,secrets:{password:'unsaved'},revision:1})");
-  ui.api.connectionCredentials=async()=>assert.fail('must save the draft first');
-  await ui.nodes.get('migrate-all-credentials').click();
-  assert.match(ui.nodes.get('credential-migration-state').textContent,/请先保存/);
-  assert.equal(ui.run("connectionSecretDraft.get('one').secrets.password"),'unsaved');
-});
-
-test('fixed-entry retry replaces the previous result in the open editor across polling',async()=>{
-  const ui=await renderer();
-  ui.value.preferences.connections=[{id:'entry',name:'Home',enabled:true,accessMode:'external',publicUrl:'https://bridge.example.com:8443'}];
-  await ui.poll();
-  openFirstConnection(ui);
-  const check=()=>editorNodes(ui).find(node=>node.dataset.connectionAction==='checkEntry').click();
-  const text=()=>editorNodes(ui).find(node=>node.dataset.connectionStatus==='entry').textContent;
-  ui.api.checkEntry=async()=>{throw Error("Error invoking remote method 'bridge:check-entry': Error: HTTPS 证书或 TLS 握手失败；请检查域名、证书和反代配置");};
-  await check();assert.match(text(),/TLS/);
-  const message='固定 HTTPS 入口已连到当前网关。请再用手机蜂窝网络验证登录与聊天。';
-  ui.api.checkEntry=async()=>({url:'https://bridge.example.com:8443',message});
-  await check();assert.ok(text().includes(message));assert.doesNotMatch(text(),/TLS|Error invoking/);
-  await ui.poll();assert.ok(text().includes(message));assert.doesNotMatch(text(),/TLS|Error invoking/);
-  ui.run("applyLanguage('en')");assert.doesNotMatch(text(),/TLS|Error invoking/);
-  ui.api.checkEntry=async()=>{throw Error('入口没有连接到当前网关；请检查反代目标，旧版网关须先更新并重启');};
-  await check();assert.doesNotMatch(text(),/Please also verify|固定 HTTPS 入口已/);
-});
-
-test('fixed-entry results belong to the checked target and gateway instance',async()=>{
-  const ui=await renderer();
-  ui.value.runtime={running:true,instanceId:'first'};
-  ui.value.preferences.connections=[{id:'entry',name:'Home',enabled:true,accessMode:'external',publicUrl:'https://one.example.com'}];
-  await ui.poll();
-  openFirstConnection(ui);
-  const check=()=>editorNodes(ui).find(node=>node.dataset.connectionAction==='checkEntry').click();
-  let finish,requests=0;
-  ui.api.checkEntry=()=>{requests++;return new Promise(resolve=>finish=resolve);};
-  const pending=check();await new Promise(setImmediate);await check();assert.equal(requests,1);
-  editorNodes(ui).find(node=>node.open).close();
-  ui.value.preferences.connections[0].publicUrl='https://two.example.com';
-  await ui.poll();finish({message:'first target passed'});await pending;
-  assert.equal(ui.run("connectionSetupState.has('entry')"),false);
-  openFirstConnection(ui);ui.api.checkEntry=async()=>({message:'second target passed'});await check();
-  assert.equal(ui.run("connectionSetupState.get('entry')"),'second target passed');
-  ui.value.runtime.instanceId='second';await ui.poll();
-  assert.equal(ui.run("connectionSetupState.has('entry')"),false);
-});
-
-test('changing the Tailscale HTTPS port invalidates the previously detected URL',async()=>{
-  const ui=await renderer();
-  ui.api.tailscaleSetup=async ({draftPort})=>draftPort===443
-    ? {state:'ready',url:'https://mac.example.ts.net',nodeId:'n123'} : {state:'missing'};
-  await ui.run(`openConnectionEditor({id:'ts',enabled:true,accessMode:'tailscale',publicUrl:'https://mac.example.ts.net',tailscaleMode:'funnel',tailscalePort:443,tailscaleNodeId:'n123'})`);
-  const port=editorNodes(ui).find(node=>node.dataset.connectionField==='tailscalePort');
-  port.value='8443';port.onchange();
-  assert.equal(ui.run('editedConnection.tailscalePort'),8443);
-  assert.equal(ui.run('editedConnection.publicUrl'),'');
-  assert.equal(ui.run('editedConnection.tailscaleNodeId'),'');
 });
 
 test('opening the control panel and starting the gateway need no Documents permission API',async()=>{
@@ -753,9 +480,9 @@ test('runtime polling preserves a newer save notification',async()=>{
 
 test('language changes preserve startup and entered values',async()=>{
   const ui=await renderer();await ui.start();
-  ui.nodes.get('password').value='private draft';ui.context.applyLanguage('en');
+  ui.nodes.get('ntfy-token').value='private draft';ui.context.applyLanguage('en');
   assert.equal(ui.gateway.starting,true);
-  assert.equal(ui.nodes.get('password').value,'private draft');
+  assert.equal(ui.nodes.get('ntfy-token').value,'private draft');
   ui.context.applyLanguage('zh-CN');assert.equal(ui.gateway.starting,true);
 });
 
@@ -763,21 +490,6 @@ test('saved Windows language initializes the shared UI and selector',async()=>{
   const ui=await renderer('en');
   assert.equal(ui.languageButtons[1].attributes['aria-pressed'],'true');
   assert.equal(ui.gateway.running,false);
-});
-
-test('an open connection draft survives relabeling and stays out of other saves',async()=>{
-  const ui=await renderer();
-  ui.run(`snapshot.preferences.connections=[{id:'example',name:'Home',enabled:false,accessMode:'server'}];renderConnections();openConnectionEditor(snapshot.preferences.connections[0]);`);
-  const url=editorNodes(ui).find(node=>node.dataset.connectionField==='publicUrl');
-  assert.equal(url.value,'');
-  assert.notEqual(url.required,true);
-  ui.context.applyLanguage('en');
-  assert.equal(ui.run('editedConnection.name'),'Home');
-  assert.equal(ui.nodes.get('dirty-dot').hidden,true);
-  let submitted;ui.api.save=async payload=>{submitted=payload;return structuredClone(ui.value);};
-  await ui.nodes.get('settings').onsubmit({preventDefault(){}});
-  assert.equal(Object.hasOwn(submitted.preferences,'connections'),false);
-  assert.equal(Object.hasOwn(submitted,'origins'),false);
 });
 
 test('opening logs starts at the newest records without changing their contents',async()=>{
@@ -789,17 +501,6 @@ test('opening logs starts at the newest records without changing their contents'
 });
 
 
-test('QR PNG decodes to the exact one-time fragment URL without exposing it in metadata',async()=>{
-  const {pairingImage}=require('../desktop/features/connections/qr.cjs'),{PNG}=require('pngjs'),decode=require('jsqr');
-  const url='https://bridge.example.com/#pair='+'x'.repeat(43);
-  const result=await pairingImage({id:'test',url,expires:12345,state:'active'});
-  assert.equal(result.url,undefined);
-  const png=PNG.sync.read(Buffer.from(result.image.split(',')[1],'base64'));
-  assert.equal(decode(new Uint8ClampedArray(png.data),png.width,png.height).data,url);
-  assert.equal(result.id,'test');assert.equal(result.expires,12345);
-});
-
-const cloudflared=require('../desktop/features/connections/cloudflared.cjs');
 test('Linux CI artifact selectors match electron-builder architecture names',()=>{
   const fs=require('node:fs'),yaml=require('js-yaml'),{Arch,getArtifactArchName}=require('builder-util');
   const job=yaml.load(fs.readFileSync(path.join(__dirname,'../.github/workflows/desktop.yml'),'utf8')).jobs.linux;
@@ -842,15 +543,7 @@ test('packaging rejects a gateway from another architecture, OS or version',asyn
       await write({...valid,dataFormat});await assert.rejects(verify(context),/data format/);
     }
     await write(valid);
-    const bundled=path.join(root,'dist/gateway/_internal/cloudflared');
-    await fs.mkdir(bundled,{recursive:true});await fs.mkdir(path.join(root,'scripts'));
-    await fs.writeFile(path.join(root,'scripts/cloudflared-lock.json'),JSON.stringify({version:'fixture'}));
-    await fs.writeFile(path.join(bundled,'version.json'),JSON.stringify({platform:'linux',arch:'arm64',version:'fixture'}));
-    await fs.writeFile(path.join(bundled,'cloudflared'),'fixture');await fs.writeFile(path.join(bundled,'LICENSE'),'license');
     await verify(context);
-    await fs.writeFile(path.join(bundled,'version.json'),JSON.stringify({platform:'linux',arch:'amd64',version:'fixture'}));
-    await assert.rejects(verify(context),/cloudflared/);
-    await fs.writeFile(path.join(bundled,'version.json'),JSON.stringify({platform:'linux',arch:'arm64',version:'fixture'}));
     await fs.unlink(path.join(root,'dist/gateway/codex-mobile-gateway'));
     await assert.rejects(verify(context),/ENOENT/);
   }finally{await fs.rm(root,{recursive:true,force:true});}
@@ -863,17 +556,12 @@ test('Windows packaging requires the complete locked ConPTY pair',async()=>{
   try{
     const runtime=path.join(root,'dist/gateway/_internal');
     await fs.mkdir(path.join(runtime,'client-helpers'),{recursive:true});
-    await fs.mkdir(path.join(runtime,'cloudflared'),{recursive:true});
     await fs.mkdir(path.join(runtime,'conpty'),{recursive:true});
     await fs.mkdir(path.join(root,'scripts'));
     await fs.writeFile(path.join(root,'dist/update-version.json'),JSON.stringify({platform:'win32',arch:'x64',version:'1.2.2',dataFormat:'bridge-data-v1'}));
     await fs.writeFile(path.join(root,'dist/gateway/codex-mobile-gateway.exe'),'fixture');
     for(const name of ['claude-bridge-helper.exe','codex-quit-helper.exe','codex-launcher.exe'])
       await fs.writeFile(path.join(runtime,'client-helpers',name),'fixture');
-    await fs.writeFile(path.join(root,'scripts/cloudflared-lock.json'),JSON.stringify({version:'fixture'}));
-    await fs.writeFile(path.join(runtime,'cloudflared/version.json'),JSON.stringify({platform:'win32',arch:'amd64',version:'fixture'}));
-    await fs.writeFile(path.join(runtime,'cloudflared/cloudflared.exe'),'fixture');
-    await fs.writeFile(path.join(runtime,'cloudflared/LICENSE'),'fixture');
     const conpty=path.join(runtime,'conpty');
     await fs.writeFile(path.join(root,'scripts/conpty-lock.json'),JSON.stringify({version:'1.25',sha256:'fixturehash'}));
     await fs.writeFile(path.join(conpty,'version.json'),JSON.stringify({version:'1.25',arch:'x64',packageSha256:'fixturehash'}));
@@ -892,103 +580,14 @@ test('Windows packaging requires the complete locked ConPTY pair',async()=>{
     await fs.rm(root,{recursive:true,force:true});
   }
 });
-test('Cloudflare installer selects official platform assets and rejects unsafe redirects',async()=>{
-  assert.equal(cloudflared.assetName('darwin','arm64'),'cloudflared-darwin-arm64.tgz');
-  assert.equal(cloudflared.assetName('darwin','x64'),'cloudflared-darwin-amd64.tgz');
-  assert.equal(cloudflared.assetName('win32','x64'),'cloudflared-windows-amd64.exe');
-  assert.equal(cloudflared.assetName('linux','x64'),'cloudflared-linux-amd64');
-  assert.equal(cloudflared.assetName('linux','arm64'),'cloudflared-linux-arm64');
-  assert.throws(()=>cloudflared.assetName('linux','arm'),/手动/);
-  assert.throws(()=>cloudflared.assetName('win32','arm64'),/手动/);
-  let calls=0;
-  const fetch=async()=>{calls++;return new Response(null,{status:302,headers:{location:'https://evil.example/cloudflared'}});};
-  await assert.rejects(cloudflared.download(fetch,'https://api.github.com/repos/cloudflare/cloudflared/releases/latest',1000,AbortSignal.timeout(1000)),/来源/);
-  assert.equal(calls,1);
-  for(const url of ['http://github.com/cloudflare/cloudflared/releases/download/x/y','https://github.com/other/project/releases/download/x/y','https://user:pass@github.com/cloudflare/cloudflared/releases/download/x/y'])assert.throws(()=>cloudflared.allowedUrl(url));
-});
-
-test('Cloudflare install verifies before execution, preserves settings and never overwrites another binary',async()=>{
-  const fs=require('node:fs/promises');
-  await fs.mkdir(path.join(__dirname,'../.tmp'),{recursive:true});
-  const dir=await fs.mkdtemp(path.join(__dirname,'../.tmp/cloudflare-install-test-'));
-  const bytes=Buffer.from('fixture executable'),name='cloudflared-windows-amd64.exe',tag='2026.1.0';
-  const asset={name,size:bytes.length,digest:'sha256:'+cloudflared.digest(bytes),browser_download_url:'https://github.com/cloudflare/cloudflared/releases/download/'+tag+'/'+name};
-  let checks=0,bad=false;
-  const fetch=async(url,options)=>{
-    assert.equal(options.credentials,'omit');assert.equal(options.redirect,'manual');
-    return new Response(url.includes('api.github.com')?JSON.stringify({tag_name:tag,assets:[{...asset,digest:bad?'sha256:'+'0'.repeat(64):asset.digest}]}):bytes);
-  };
-  const args={dataDir:dir,platform:'win32',arch:'x64',fetch,check:async()=>{checks++;return 'cloudflared version 2026.1.0';}};
-  try{
-    await fs.writeFile(path.join(dir,'desktop.json'),'original settings');
-    bad=true;await assert.rejects(cloudflared.install(args),/SHA-256/);assert.equal(checks,0);
-    assert.deepEqual(await fs.readdir(dir),['desktop.json']);
-    bad=false;const result=await cloudflared.install(args);assert.equal(checks,1);
-    assert.deepEqual(await fs.readFile(result.path),bytes);
-    assert.equal(await fs.readFile(path.join(dir,'desktop.json'),'utf8'),'original settings');
-    await fs.writeFile(result.path,'existing customized program');
-    await assert.rejects(cloudflared.install(args),/已有不同程序/);
-    assert.equal(await fs.readFile(result.path,'utf8'),'existing customized program');
-    assert.equal((await fs.readdir(path.join(dir,'bin'))).filter(name=>name.startsWith('.cloudflared-')).length,0);
-  }finally{await fs.rm(dir,{recursive:true,force:true});}
-});
-
-test('Mac archive reader extracts only the regular executable and rejects symlinks and truncation',()=>{
-  const {gzipSync}=require('node:zlib');
-  function archive(name,type='0',length=4){const header=Buffer.alloc(512);header.write(name);header.write(length.toString(8).padStart(11,'0'),124);header.write(type,156);return gzipSync(Buffer.concat([header,Buffer.from('test'),Buffer.alloc(508)]));}
-  assert.equal(cloudflared.executableFromArchive(archive('./cloudflared'),'mac.tgz').toString(),'test');
-  assert.throws(()=>cloudflared.executableFromArchive(archive('../cloudflared'),'mac.tgz'),/未找到/);
-  assert.throws(()=>cloudflared.executableFromArchive(archive('cloudflared','2'),'mac.tgz'),/格式/);
-  assert.throws(()=>cloudflared.executableFromArchive(archive('cloudflared','0',9999),'mac.tgz'),/不完整/);
-});
-
-for(const arch of ['x64','arm64'])test('Linux '+arch+' installer verifies the raw executable before probing',async()=>{
-  const fs=require('node:fs/promises'),os=require('node:os');
-  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'cloudflared-linux-'));
-  const bytes=Buffer.from('synthetic ELF'),name=cloudflared.assetName('linux',arch),tag='2026.1.0';
-  const asset={name,size:bytes.length,digest:'sha256:'+cloudflared.digest(bytes),browser_download_url:'https://github.com/cloudflare/cloudflared/releases/download/'+tag+'/'+name};
-  let checks=0,bad=false;
-  const fetch=async url=>new Response(url.includes('api.github.com')?JSON.stringify({tag_name:tag,assets:[{...asset,digest:bad?'sha256:'+'0'.repeat(64):asset.digest}]}):bytes);
-  try{
-    const args={dataDir:dir,platform:'linux',arch,fetch,check:async file=>{
-      checks++;assert.deepEqual(await fs.readFile(file),bytes);
-      if(process.platform!=='win32')assert.equal((await fs.stat(file)).mode&0o777,0o700);
-      return 'cloudflared version '+tag;
-    }};
-    bad=true;await assert.rejects(cloudflared.install(args),/SHA-256/);assert.equal(checks,0);
-    bad=false;const result=await cloudflared.install(args);assert.equal(checks,1);
-    assert.equal(path.basename(result.path),'cloudflared');
-    assert.equal(path.basename(path.dirname(result.path)),'cloudflared-'+tag+'-'+arch);
-    assert.deepEqual(await fs.readFile(result.path),bytes);
-  }finally{await fs.rm(dir,{recursive:true,force:true});}
-});
-
-test('missing Cloudflare opens setup before start and installing preserves drafts',async()=>{
-  const ui=await renderer();let started=0;
-  ui.value.preferences.tunnel=true;await ui.poll();ui.api.start=async()=>{started++;};
-  ui.api.checkCloudflared=async()=>{throw Error('未找到 cloudflared，请点击一键安装，或选择已下载的程序。');};
-  ui.context.tab('accounts');await ui.start();assert.equal(started,0);assert.equal(ui.run('activeTab'),'network');
-  const password=ui.nodes.get('password');
-  password.id='password';password.closest=()=>({dataset:{panel:'devices'}});
-  ui.nodes.get('settings').querySelectorAll=()=>[password];
-  ui.run('savedFields=fieldValues()');
-  ui.nodes.get('password').value='unsaved password';ui.nodes.get('ntfy-topic').value='draft-topic';
-  ui.api.installCloudflared=async()=>({path:'/data/bin/cloudflared',version:'cloudflared version fixture'});
-  await ui.nodes.get('install-cloudflared').onclick();
-  assert.equal(ui.nodes.get('cloudflared').value,'/data/bin/cloudflared');
-  assert.equal(ui.nodes.get('password').value,'unsaved password');assert.equal(ui.nodes.get('ntfy-topic').value,'draft-topic');
-  assert.match(ui.nodes.get('toast-message').textContent,/保存配置/);
-});
-
-
 test('update UI blocks installation while settings are unsaved and preserves drafts',async()=>{
   const ui=await renderer();let installs=0;ui.api.installUpdate=async()=>{installs++;};
   ui.value.update={state:'available',current:'0.2.0-beta.5',version:'0.2.0-beta.6',notes:'<b>plain text</b>'};
-  await ui.poll();ui.run("editedConnection={id:'unsaved'};updateDirty()");
+  await ui.poll();ui.run("dirty=true;$('ntfy-token').value='unsaved'");
   await ui.nodes.get('install-update').onclick();assert.equal(installs,0);
   assert.match(ui.nodes.get('toast-message').textContent,/先保存/);
   assert.equal(ui.nodes.get('update-notes').textContent,'<b>plain text</b>');
-  ui.context.applyLanguage('en');assert.equal(ui.run('editedConnection.id'),'unsaved');
+  ui.context.applyLanguage('en');assert.equal(ui.nodes.get('ntfy-token').value,'unsaved');
 });
 
 test('check update button locks immediately and unlocks after failed check',async()=>{
@@ -1179,25 +778,6 @@ test('release list refresh preserves the selected package name while rebinding n
   assert.equal(ui.nodes.get('update-versions-download').disabled,true);assert.equal(ui.nodes.get('update-versions-install').disabled,true);assert.deepEqual(selected,['opaque-1','opaque-2']);
 });
 
-test('login validity is collected as zero and survives polling and language edits',async()=>{
-  const ui=await renderer();const field=ui.nodes.get('session-hours');field.id='session-hours';field.type='number';field.closest=selector=>selector==='[data-panel]'?({dataset:{panel:'network'}}):null;
-  ui.nodes.get('settings').querySelectorAll=()=>[field];
-  ui.run('dirty=false;render(snapshot)');assert.equal(Number(field.value),12);
-  field.value='0';ui.run('updateDirty()');await ui.poll();ui.run("applyLanguage('en')");
-  assert.equal(field.value,'0');assert.equal(ui.run('collect().auth.sessionHours'),0);
-});
-
-test('password edit defaults to revoking phones and can keep bindings explicitly',async()=>{
-  const ui=await renderer();
-  const password=ui.nodes.get('password'),option=ui.nodes.get('revoke-bound-devices-option'),box=ui.nodes.get('revoke-bound-devices');
-  assert.equal(option.hidden,true);assert.equal(box.checked,true);
-  password.value='a new password';ui.nodes.get('settings').oninput();
-  assert.equal(option.hidden,false);assert.equal(ui.run('collect().auth.revokeBoundDevices'),true);
-  box.checked=false;ui.nodes.get('settings').onchange();
-  assert.equal(ui.run('collect().auth.revokeBoundDevices'),false);
-  password.value='';ui.nodes.get('settings').oninput();assert.equal(option.hidden,true);
-});
-
 test('device policy drafts survive list refresh and language changes and use local IPC',async()=>{
   const ui=await renderer();const calls=[];
   const state={policy:{allowlistEnabled:false,allowlist:[],blocklist:[],trustedProxies:[]},sessions:[]};
@@ -1220,76 +800,6 @@ test('failed device policy save retains the editable draft',async()=>{
   assert.equal(ui.nodes.get('device-policy').inert,false);
 });
 
-test('LAN selection drafts survive polling and are saved with local browser access disabled',async()=>{
-  const ui=await renderer();
-  ui.value.networkInterfaces=[
-    {id:'Ethernet',name:'Ethernet',addresses:['192.168.1.7']},
-    {id:'VMnet8',name:'VMnet8',addresses:['192.168.55.1']}];
-  await ui.poll();
-  assert.deepEqual(Array.from(ui.run('lanDraft')),['Ethernet','VMnet8']);
-  ui.nodes.get('lan-dialog').open=true;ui.nodes.get('lan-scope').value='selected';
-  ui.run("lanDraft=['Ethernet']");
-  await ui.poll();assert.deepEqual(Array.from(ui.run('lanDraft')),['Ethernet']);
-  let edit;
-  ui.api.networkSettings=async value=>{edit=value;ui.value.preferences.lanInterfaces=value.value;return {applied:true};};
-  await ui.run("applyNetwork({setting:'lanInterfaces',value:lanDraft},$('lan-dialog'))");
-  assert.deepEqual(Array.from(edit.value),['Ethernet']);
-  assert.equal(edit.setting,'lanInterfaces');
-  ui.value.runtime.running=true;await ui.poll();
-  assert.notEqual(ui.nodes.get('local-access').disabled,true);
-  assert.equal(ui.nodes.get('lan-scope').disabled,false);
-});
-
-test('selected adapter identity survives its address changing',async()=>{
-  const ui=await renderer();
-  ui.value.preferences.lanInterfaces=['Wi-Fi'];
-  ui.value.preferences.lanAddresses=['192.168.1.7'];
-  ui.value.networkInterfaces=[{id:'Wi-Fi',name:'Wi-Fi',addresses:['192.168.1.7']}];
-  await ui.poll();
-  ui.value.networkInterfaces=[{id:'Wi-Fi',name:'Wi-Fi',addresses:['192.168.3.9']}];
-  await ui.poll();
-  assert.deepEqual(Array.from(ui.run('lanDraft')),['Wi-Fi']);
-  assert.match(ui.run("document.getElementById('lan-addresses').children[0].children[1].textContent"),/192\.168\.3\.9/);
-  assert.equal(Object.hasOwn(ui.run('collect().preferences'),'lanAddresses'),false);
-});
-
-test('network recovery preserves an explicit off choice and does not overwrite general drafts',async()=>{
-  const ui=await renderer(),calls=[];ui.value.networkAdaptation={enabled:false};ui.value.runtime.running=true;
-  ui.api.networkAdaptation=async payload=>{calls.push(payload);ui.value.networkAdaptation={enabled:payload.enabled};return ui.value.networkAdaptation;};
-  await ui.poll();const box=ui.nodes.get('network-adaptation-enabled');assert.equal(box.checked,false);assert.equal(box.disabled,false);
-  ui.nodes.get('port').value='8790';box.checked=true;await box.onchange({stopPropagation(){}});
-  assert.equal(calls.length,1);assert.equal(calls[0].action,'set');assert.equal(calls[0].enabled,true);assert.equal(box.checked,true);assert.equal(ui.nodes.get('port').value,'8790');
-  assert.equal(Object.hasOwn(ui.run('collect().preferences'),'networkAdaptation'),false);
-  assert.equal(Object.hasOwn(ui.run('collect().preferences'),'networkAdaptationEnabled'),false);
-  box.id='network-adaptation-enabled';ui.nodes.get('settings').querySelectorAll=()=>[box];assert.equal(ui.run('fields().length'),0);
-});
-
-test('desktop network recovery reconciles an uncertain write exactly once',async()=>{
-  const ui=await renderer(),calls=[];ui.value.networkAdaptation={enabled:false};
-  ui.api.networkAdaptation=async payload=>{calls.push(payload);if(payload.action==='set')throw Error('timeout');return {enabled:true};};await ui.poll();
-  const box=ui.nodes.get('network-adaptation-enabled');box.checked=true;await box.onchange();
-  assert.deepEqual(calls.map(row=>row.action),['set','status']);assert.equal(box.checked,true);assert.equal(box.disabled,false);
-  assert.doesNotMatch(ui.nodes.get('toast-message').textContent,/timeout/);
-  ui.api.networkAdaptation=async payload=>{if(payload.action==='set')throw Error('save rejected');return {enabled:true};};
-  box.checked=false;await box.onchange();assert.equal(box.checked,true);assert.match(ui.nodes.get('toast-message').textContent,/save rejected/);
-});
-
-test('a snapshot started before the live network save cannot undo its result',async()=>{
-  const ui=await renderer();ui.value.networkAdaptation={enabled:false};ui.api.networkAdaptation=async()=>({enabled:true});await ui.poll();
-  let finish;ui.api.snapshot=()=>new Promise(resolve=>finish=resolve);const reading=ui.poll();
-  const box=ui.nodes.get('network-adaptation-enabled');box.checked=true;await box.onchange();finish(structuredClone(ui.value));await reading;
-  assert.equal(box.checked,true);assert.equal(ui.run('snapshot.networkAdaptation.enabled'),true);
-});
-
-test('network recovery IPC is narrowly allowlisted and forwarded by preload',async()=>{
-  const fs=require('node:fs'),vm=require('node:vm');
-  const script="let value='';process.stdin.on('data',data=>value+=data);process.stdin.on('end',()=>console.log(JSON.stringify({ok:true,result:{action:process.argv[1],payload:JSON.parse(value)}})));";
-  const payload={action:'set',enabled:true};const result=await runWorker({executable:process.execPath,prefix:['-e',script],dataDir:'/fixture'},'network-adaptation',payload);
-  assert.deepEqual(result,{action:'network-adaptation',payload});
-  let api;const calls=[];vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../desktop/preload.cjs'),'utf8'),{process:{platform:'darwin'},require:()=>({contextBridge:{exposeInMainWorld(_name,value){api=value;}},ipcRenderer:{invoke(...args){calls.push(args);}}})});
-  api.networkAdaptation(payload);assert.deepEqual(calls,[['bridge:network-adaptation',payload]]);
-});
-
 test('project navigation uses fixed project destinations',async()=>{
   const ui=await renderer(),opened=[];ui.api.open=async target=>opened.push(target);
   await ui.nodes.get('project-home').onclick();
@@ -1299,7 +809,7 @@ test('project navigation uses fixed project destinations',async()=>{
 
 test('entry notification preference, current-link test and update readiness stay independent of chat watches',async()=>{
   const ui=await renderer();
-  ui.value.preferences.tunnel=true;
+  ui.value.urls=['https://desktop.example.ts.net/'];
   await ui.poll();
   assert.match(ui.nodes.get('update-address-state').textContent,/未开启/);
   ui.value.notifications.addressEnabled=true;
@@ -1389,12 +899,7 @@ test('native window title and local target copy respect their fixed origins',asy
   let prevented=0;events['page-title-updated']({preventDefault(){prevented++;}},'Different page title');
   assert.equal(prevented,1);assert.equal(instance.title,'Codex 手机网关');
   const event={sender:instance.webContents,senderFrame:instance.webContents.mainFrame};
-  const originalWorker=context.worker,networkCalls=[];
-  context.worker=async(action,payload)=>{networkCalls.push({action,payload});return {enabled:payload.enabled===true};};
-  assert.equal((await handlers['bridge:network-adaptation'](event,{action:'set',enabled:true})).enabled,true);
-  assert.deepEqual(networkCalls,[{action:'network-adaptation',payload:{action:'set',enabled:true}}]);
-  await assert.rejects(handlers['bridge:network-adaptation']({...event,senderFrame:{}},{action:'set',enabled:false}),/不允许的界面来源/);
-  assert.equal(networkCalls.length,1);context.worker=originalWorker;
+  for(const name of ['network-adaptation','network-settings','pairing','cloud','server-setup'])assert.equal(handlers['bridge:'+name],undefined);
   handlers['bridge:set-language'](event,'zh-CN');assert.equal(changes,0);
   handlers['bridge:set-language'](event,'en');assert.equal(changes,1);
   handlers['bridge:set-language'](event,'en');assert.equal(changes,1);
@@ -1405,8 +910,8 @@ test('native window title and local target copy respect their fixed origins',asy
   await assert.rejects(handlers['bridge:copy'](event,'http://127.0.0.1:65536'),/地址不可用/);
   await assert.rejects(handlers['bridge:copy'](event,'http://127.0.0.1:8788/path'),/地址不可用/);
   await assert.rejects(handlers['bridge:copy'](event,'http://192.168.1.2:8787'),/地址不可用/);
-  await handlers['bridge:open'](event,'setup-external');
-  assert.match(opened[0],/#external$/);
+  await assert.rejects(handlers['bridge:open'](event,'setup-external'),/地址不可用/);
+  assert.deepEqual(opened,[]);
 });
 
 

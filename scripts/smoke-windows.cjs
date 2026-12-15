@@ -78,20 +78,10 @@ async function main(){
     });
   }
   const settings=await worker('snapshot');
-  Object.assign(settings.preferences,{port,lan:true,tunnel:false,codexHome:data,autoStart:false,connections:[
-    {id:'smoke-server',name:'Server test',enabled:true,accessMode:'server',publicUrl:'https://server.example.com',sshTarget:'test-only',sshRemotePort:18787},
-    {id:'smoke-nas',name:'NAS test',enabled:true,accessMode:'nas',publicUrl:'https://nas.example.com',proxyUpstream:'http://192.0.2.1:'+port},
-    {id:'smoke-quick',name:'Temporary test',enabled:false,accessMode:'quick'}
-  ]});
+  Object.assign(settings.preferences,{port,codexHome:data,autoStart:false});
   await worker('save',settings);
-  for(const id of ['smoke-server','smoke-nas']){
-    const bundle=await worker('deployment',{id});
-    assert.ok(bundle.files['compose.yaml']);assert.ok(bundle.files['DEPLOYMENT_EN.md']);
-    assert.ok(!JSON.stringify(bundle.files).includes('password_hash'));
-    const exported=await worker('export-deployment',{id});
-    assert.equal((await fs.readFile(exported.path)).subarray(0,2).toString(),'PK');
-  }
-  let stderr='',client,started=false,child,exited;
+  assert.equal(settings.auth.mode,'tailscale');
+  let stderr='',client,child,exited;
   function launch(extra=[]){
     child=spawn(executable,['--remote-debugging-address=127.0.0.1','--remote-debugging-port='+debugPort,...extra],{env,stdio:['ignore','ignore','pipe']});
     child.stderr.on('data',value=>stderr+=value);
@@ -117,28 +107,8 @@ async function main(){
     assert.equal(await client.evaluate("document.getElementById('bark-key').type"),'password');
     assert.equal(await client.evaluate("document.getElementById('bark-server').value"),'https://api.day.app');
     assert.equal(await client.evaluate("Boolean(document.getElementById('test-bark'))"),true);
-    assert.equal(await client.evaluate("document.querySelectorAll('.connection-card').length"),3);
-    // Only local access is started. The synthetic SSH/NAS entries never connect.
-    await client.evaluate("document.querySelector('[data-tab=network]').click()");
-    const enabledConnections=await client.evaluate('snapshot.preferences.connections.filter(row=>row.enabled).map(row=>row.id)');
-    for(const id of enabledConnections){
-      await client.evaluate(`document.getElementById(${JSON.stringify('connection-'+id+'-enabled')}).click()`);
-      await until(()=>client.evaluate(`!networkApplying&&snapshot.preferences.connections.find(row=>row.id===${JSON.stringify(id)})?.enabled===false`),'Connection disabled: '+id);
-    }
-    await client.evaluate("document.getElementById('lan').click()");
-    await until(()=>client.evaluate('!networkApplying&&snapshot.preferences.lan===false'),'LAN disabled');
-    assert.equal(await client.evaluate('snapshot.preferences.lan'),false);
-    await client.evaluate("tab('overview')");
-    await client.evaluate("document.getElementById('start').click()");started=true;
-    await until(()=>client.evaluate('snapshot.runtime.running'),'Bundled gateway startup',90000);
-    assert.equal(await client.evaluate("document.getElementById('port-trigger').disabled"),false);
-    const base='http://127.0.0.1:'+port;
-    assert.equal((await get(base+'/api/sessions')).status,401);
-    for(const route of ['/','/app.js','/i18n.js','/markdown.js','/timeline.js','/vendor/katex/katex.min.js'])assert.equal((await get(base+route)).status,200,route);
-    assert.ok((await (await get(base+'/')).text()).includes('id="notify-completion"'));
-    assert.ok((await (await get(base+'/app.js')).text()).includes('notifyOnCompletion'));
-    const phone=await execute(require('electron'),[path.join(root,'scripts/smoke-mobile.cjs'),base+'/'],{env,windowsHide:true,timeout:30000});
-    assert.ok(phone.stdout.includes('"passed":11'),'Mobile browser checks must run');
+    assert.equal(await client.evaluate('snapshot.runtime.running'),false);
+    assert.equal(await client.evaluate('snapshot.auth.mode'),'tailscale');
     async function screenshot(name){
       const image=await client.call('Page.captureScreenshot',{format:'png'});
       const filename=path.join(data,name+'.png');await fs.writeFile(filename,Buffer.from(image.data,'base64'));return filename;
@@ -147,7 +117,6 @@ async function main(){
     await client.evaluate("document.querySelector('[data-tab=notifications]').click();document.getElementById('ntfy-topic').value='unsaved-topic';document.getElementById('ntfy-topic').dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-set-language=en]').click()");
     await until(()=>client.evaluate("document.documentElement.lang==='en'&&!document.querySelector('[data-set-language=en]').disabled"),'English switch');
     assert.equal(await client.evaluate("document.getElementById('page-title').textContent"),require('../web/shared/i18n.js').dictionary['消息通知']);
-    assert.equal(await client.evaluate("document.getElementById('hero-title').textContent"),'Gateway running');
     assert.equal(await client.evaluate("document.getElementById('ntfy-topic').value"),'unsaved-topic');
     assert.equal(await client.evaluate('dirty'),true);
     assert.equal(await client.evaluate("document.getElementById('save').textContent"),'Save settings');
@@ -159,11 +128,8 @@ async function main(){
       assert.equal(await client.evaluate('document.documentElement.scrollWidth>innerWidth'),false,panel);
       screenshots.push(await screenshot('english-'+panel));
       if(panel==='network'){
-        // Purchase content is supplied by the server; ordinary packaging smoke stays offline.
-        assert.equal(await client.evaluate("document.querySelector('[data-cloud-open-sponsor]').getAttribute('aria-controls')"),'cloud-sponsor-dialog');
-        assert.equal(await client.evaluate("document.querySelector('#cloud-sponsor-dialog').open"),false);
-        assert.equal(await client.evaluate("document.querySelector('[data-cloud-show-sponsor-qr]')===null"),true);
-        assert.equal(await client.evaluate("document.querySelector('[data-cloud-web-allow]').hidden"),true);
+        assert.equal(await client.evaluate("!!document.getElementById('private-address')"),true);
+        assert.equal(await client.evaluate("document.querySelector('#lan,#cloud-account,#tunnel')"),null);
       }
     }
     await client.evaluate("document.querySelector('[data-set-language=zh]').click()");
@@ -171,13 +137,12 @@ async function main(){
     assert.equal(await client.evaluate("document.getElementById('save').textContent"),'保存配置');
     assert.equal(await client.evaluate("document.getElementById('ntfy-topic').value"),'unsaved-topic');
     await client.call('Emulation.clearDeviceMetricsOverride');
-    await client.evaluate("document.querySelector('[data-tab=notifications]').click();document.getElementById('ntfy-topic').value='windows-smoke';document.getElementById('ntfy-topic').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('session-hours').value='0';document.getElementById('session-hours').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('bark-key').value='synthetic-bark-key';document.getElementById('bark-key').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('settings').requestSubmit()");
+    await client.evaluate("document.querySelector('[data-tab=notifications]').click();document.getElementById('ntfy-topic').value='windows-smoke';document.getElementById('ntfy-topic').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('bark-key').value='synthetic-bark-key';document.getElementById('bark-key').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('settings').requestSubmit()");
     await until(()=>client.evaluate("!dirty&&snapshot.notifications.topic==='windows-smoke'"),'Settings save');
     assert.equal(await client.evaluate('snapshot.notifications.enabled'),false);
     assert.equal(await client.evaluate('snapshot.notifications.barkEnabled'),false);
     assert.equal(await client.evaluate('snapshot.notifications.hasBarkKey'),true);
     assert.equal(await client.evaluate('snapshot.notifications.barkKey'),'');
-    assert.equal(await client.evaluate('snapshot.auth.sessionHours'),0);
     assert.equal(await client.evaluate("document.getElementById('bark-key').value"),'synthetic-bark-key');
     assert.equal(await client.evaluate("document.getElementById('bark-key').type"),'password');
     screenshots.push(await screenshot('notifications'));
@@ -193,25 +158,20 @@ async function main(){
     const closed=await execute(path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe'),['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${child.pid}).CloseMainWindow()`],{env,windowsHide:true,timeout:15000});
     assert.equal(closed.stdout.trim(),'True','Native window close must be delivered');
     // Hidden Chromium windows can suspend both evaluation and discovery.
-    // Check the independent gateway, then reuse this CDP session after restore.
     await delay(300);
     assert.equal(child.exitCode,null);
-    assert.equal((await get(base+'/api/auth')).status,200);
     await execute(executable,[],{env,timeout:15000});
     await until(()=>client.evaluate("document.visibilityState==='visible'"),'Single-instance restore');
     await client.evaluate("document.querySelector('[data-tab=advanced]').click()");
     assert.equal(await client.evaluate("document.getElementById('data-dir').textContent"),data);
     const overflow=await client.evaluate('document.documentElement.scrollWidth>innerWidth');assert.equal(overflow,false);
     screenshots.push(await screenshot('advanced'));
-    await client.evaluate("document.querySelector('[data-tab=overview]').click();document.getElementById('stop').click()");
-    await until(()=>client.evaluate('!snapshot.runtime.running'),'Graceful stop');started=false;
     assert.equal((await worker('snapshot')).runtime.running,false);
     await client.evaluate("document.querySelector('[data-set-language=en]').click()");
     await until(()=>client.evaluate("document.documentElement.lang==='en'&&!document.querySelector('[data-set-language=en]').disabled"),'Persist English');
     client.close();child.kill();await exited;launch();await connectApp();
     assert.equal(await client.evaluate('snapshot.notifications.hasBarkKey'),true);
     assert.equal(await client.evaluate('snapshot.notifications.barkKey'),'');
-    assert.equal(await client.evaluate('snapshot.auth.sessionHours'),0);
     assert.equal(await client.evaluate('document.documentElement.lang'),'en');
     assert.equal(await client.evaluate("document.querySelector('[data-set-language=en]').getAttribute('aria-pressed')"),'true');
     assert.equal(await client.evaluate("document.getElementById('hero-start-label').textContent"),'Start gateway');
@@ -222,23 +182,16 @@ async function main(){
       await client.evaluate("$('login-startup').checked=true;$('login-startup').onchange();$('settings').requestSubmit()");
       await until(()=>client.evaluate('!saving&&!dirty&&snapshot.loginStartup.enabled'),'Login startup save');
       assert.equal(await client.evaluate('snapshot.preferences.autoStart'),true);
-      client.close();child.kill();await exited;launch(['--login-startup']);
-      // Hidden renderer evaluation can pause; gateway readiness is checked independently.
-      await until(async()=>{const value=await worker('snapshot');return value.runtime.running;},'Hidden login gateway startup',60000);started=true;
-      const visibility=await execute(path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe'),['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${child.pid}).MainWindowHandle`],{env,windowsHide:true,timeout:15000});
-      assert.equal(visibility.stdout.trim(),'0','Login launch must stay in tray');
-      await execute(executable,[],{env,timeout:15000});await connectApp();
-      await until(()=>client.evaluate("document.visibilityState==='visible'"),'Manual restore after login launch');
-      await client.evaluate('stopGateway()');started=false;
+      // Windows can configure startup. The private listener requires Linux.
+      assert.equal((await worker('snapshot')).runtime.running,false);
     }finally{
       if(client&&child.exitCode===null){
         await client.evaluate(`$('login-startup').checked=${previousStartup};$('login-startup').onchange();$('settings').requestSubmit()`);
         await until(()=>client.evaluate(`!saving&&!dirty&&snapshot.loginStartup.enabled===${previousStartup}`),'Restore login startup preference');
       }
     }
-    console.log(JSON.stringify({ok:true,executable,data,screenshots,checks:['login startup save and readback','hidden login launch starts gateway','manual restore after login launch','bundled runtime without Python or Node on PATH','Unicode data path','renderer isolation','start and stop','private HTTP routes','local assets','parallel connection settings','server and NAS deployment ZIPs','11 mobile bilingual browser checks','notification settings saved without publishing','close to tray keeps gateway online','second launch restores window','bilingual switch preserves drafts','language survives app restart','English layout at 820x640','no horizontal overflow']}));
+    console.log(JSON.stringify({ok:true,executable,data,screenshots,checks:['login startup preference','private-only settings','notification settings','tray restore','language persistence']}));
   }finally{
-    if(started){try{await worker('stop');}catch(error){console.error('Test cleanup:',error.message);}}
     client?.close();
     if(child.exitCode===null)child.kill();
     await exited;

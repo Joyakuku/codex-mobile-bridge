@@ -1,6 +1,5 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
-const verifyQR=require('./verify-packaged-qr.cjs');
 const {applicationId}=require('../desktop/shared/application-identity.cjs');
 
 function writeIdentity(context){
@@ -15,5 +14,5 @@ function writeIdentity(context){
     for(const name of ['icon.ico','icon-dark.ico'])fs.copyFileSync(path.join(__dirname,'../desktop/assets',name),path.join(directory,name));
   }
 }
-module.exports=async context=>{await verifyQR(context);writeIdentity(context);};
+module.exports=async context=>{writeIdentity(context);};
 module.exports.writeIdentity=writeIdentity;

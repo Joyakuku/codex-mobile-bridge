@@ -25,7 +25,7 @@ async function main(){
   const base='http://127.0.0.1:'+server.address().port,worker=(action,payload)=>runWorker({executable,dataDir},action,payload);
   try{
     let state=await worker('snapshot');
-    Object.assign(state.preferences,{codexHome:dataDir,autoStart:false,lan:false,tunnel:false,connections:[]});
+    Object.assign(state.preferences,{codexHome:dataDir,autoStart:false});
     Object.assign(state.notifications,{enabled:false,topic:'',barkEnabled:true,barkServer:base+'/bark',barkKey:'synthetic-bark-key'});
     state=await worker('save',state);
     assert.equal(state.notifications.enabled,false);assert.equal(state.notifications.barkEnabled,true);

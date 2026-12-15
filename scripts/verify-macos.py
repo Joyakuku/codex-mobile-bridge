@@ -25,10 +25,6 @@ def verify(app, arch):
     native_arch = {'arm64': 'arm64', 'x64': 'x86_64'}[arch]
     runtime = app/'Contents/Resources/gateway/codex-mobile-gateway'
     info = plistlib.loads((app/'Contents/Info.plist').read_bytes())
-    cloudflared = runtime.parent/'_internal/cloudflared/cloudflared'
-    if not (cloudflared.parent/'LICENSE').is_file():
-        raise RuntimeError('Missing bundled cloudflared license')
-    subprocess.run([str(cloudflared), '--version'], check=True, timeout=10)
     helpers = [runtime.parent/'_internal/client-helpers'/name for name in ('claude-bridge-helper', 'zcode-bridge-helper', 'update-launcher')]
     for helper in helpers:
         subprocess.run(['codesign', '--verify', '--strict', str(helper)], check=True)
@@ -39,7 +35,7 @@ def verify(app, arch):
         release_identity.read(runtime.resolve())
     if helper_path(app).exists():
         verify_zcode_starter(app)
-    for executable in (app/'Contents/MacOS'/info['CFBundleExecutable'], runtime, cloudflared, *helpers):
+    for executable in (app/'Contents/MacOS'/info['CFBundleExecutable'], runtime, *helpers):
         subprocess.run(['lipo', str(executable), '-verify_arch', native_arch], check=True)
     subprocess.run(['codesign', '--verify', '--deep', '--strict', '--verbose=2', str(app)], check=True)
     subprocess.run(['codesign', '--verify', '--strict', '--verbose=2', str(runtime)], check=True)

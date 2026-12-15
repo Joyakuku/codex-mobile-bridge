@@ -26,8 +26,6 @@ class DesktopOverview {
       stopped: '网关已停止', starting: '正在启动', running: '网关运行中', error: '启动失败',
     }[state]);
     if (label.textContent !== title) label.textContent = title;
-    const port = hero.querySelector('#hero-port-chip');
-    port.disabled = blocked || starting;
     hero.querySelector('#hero-chip-text').textContent = t('端口') + ' ' + preferences.port
       + (failure?.portOccupied ? ' ' + t('冲突') : '');
     hero.querySelector('.hero-error-row').hidden = state !== 'error';
@@ -37,9 +35,6 @@ class DesktopOverview {
 
     this.renderPrimaryAction(running, starting, t(starting ? '启动中' : failure ? '重试启动' : '启动网关'));
     hero.querySelector('#stop').hidden = !running;
-    const fix = hero.querySelector('#hero-fix-port');
-    fix.hidden = !failure?.portOccupied;
-    fix.disabled = blocked;
 
     this.renderAddressStatus(snapshot);
     const profile = JSON.stringify([dataDir, runtime.instanceId, running]);
@@ -172,9 +167,10 @@ class DesktopOverview {
     this.pills.replaceChildren(...chips);
   }
 
-  renderAddresses({urls, preferences, runtime}) {
+  renderAddresses({urls, runtime}) {
     const list = this.root.querySelector('#addresses');
-    const addresses = connectionEntrances(urls, preferences.connections);
+    const address = privateAddress(urls);
+    const addresses = address ? [{url: address, kind: 'remote', label: 'Tailscale Serve'}] : [];
     const language = BridgeI18n.language();
     const signature = JSON.stringify([addresses, runtime.running, language]);
     if (list.dataset.addresses === signature) return;
@@ -182,7 +178,7 @@ class DesktopOverview {
     const previous = this.addressRows || new Map();
     this.addressRows = new Map(addresses.map(({url, kind, label}) => {
       const key = JSON.stringify([url, kind, label, runtime.running, language]);
-      return [key, previous.get(key) || this.addressRow(url, kind, label, runtime.running)];
+      return [key, previous.get(key) || this.addressRow(url, kind, label)];
     }));
     for (const [key, row] of previous) {
       if (!this.addressRows.has(key)) row.remove();
@@ -194,25 +190,11 @@ class DesktopOverview {
     }
   }
 
-  addressRow(url, kind, label, running) {
+  addressRow(url, kind, label) {
     const row = createOverviewAddressRow({
       url, kind, title: t(label), copyAddress: () => this.api.copy(url),
       openAddress: () => this.api.open(url), reportError: this.reportError,
     });
-    const open = row.querySelector('.ghost-icon-btn');
-    const qr = row.querySelector('.qr-pill-btn');
-    if (kind === 'local') {
-      open.className = 'open-pill-btn';
-      const text = document.createElement('span');
-      text.textContent = t('打开');
-      open.append(text);
-      qr.remove();
-    } else {
-      qr.querySelector('.entry-action-label').textContent = t('扫码');
-      bindPairingAction(qr, url);
-      qr.disabled = !running;
-      qr.title = t(running ? '手机配对二维码' : '网关启动后可用');
-    }
     return row;
   }
 }
@@ -256,4 +238,8 @@ function createOverviewAddressRow({url, kind, title, copyAddress, openAddress, r
   open.setAttribute('aria-label', t('打开') + ' ' + title);
   open.onclick = () => openAddress().catch(reportError);
   return row;
+}
+
+function privateAddress(urls) {
+  return urls?.find(url => /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net\/$/.test(url));
 }

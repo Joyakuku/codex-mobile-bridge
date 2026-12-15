@@ -1,6 +1,6 @@
 # 桌面网关界面
 
-本页说明桌面控制器模块。当前个人版网关通过 [Linux Serve](../docs/tailscale.md) 部署，无需桌面控制器。旧连接模块用于兼容维护。
+本页说明桌面控制器模块。当前个人版网关通过 [Linux Serve](../docs/tailscale.md) 部署，无需桌面控制器。网络页只显示 Serve 地址与私网操作提示。
 
 `main.cjs`、`preload.cjs` 与 `index.html` 保持为 Electron 入口。主进程管理原生窗口和 IPC，预加载脚本保留现有隔离边界；页面脚本通过 `window.bridgeDesktop` 调用网关。
 
@@ -9,7 +9,7 @@
 | `shell/` | `renderer.js` 绑定设置和状态，`layout.js` 组织页面模块；样式与托盘行为同属应用外壳。 |
 | `features/accounts/` | 预览环境的已有账号导入。账号界面复用 `web/features/accounts/`。 |
 | `features/clients/` | 本机客户端发现、接入设置及 Harness 官方 Web 入口。 |
-| `features/connections/` | 旧版网络界面与配对兼容代码，个人私网不使用这些入口。 |
+| `features/connections/` | 私网说明页和通用键盘焦点样式。 |
 | `features/notifications/` | 会话通知订阅管理。 |
 | `features/updates/` | 下载、校验与安装更新；可信公钥与更新器一起维护。 |
 | `shared/` | Python 控制器通信、语言同步、原生翻译和敏感字段组件。 |

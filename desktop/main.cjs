@@ -5,8 +5,6 @@ const fs=require('node:fs');
 const {pathToFileURL}=require('node:url');
 const {runWorker,workerFor,createSnapshotWorker,createManagementWorker}=require('./shared/controller.cjs');
 const {createDesktopEvents}=require('./shared/events.cjs');
-const {pairingImage}=require('./features/connections/qr.cjs');
-const {validateCloud,withWebAddressQR,advertisedWebOrigin,webOpenAllowed}=require('./features/connections/cloud.cjs');
 const {createTray}=require('./shell/tray.cjs');
 const {createFileAccess}=require('./shell/file-access.cjs');
 const {createIconTheme}=require('./shell/icons.cjs');
@@ -14,7 +12,7 @@ const {readApplicationIdentity}=require('./shared/application-identity.cjs');
 const {normalize,translate}=require('./shared/i18n.js');
 const {publishLanguage}=require('./shared/gateway-language.cjs');
 const {readAppearance,saveAppearance}=require('./shell/appearance.cjs');
-const cloudflared=require('./features/connections/cloudflared.cjs');
+const {electronFetch}=require('./features/updates/electron-fetch.cjs');
 const {Updater,allowedMirrorUrl,allowedCatalogueUrl,activeUpdateHandoff}=require('./features/updates/updater.cjs');
 const {relaunchMacUpdate,restoreMacUpdate}=require('./features/updates/mac-handoff.cjs');
 relaunchMacUpdate({app,process});
@@ -23,7 +21,6 @@ restoreDevelopmentEnvironment(app);
 const loginStartup=createLoginStartup(app);
 const {spawn}=require('node:child_process');
 const {randomUUID}=require('node:crypto');
-const {interfaces}=require('./features/connections/network.cjs');
 let language='zh-CN';
 const t=text=>translate(text,language);
 const root=path.resolve(__dirname,'..');
@@ -33,12 +30,11 @@ let fileAccess;
 let applicationIdentity;
 let window,dataDir,tray,quitting=false,snapshotPending,lastSnapshot,updateQuitting=false;
 const iconTheme=createIconTheme({app,nativeTheme,nativeImage,platform:process.platform,assetsDir:path.join(__dirname,'assets'),shellAssetsDir:app.isPackaged?path.join(process.resourcesPath,'icons'):path.join(__dirname,'assets'),getAppId:()=>applicationIdentity.appId,getWindow:()=>window,getTray:()=>tray});
-let installPending,installStatus={},updater,workerWrites=0,officialRemote,updateConfirmation=false,updateStarting=false,cacheDeleting=false,startupCleanup=Promise.resolve();
+let updater,workerWrites=0,officialRemote,updateConfirmation=false,updateStarting=false,cacheDeleting=false,startupCleanup=Promise.resolve();
 const snapshotWorker=createSnapshotWorker();
 const managementWorker=createManagementWorker();
 const desktopEvents=createDesktopEvents(publishDesktopEvents);
 let publishingSnapshot=false,snapshotInvalidated=false,profileRevision=0;
-let connectionSecrets={},setupPending=false;
 const entry=pathToFileURL(path.join(__dirname,'index.html')).href;
 function releaseTray(){quitting=true;desktopEvents.close();iconTheme.dispose();officialRemote?.dispose();snapshotWorker.close();managementWorker.close();tray?.dispose();tray=null;}
 function officialService(){
@@ -117,11 +113,9 @@ function sendDesktopEvent(value){
 }
 function publishDesktopEvents(topics){
   if(quitting||updateQuitting)return;
-  if(topics.includes('directory'))sendDesktopEvent({directory:true});
   if(topics.includes('clients'))sendDesktopEvent({clients:true});
   if(topics.includes('accounts'))sendDesktopEvent({accounts:true});
   if(topics.includes('update'))sendDesktopEvent({update:updater?.status()});
-  if(topics.includes('cloudflared'))sendDesktopEvent({cloudflaredInstall:installStatus});
   if(topics.includes('snapshot'))void publishSnapshot();
 }
 async function publishSnapshot(){
@@ -160,9 +154,7 @@ function localWorkerOptions(){
 }
 function worker(action,payload){
   if(action==='snapshot'&&updateQuitting)return Promise.resolve({...lastSnapshot,update:updater.status()});
-  if(setupPending&&['save','network-settings','start','stop'].includes(action))return Promise.reject(Error('请等待服务器操作完成。'));
-  if(action==='start'||action==='network-settings')payload={...payload,connectionSecrets};
-  const writes=(action==='cloud'&&!['status','capabilities','sponsorship','devices'].includes(payload?.action))||(action==='cli-access'&&payload?.action!=='list')||(action==='network-adaptation'&&payload?.action!=='status')||(['harness','desktop-sessions'].includes(action)&&!['status','clients','detect'].includes(payload?.action))||['server-setup','connection-credentials','save','network-settings','start','stop','devices','notification-watches','webhook-endpoint', 'transfer-settings'].includes(action);
+  const writes=(action==='cli-access'&&payload?.action!=='list')||(['harness','desktop-sessions'].includes(action)&&!['status','clients','detect'].includes(payload?.action))||['save','start','stop','devices','notification-watches','webhook-endpoint', 'transfer-settings'].includes(action);
   if(writes&&updater?.busy)return Promise.reject(Error('正在更新应用，请稍候。'));
   if(writes)workerWrites++;
   if(action==='snapshot'&&snapshotPending)return snapshotPending;
@@ -180,10 +172,10 @@ function worker(action,payload){
       currentProfile(value);
       return value===null?runWorker(options,action,payload):value;
     });
-  }else if(['cloud','accounts','account','cli-access','desktop-sessions','start','stop','network-settings','save'].includes(action)){
+  }else if(['accounts','account','cli-access','desktop-sessions','start','stop','save'].includes(action)){
     request=managementWorker.call(options,action,payload);
   }else request=runWorker(options,action,payload);
-  const result=request.then(value=>['snapshot','save'].includes(action)?{...value,networkInterfaces:value.networkInterfaces??interfaces(),cloudflaredInstall:installStatus,update:updater?.status(),updateResult:updateResult(),updateManaged:updateManaged(),loginStartup:loginStartup.status()}:value).finally(()=>{if(writes)workerWrites--;});
+  const result=request.then(value=>['snapshot','save'].includes(action)?{...value,update:updater?.status(),updateResult:updateResult(),updateManaged:updateManaged(),loginStartup:loginStartup.status()}:value).finally(()=>{if(writes)workerWrites--;});
   if(action==='snapshot'){
     const pending=result.then(value=>{
       currentProfile(value);
@@ -255,8 +247,8 @@ function setupUpdater(){
   const supported=app.isPackaged&&['codex-mobile-bridge-desktop','codex-mobile-bridge-test'].includes(packageName)&&['darwin','win32','linux'].includes(process.platform);
   const installSupported=supported&&packageName==='codex-mobile-bridge-desktop';
   updater=new Updater({current:app.getVersion(),key:fs.readFileSync(path.join(__dirname,'features/updates/update-public-key.pem')),
-    fetch:cloudflared.electronFetch(net,allowedMirrorUrl),directory:updateDirectory,
-    catalogueFetch:cloudflared.electronFetch(net,allowedCatalogueUrl),
+    fetch:electronFetch(net,allowedMirrorUrl),directory:updateDirectory,
+    catalogueFetch:electronFetch(net,allowedCatalogueUrl),
     skipFile:path.join(app.getPath('userData'),'skipped-update.json'),format:process.platform==='linux'?(process.env.APPIMAGE?'AppImage':'deb'):'zip',
     supported,installSupported,onChange:()=>desktopEvents.publish('update'),
     preflight:process.platform==='win32'?async()=>{
@@ -284,37 +276,7 @@ function showFileAccess(automatic=false){
   });
 }
 function register(){
-  const webEntries=new Map();
   ipcMain.handle('bridge:appearance',(event,theme)=>{authorize(event);return appearance(theme);});
-  ipcMain.handle('bridge:cloud',async(event,payload)=>{
-    authorize(event);
-    const request=validateCloud(payload),requestedDirectory=request.dataDir;
-    if(requestedDirectory!==undefined&&requestedDirectory!==dataDir)throw Error('网关资料目录已变化，请重新打开管理页。');
-    delete request.dataDir;
-    const profile=dataDir,revision=profileRevision;
-    const entryKey=profile+'\0'+request.origin;
-    if(request.action==='open-web'){
-      const entry=webEntries.get(entryKey),current=await worker('cloud',{action:'status',...(request.profile_id?{profile_id:request.profile_id}:{})});
-      if(profile!==dataDir||revision!==profileRevision||entry!==webEntries.get(entryKey)||entry?.profile!==profile||!webOpenAllowed(request,current,entry))throw Error('Cloud service: web_address_unavailable');
-      return shell.openExternal(entry.webOrigin);
-    }
-    const result=await worker('cloud',request);
-    if(profile!==dataDir||revision!==profileRevision)throw Error('网关资料目录已变化，请重新打开管理页。');
-    if(request.action==='capabilities'){
-      const value=await withWebAddressQR(result);
-      if(profile!==dataDir||revision!==profileRevision)throw Error('网关资料目录已变化，请重新打开管理页。');
-      webEntries.set(entryKey,{profile,origin:request.origin,webOrigin:advertisedWebOrigin(result)});
-      return value;
-    }
-    if(request.action==='devices')for(const device of result.devices||[]){
-      const code=device.pairing_code;
-      if(typeof code==='string'&&/^bridge-pair:v1:[0-9a-f-]{36}:[0-9A-F]{64}:[0-9a-f]{32}$/.test(code)){
-        device.pairing_image=(await pairingImage({url:code})).image;
-      }
-    }
-    if(profile!==dataDir||revision!==profileRevision)throw Error('网关资料目录已变化，请重新打开管理页。');
-    return result;
-  });
   ipcMain.handle('bridge:check-update',(event,payload)=>{authorize(event);return updater.check({manual:true,channel:payload?.channel});});
   ipcMain.handle('bridge:skip-update',event=>{authorize(event);return updater.skip();});
   ipcMain.handle('bridge:update-versions',async(event,payload)=>{
@@ -359,7 +321,7 @@ function register(){
   ipcMain.handle('bridge:install-update',async(event,payload)=>{
     authorize(event);
     if(updater.status().canInstall===false)throw Error('Test 版支持下载和缓存管理，请手动安装所选版本。');
-    const blocked=()=>installPending||workerWrites||setupPending||cacheDeleting||updateManaged();
+    const blocked=()=>workerWrites||cacheDeleting||updateManaged();
     if(blocked()||updateConfirmation||updateStarting)throw Error('请等待当前操作完成后再更新。');
     const value=updater.status(),candidateId=payload?.candidateId;
     if(!candidateId||value.candidateId!==candidateId)throw Error('请先检查更新。');
@@ -384,14 +346,6 @@ function register(){
     }finally{updateConfirmation=false;updateStarting=false;}
   });
   ipcMain.handle('bridge:language',event=>{authorize(event);return language;});
-  ipcMain.handle('bridge:cloud-status',async(event,directory)=>{
-    authorize(event);
-    const revision=profileRevision;
-    if(directory!==dataDir)throw Error('网关资料目录已变化，请重新打开管理页。');
-    const value=await worker('cloud-status');
-    if(revision!==profileRevision)throw Error('网关资料目录已变化，请重新打开管理页。');
-    return value;
-  });
   ipcMain.handle('bridge:set-language',(event,value)=>{
     authorize(event);
     if(!['zh-CN','en'].includes(value))throw Error('Unsupported language');
@@ -400,7 +354,7 @@ function register(){
     fs.writeFileSync(path.join(directory,'language.json'),JSON.stringify({language:value}));
     language=value;const title=t('Codex 手机网关');if(window.getTitle()!==title)window.setTitle(title);tray?.relabel();return language;
   });
-  for(const action of ['snapshot','network-settings','save','start','stop','logs','test-notification','webhook-endpoint','network-adaptation','check-entry','tailscale-setup','devices','account', 'accounts', 'cli-access', 'harness', 'desktop-sessions','notification-watches', 'transfer-settings'])ipcMain.handle('bridge:'+action,async(event,payload)=>{
+  for(const action of ['snapshot','save','start','stop','logs','test-notification','webhook-endpoint','devices','account', 'accounts', 'cli-access', 'harness', 'desktop-sessions','notification-watches', 'transfer-settings'])ipcMain.handle('bridge:'+action,async(event,payload)=>{
     authorize(event);
     if(action==='desktop-sessions'&&payload?.action?.startsWith('zcode-official-')){
       if(updater?.busy)throw Error('正在更新应用，请稍候。');
@@ -436,7 +390,6 @@ function register(){
     }
     if(action==='desktop-sessions'&&payload?.action==='copy-claude-workspace'){const value=await worker(action,{action:'status'});clipboard.writeText(value.claudeWorkspace);return {copied:true};}
     if(action==='desktop-sessions'&&payload?.action==='prepare-claude'){const value=await worker(action,payload);clipboard.writeText(value.script);delete value.script;return value;}
-    if(action==='network-settings'&&payload?.dataDir!==dataDir)throw Error('网关资料目录已变化，请重新打开管理页。');
     if(action==='notification-watches'&&payload?.action==='list'&&payload.dataDir!==undefined&&payload.dataDir!==dataDir)throw Error('网关资料目录已变化，请重新打开管理页。');
     if(action==='save'&&payload?.loginStartup!==undefined){
       loginStartup.validate(payload.loginStartup);
@@ -444,115 +397,16 @@ function register(){
     }
     try{
       const value=await worker(action,payload);
-      if(action==='network-settings'&&value.applied&&payload.setting==='connection'){
-        if(payload.value===null||payload.credential?.remember)delete connectionSecrets[payload.id];
-        else if(payload.credential)connectionSecrets[payload.id]={...payload.credential.secrets};
-      }
       if(action==='save'&&payload?.loginStartup!==undefined){loginStartup.set(payload.loginStartup);value.loginStartup=loginStartup.status();}
       if(action==='snapshot')tray?.observe(value);
       if(['save','start','stop','webhook-endpoint'].includes(action)||
-          action==='notification-watches'&&payload?.action!=='list'||
-          action==='network-adaptation'&&payload?.action==='set')desktopEvents.publish('snapshot');
+          action==='notification-watches'&&payload?.action!=='list')desktopEvents.publish('snapshot');
       return value;
     }catch(error){if(error.validation)return {validationError:{message:error.message,...error.validation}};throw error;}
   });
-  ipcMain.handle('bridge:tailscale-authorize',async(event,value)=>{
-    authorize(event);
-    let address;
-    if(value?.draftPort!==undefined){
-      address=(await worker('tailscale-setup',{draftPort:value.draftPort})).authUrl;
-    }else{
-      const current=await worker('snapshot');
-      if(!current.preferences.connections.some(c=>c.id===value?.id&&c.accessMode==='tailscale'))throw Error('请选择 Tailscale 连接。');
-      address=current.externalStatus?.[value.id]?.authUrl||(await worker('tailscale-setup',{id:value.id})).authUrl;
-    }
-    let url;try{url=new URL(address);}catch{throw Error('请在 Tailscale 客户端完成登录；启动入口后如需额外授权，会在这里提示。');}
-    if(url.protocol!=='https:'||url.hostname!=='login.tailscale.com'||url.username||url.password||(url.port&&url.port!=='443'))throw Error('Tailscale 授权地址无效，请重新检测。');
-    await shell.openExternal(url.href);return {message:'已打开 Tailscale 授权页面。'};
-  });
   ipcMain.handle('bridge:read-credentials',async(event,value={})=>{
     authorize(event);
-    if(value.id&&connectionSecrets[value.id])return {...connectionSecrets[value.id]};
     return worker('read-credentials',value);
-  });
-  ipcMain.handle('bridge:connection-credentials',async(event,value)=>{
-    authorize(event);
-    if(updater?.busy)throw Error('正在更新应用，请稍候。');
-    const current=await worker('snapshot');
-    if(!current.preferences.connections.some(c=>c.id===value?.id))throw Error('请先保存连接配置。');
-    if(value.migrate===true){
-      if(Object.keys(value).some(key=>!['id','migrate'].includes(key)))throw Error('连接凭据迁移格式不正确');
-      const previous=connectionSecrets[value.id];
-      const result=await worker('connection-credentials',{id:value.id,migrate:true});
-      if(connectionSecrets[value.id]===previous)delete connectionSecrets[value.id];
-      return result;
-    }
-    const secret=value.secrets;
-    if(!secret||typeof secret!=='object'||Object.keys(secret).some(key=>!['password','passphrase','tunnelToken','clear'].includes(key)))throw Error('连接凭据格式不正确');
-    for(const [key,text] of Object.entries(secret))if(key!=='clear'&&(typeof text!=='string'||text.length>16384||text.includes('\0')))throw Error('连接凭据格式不正确');
-    if(secret.clear){await worker('connection-credentials',{id:value.id,secrets:{clear:true}});delete connectionSecrets[value.id];}
-    else if(value.remember){await worker('connection-credentials',{id:value.id,secrets:secret});delete connectionSecrets[value.id];}
-    else connectionSecrets[value.id]={...connectionSecrets[value.id],...secret};
-    return {message:value.remember?'连接凭据已保存。':'连接凭据仅保留在本次 App 运行内存中。'};
-  });
-  ipcMain.handle('bridge:copy-server-diagnostics',async(event,value)=>{
-    authorize(event);const result=await worker('server-setup',{id:value.id,action:'diagnostics',language:value.language});
-    clipboard.writeText(result.prompt);return {message:value.language==='en'?'Read-only server inspection prompt copied.':'服务器只读检查 Prompt 已复制。'};
-  });
-  ipcMain.handle('bridge:server-setup',async(event,value)=>{
-    authorize(event);
-    if(!['host','trust','inspect'].includes(value?.action))throw Error('App 仅支持 SSH 连接检查；服务器安装与权限配置请手动完成。');
-    if(updater?.busy)throw Error('正在更新应用，请稍候。');
-    if(setupPending)throw Error('请等待服务器操作完成。');
-    setupPending=true;
-    try{
-    if(value.action==='trust'){
-      const current=await worker('server-setup',{id:value.id,action:'host'});
-      if(current.fingerprint!==value.fingerprint)throw Error('主机指纹已变化，请重新检查。');
-      const result=await dialog.showMessageBox(window,{type:'warning',buttons:[t('取消'),t('信任此服务器')],defaultId:0,cancelId:0,
-        message:t(current.changed?'服务器主机指纹已改变':'首次连接此服务器'),
-        detail:current.host+':'+current.port+'\n'+current.fingerprint+'\n'+t('请与服务器管理员或控制台中的主机指纹核对。')});
-      if(result.response!==1)return {cancelled:true,message:t('未保存主机指纹。')};
-    }
-    return await worker('server-setup',{id:value.id,action:value.action,fingerprint:value.fingerprint,secrets:connectionSecrets[value.id]});
-    }finally{setupPending=false;}
-  });
-  ipcMain.handle('bridge:install-cloudflared',async event=>{
-    authorize(event);if(updater.busy)throw Error('正在更新应用，请稍候。');if(installPending)return installPending;
-    installPending=(async()=>{
-      if((await worker('snapshot')).runtime.running)throw Error('请先停止网关再安装 cloudflared。');
-      return cloudflared.install({dataDir,fetch:cloudflared.electronFetch(net),onProgress:value=>{installStatus=value;desktopEvents.publish('cloudflared');}});
-    })().catch(error=>{installStatus={state:'error',message:error.message};desktopEvents.publish('cloudflared');throw error;}).finally(()=>{installPending=null;});
-    return installPending;
-  });
-  ipcMain.handle('bridge:check-cloudflared',async(event,value)=>{
-    authorize(event);const snapshot=await worker('snapshot');
-    const executable=typeof value==='string'&&value.trim()?value.trim():snapshot.preferences.cloudflared;
-    if(!executable||!path.isAbsolute(executable))throw Error('未找到 cloudflared，请点击一键安装，或选择已下载的程序。');
-    return {path:executable,version:await cloudflared.probe(executable)};
-  });
-  ipcMain.handle('bridge:pairing',async(event,payload)=>{
-    authorize(event);
-    const grant=await worker('pairing',payload);
-    if(payload.action!=='create')return grant;
-    try{return await pairingImage(payload.purpose==='history-transfer'?{...grant,url:grant.url+'&transfer=local'}:grant);}
-    catch(error){await worker('pairing',{action:'revoke',id:grant.id});throw error;}
-  });
-  ipcMain.handle('bridge:export-deployment',async(event,payload)=>{
-    authorize(event);
-    const result=await dialog.showSaveDialog(window,{defaultPath:'Codex-deployment.zip',filters:[{name:payload?.language==='en'?'Deployment ZIP':'ZIP 部署包',extensions:['zip']}]});
-    if(result.canceled)return null;
-    const bundle=await worker('export-deployment',payload);
-    fs.copyFileSync(bundle.path,result.filePath);
-    return {message:payload?.language==='en'?'Deployment ZIP exported: '+result.filePath:'部署包已导出：'+result.filePath};
-  });
-  ipcMain.handle('bridge:copy-deployment',async(event,payload)=>{
-    authorize(event);const bundle=await worker('deployment',payload);
-    const english=payload?.language==='en';
-    const manual=bundle.accessMode==='server';
-    const intro=manual?(english?'Manual setup reference. Review the configuration; administrative commands must be run by the user.':'手动配置参考。请检查以下配置；涉及管理员权限的命令必须由用户自行执行。'):english?'Deploy Codex Mobile Bridge using the configuration below. Check existing services first; do not overwrite existing sites.':'请按以下配置帮我部署 Codex 手机网关的固定入口。先检查已有服务，不要覆盖已有站点。';
-    const text=intro+'\n\n'+Object.entries(bundle.files).filter(([name])=>name!==(english?'部署说明.md':'DEPLOYMENT_EN.md')).map(([name,content])=>'--- '+name+' ---\n'+content).join('\n');
-    clipboard.writeText(text);return {message:manual?(english?'Manual setup reference copied. Administrative steps must be performed by the user.':'手动配置参考已复制；管理员操作请由用户自行完成。'):english?'Deployment instructions and configuration copied. Paste them into your server or NAS Agent.':'部署说明与配置已复制，可粘贴给服务器或 NAS 上的 Agent。'};
   });
   ipcMain.handle('bridge:choose',async(event,kind)=>{
     authorize(event);
@@ -563,9 +417,6 @@ function register(){
     if(kind==='data'){
       if(workerWrites)throw Error('请等待当前操作完成。');
       if(updater.busy)throw Error('正在更新应用，请稍候。');
-      if(installPending)throw Error('正在安装 cloudflared，请完成后再切换数据目录。');
-      if(setupPending)throw Error('请等待服务器操作完成。');
-      installStatus={};connectionSecrets={};
       const changed=selected!==dataDir;
       if(changed){officialRemote?.dispose();officialRemote=null;}
       publishLanguage(selected,language);dataDir=selected;saveDataDir(dataDir);appearance();
@@ -582,17 +433,9 @@ function register(){
     if(target==='project-home')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge');
     if(target==='project-issues')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge/issues');
     if(target==='project-pulls')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge/pulls');
-    if(target==='cloud-server-source')return shell.openExternal('https://github.com/mc373906408/codex-mobile-bridge-server');
-    if(target==='credentials')return shell.openPath(path.join(dataDir,'首次登录.txt'));
     if(target==='data')return shell.openPath(dataDir);
     if(target==='tailscale-download')return shell.openExternal('https://tailscale.com/download');
     if(target==='tailscale-help')return shell.openExternal('https://tailscale.com/docs/how-to/quickstart');
-    if(target==='cloudflare-dashboard')return shell.openExternal('https://one.dash.cloudflare.com/');
-    if(['setup-lan','setup-quick','setup-cloudflare','setup-server','setup-nas','setup-external','setup-tailscale'].includes(target))return shell.openExternal('https://try2love.github.io/codex-mobile-bridge/setup.html?lang='+(language==='en'?'en':'zh')+'#'+target.slice(6));
-    if(target==='cloudflare-domain-help')return shell.openExternal('https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/');
-    if(target==='server-https-help')return shell.openExternal('https://caddyserver.com/docs/running');
-    if(target==='server-ssh-help')return shell.openExternal('https://man.openbsd.org/sshd_config#AllowTcpForwarding');
-    if(target==='cloudflare-help')return shell.openExternal('https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/');
     if(target==='ntfy-help')return shell.openExternal('https://docs.ntfy.sh/subscribe/phone/');
     if(target==='bark-help')return shell.openExternal('https://bark.day.app/#/tutorial');
     if(target==='pushplus-home')return shell.openExternal('https://www.pushplus.plus/uc-profile.html');

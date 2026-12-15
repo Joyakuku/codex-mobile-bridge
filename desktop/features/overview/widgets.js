@@ -15,8 +15,6 @@ class OverviewWidgets {
         window.GatewayLayout.selectClient('codex');
       }
     };
-    this.transferButton = this.find('#overview-transfer-code');
-    this.transferButton.onclick = () => openNetworkPairing(this.lanUrl, {transfer: true});
   }
 
   activeQuotaClient() {
@@ -40,11 +38,8 @@ class OverviewWidgets {
   render(snapshot) {
     const {dataDir, runtime, preferences, urls} = snapshot;
     const previous = this.gateway;
-    // Configured external addresses can be listed before this gateway has a working tunnel.
-    const unverified = new Set(preferences.connections.filter(row => ['external', 'nas'].includes(row.accessMode))
-      .map(row => row.publicUrl?.replace(/\/$/, '')));
-    const remote = runtime.running ? (snapshot.notificationUrls || [])
-      .filter(url => url.startsWith('https://') && !unverified.has(url)) : [];
+    const address = runtime.running && privateAddress(urls);
+    const remote = address ? [address] : [];
     const directoryChanged = !previous || previous.dataDir !== dataDir;
     const runtimeChanged = directoryChanged || previous.instanceId !== runtime.instanceId || previous.running !== runtime.running;
     const accountChanged = directoryChanged || previous.codexHome !== preferences.codexHome;
@@ -64,16 +59,6 @@ class OverviewWidgets {
       if (remote.some(url => !previous.remote.includes(url))) this.record('远程 HTTPS 入口已就绪', {}, 'jade');
     }
 
-    this.lanUrl = runtime.running && preferences.lan
-      ? connectionEntrances(urls, preferences.connections).find(entry => entry.kind === 'lan')?.url : undefined;
-    const address = this.find('.transfer-addr');
-    address.textContent = this.lanUrl ? new URL(this.lanUrl).host : '';
-    address.title = address.textContent;
-    address.hidden = !this.lanUrl;
-    const badge = this.find('.widget-transfer-badge');
-    badge.textContent = t(this.lanUrl ? '就绪' : '待机');
-    badge.classList.toggle('is-jade', !!this.lanUrl);
-    this.transferButton.disabled = !this.lanUrl;
 
     if (runtimeChanged || accountChanged) {
       clearTimeout(this.identityRetry);

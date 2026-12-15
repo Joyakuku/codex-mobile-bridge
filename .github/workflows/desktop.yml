@@ -237,10 +237,6 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: native/bridge-vnt
       - name: Build self-contained Intel macOS cryptography
         if: runner.os == 'macOS' && matrix.arch == 'x64'
         run: OPENSSL_STATIC=1 python -m pip install --no-cache-dir --no-binary cryptography cryptography==50.0.2
@@ -295,14 +291,6 @@ jobs:
       - name: Verify packaged Windows HTTPS trust
         if: runner.os == 'Windows'
         run: python scripts/verify-https.py "dist/desktop/win-unpacked/resources/gateway/codex-mobile-gateway.exe"
-      - if: runner.os == 'macOS'
-        run: npm run test:pairing
-        env:
-          CMB_TEST_RUNTIME: ${{ github.workspace }}/dist/gateway/codex-mobile-gateway
-      - if: runner.os == 'Windows'
-        run: npm run test:pairing
-        env:
-          CMB_TEST_RUNTIME: ${{ github.workspace }}/dist/gateway/codex-mobile-gateway.exe
       - name: Exercise packaged update and recovery
         shell: bash
         run: node scripts/smoke-update.cjs
@@ -316,11 +304,6 @@ jobs:
             dist/desktop/*.dmg
             dist/desktop/*.zip
             dist/desktop/*.exe
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vnt-source-${{ runner.os }}-${{ matrix.arch }}
-          if-no-files-found: error
-          path: dist/vnt/bridge-vnt-source.tar.gz
 
   linux:
     if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true && inputs.build_target != 'intel' && inputs.build_target != 'mac-windows-reuse' && inputs.build_target != 'windows-reuse' && inputs.build_target != 'mac-arm-reuse' && inputs.build_target != 'linux-reuse' && inputs.build_target != 'local-mac-reuse'
@@ -348,10 +331,6 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: native/bridge-vnt
       - name: Install Linux build and display dependencies
         run: |
           sudo apt-get update
@@ -379,7 +358,6 @@ jobs:
           node scripts/smoke-notifications.cjs "$runtime"
           node scripts/smoke-auth.cjs "$runtime"
           python scripts/verify-https.py "$runtime"
-          CMB_TEST_RUNTIME="$runtime" dbus-run-session -- xvfb-run -a npm run test:pairing
       - name: Extract and launch the AppImage payload
         run: |
           shopt -s nullglob
@@ -397,11 +375,6 @@ jobs:
           path: |
             dist/desktop/*.deb
             dist/desktop/*.AppImage
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vnt-source-Linux-${{ matrix.arch }}
-          if-no-files-found: error
-          path: dist/vnt/bridge-vnt-source.tar.gz
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -444,11 +417,6 @@ jobs:
           name: ${{ matrix.artifact }}
           if-no-files-found: error
           path: .tmp/desktop-reuse/${{ matrix.artifact }}/packages/*
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vnt-source-${{ matrix.artifact }}
-          if-no-files-found: error
-          path: .tmp/desktop-reuse/${{ matrix.artifact }}/vnt/bridge-vnt-source.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: reuse-provenance-${{ matrix.artifact }}

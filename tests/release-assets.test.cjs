@@ -146,18 +146,14 @@ test('mobile Intel build and supplement keep the same archive and regression che
   assert.ok(mobile.jobs.ios.steps.some(step=>step.run?.includes('node --test mobile/tests/*.test.cjs')&&step.run.includes('test_mobile_ios_build.py')));
 });
 
-test('desktop packages stay flat while VNT corresponding source remains separately archived',()=>{
+test('desktop packages stay flat and no longer bundle VNT',()=>{
   const yaml=require('js-yaml'),workflow=yaml.load(fs.readFileSync(path.join(__dirname,'../.github/workflows/desktop.yml'),'utf8'));
   for(const job of ['package','linux']){
     const uploads=workflow.jobs[job].steps.filter(step=>step.uses==='actions/upload-artifact@v4');
     const packages=uploads.find(step=>step.with.name.startsWith('desktop-'));
     assert.ok(packages.with.path.trim().split('\n').every(file=>file.startsWith('dist/desktop/')));
-    const source=uploads.find(step=>step.with.name.startsWith('vnt-source-'));
-    assert.equal(source.with.path,'dist/vnt/bridge-vnt-source.tar.gz');
-    assert.equal(source.with['if-no-files-found'],'error');
+    assert.equal(uploads.some(step=>step.with.name.startsWith('vnt-source-')),false);
   }
-  const reuse=workflow.jobs.reuse.steps.find(step=>step.with?.name==='vnt-source-${{ matrix.artifact }}');
-  assert.match(reuse.with.path,/vnt\/bridge-vnt-source\.tar\.gz$/);
 });
 
 test('publication requires the frozen main source for stable and keeps same-version patches preview-only',()=>{

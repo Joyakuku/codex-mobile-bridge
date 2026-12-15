@@ -3,7 +3,6 @@
 const {test, expect} = require('@playwright/test');
 const fs = require('node:fs');
 const path = require('node:path');
-const {qrImage} = require('../../desktop/features/connections/qr.cjs');
 
 const root = path.resolve(__dirname, '../..');
 const local = 'http://127.0.0.1:8787/';
@@ -22,22 +21,20 @@ async function openOverview(page, browserName, {populated = false} = {}) {
     errors.push(message.text());
   });
   await page.emulateMedia({colorScheme: 'light', reducedMotion: 'reduce'});
-  await page.addInitScript(({local, lan, remote, tailscale, profile, qrImage, populated}) => {
+  await page.addInitScript(({local, lan, remote, tailscale, profile, populated}) => {
     window.overviewCspViolations = [];
     document.addEventListener('securitypolicyviolation', event => overviewCspViolations.push(event.sample));
     const snapshot = {
       runtime: {running: false, portOccupied: false, supportsNotifications: true},
-      preferences: {port: 8787, lan: true, autoStart: false, connections: [
-        {id: 'tailnet', accessMode: 'tailscale', enabled: true, publicUrl: tailscale.slice(0, -1)},
-      ]},
-      auth: {mode: 'password', username: 'fixture'},
+      preferences: {port: 8787, autoStart: false},
+      auth: {mode: 'tailscale'},
       notifications: {enabled: false, server: 'https://ntfy.sh', topic: ''},
       notificationStatus: {}, origins: [], urls: [local, lan, remote, tailscale], notificationUrls: [remote, tailscale],
       dataDir: '/fixture',
     };
     let publish, completeStart, theme = 'light';
-    const calls = {open: [], copy: [], pairing: [], clients: [], network: [], quota: [], themes: [], accounts: [], account: [],
-      devices: [], cloudStatus: [], cloud: [], watches: [], credentials: [], unsubscribed: 0};
+    const calls = {open: [], copy: [], clients: [], quota: [], themes: [], accounts: [], account: [],
+      devices: [], watches: [], credentials: [], unsubscribed: 0};
     const clients = [
       {id: 'codex', name: 'Codex', entries: [
         {id: 'desktop', name: 'Codex', kind: 'desktop', installed: true, enabled: true, connected: true, icon: 'codex'},
@@ -94,13 +91,6 @@ async function openOverview(page, browserName, {populated = false} = {}) {
         delete snapshot.runtime.instanceId;
         return {message: '网关已停止'};
       },
-      networkSettings: async request => {
-        calls.network.push(request);
-        snapshot.preferences.port = request.value;
-        snapshot.urls = snapshot.urls.map(url => url.startsWith('http:') ? url.replace(':8787', ':' + request.value) : url);
-        overviewFixture.conflict = false;
-        return {applied: true};
-      },
       desktopSessions: async request => {
         calls.clients.push(request.action);
         if (['list', 'clients'].includes(request.action)) return {clients: structuredClone(overviewFixture.clients), gatewayRunning: snapshot.runtime.running};
@@ -122,14 +112,6 @@ async function openOverview(page, browserName, {populated = false} = {}) {
         calls.devices.push(request);
         return {sessions: structuredClone(overviewFixture.sessions), policy: {allowlist: [], blocklist: [], trustedProxies: []}};
       },
-      cloudStatus: async dataDir => {
-        calls.cloudStatus.push(dataDir);
-        return overviewFixture.readCloudStatus?.() || {profiles: []};
-      },
-      cloud: async request => {
-        calls.cloud.push(request);
-        return overviewFixture.cloudResponses?.[request.action] || {};
-      },
       notificationWatches: async request => {
         calls.watches.push(request);
         return {watches: [{id: 'watch-id', host: 'local', title: '关注的聊天'}]};
@@ -141,15 +123,10 @@ async function openOverview(page, browserName, {populated = false} = {}) {
       logs: async () => ({text: 'fixture log'}),
       cliAccess: async () => ({accounts: []}),
       transferSettings: async () => ({clickDownloadMiB: 60}),
-      pairing: async request => {
-        calls.pairing.push(request);
-        if (request.action === 'create') return {id: 'live-qr', state: 'active', image: qrImage, expires: Date.now()/1000 + 298};
-        return {states: {'live-qr': 'active'}};
-      },
       open: async url => { calls.open.push(url); },
       copy: async url => { calls.copy.push(url); },
     };
-  }, {local, lan, remote, tailscale, profile, populated, qrImage: await qrImage(tailscale)});
+  }, {local, lan, remote, tailscale, profile, populated});
 
   const contentType = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png'};
   await page.route(/\/(?:desktop|web)\//, route => {
@@ -186,114 +163,18 @@ test('leaving the desktop document releases its subscription once without treati
   await check();
 });
 
-test('overview refreshes cloud status on scope and visibility changes without polling', async ({page, browserName}) => {
-  const check = await openOverview(page, browserName, {populated: true});
-  await expect(page.locator('.device-pill')).toHaveCount(3);
-  const cloudAddresses = page.locator('#cloud-addresses');
-  await expect(cloudAddresses).toBeHidden();
-  await expect(cloudAddresses).toBeEmpty();
-  expect(await page.locator('#addresses .entity-row').first()
-    .evaluate(row => getComputedStyle(row, '::before').content)).toBe('none');
-  const readDetails = () => page.evaluate(() => ({
-    cloudStatus: overviewFixture.calls.cloudStatus,
-    watches: overviewFixture.calls.watches,
-  }));
-  await expect.poll(readDetails).toEqual({cloudStatus: ['/fixture'], watches: []});
-
-  const changes = await page.evaluate(() => {
-    const observer = new MutationObserver(() => {});
-    observer.observe(document.body, {subtree: true, attributes: true, childList: true, characterData: true});
-    overviewFixture.snapshot.notificationStatus = {ntfy: {error: '通知测试未送达'}};
-    overviewFixture.snapshot.networkStatus = {mode: 'all', revision: 2};
-    overviewFixture.snapshot.externalStatus = {tailnet: {message: '入口检测完成'}};
-    overviewFixture.push();
-    const records = observer.takeRecords();
-    observer.disconnect();
-    return records.length;
-  });
-  expect(changes).toBe(0);
-  expect((await readDetails()).cloudStatus).toEqual(['/fixture']);
-
+test('the private address follows live snapshots and clears when Serve is unavailable', async ({page, browserName}) => {
+  const verify = await openOverview(page, browserName);
+  await page.locator('[data-tab="network"]').click();
+  await expect(page.locator('#private-address')).toHaveText(tailscale);
+  await expect(page.locator('#connection-picker, #lan, #network-pairing, #auth-mode')).toHaveCount(0);
   await page.evaluate(() => {
-    overviewFixture.readCloudStatus = () => new Promise(resolve => { overviewFixture.finishCloud = resolve; });
-  });
-  await page.evaluate(() => {
-    overviewFixture.snapshot.runtime.instanceId = 'restarted';
+    overviewFixture.snapshot.urls = ['http://127.0.0.1:8787/', 'https://stale.example.test/'];
     overviewFixture.push();
   });
-  await expect.poll(async () => (await readDetails()).cloudStatus).toEqual(['/fixture', '/fixture']);
-  await page.evaluate(({lan}) => {
-    const nextUrl = lan.replace('.24:', '.29:');
-    overviewFixture.snapshot.urls = overviewFixture.snapshot.urls.map(url => url === lan ? nextUrl : url);
-    overviewFixture.push();
-  }, {lan});
-  await expect(page.locator('#addresses')).toContainText('192.168.1.29');
-  await page.locator('[data-tab="notifications"]').click();
-  await expect(page.locator('#notification-detail')).toHaveText('通知测试未送达');
-  await expect(page.locator('#watches')).toContainText('关注的聊天');
-  expect((await readDetails()).watches).toEqual([{action: 'list', dataDir: '/fixture'}]);
-  await page.locator('[data-tab="overview"]').click();
-  expect((await readDetails()).cloudStatus).toEqual(['/fixture', '/fixture']);
-  await page.evaluate(() => {
-    overviewFixture.finishCloud({profiles: []});
-    delete overviewFixture.readCloudStatus;
-  });
-  await expect.poll(async () => (await readDetails()).cloudStatus).toEqual(['/fixture', '/fixture', '/fixture']);
-  await check();
-});
-
-test('the overview shows the legacy web cloud address above direct connections', async ({page, browserName}, testInfo) => {
-  const server = 'https://relay.example.test';
-  const origin = 'https://cloud.example.test';
-  const image = await qrImage(origin);
-  const check = await openOverview(page, browserName);
-  await expect.poll(() => page.evaluate(() => overviewFixture.calls.cloudStatus)).toEqual(['/fixture']);
-  await page.evaluate(({server, origin, image}) => {
-    const status = {
-      configured: true, enabled: true, origin: server, account_id: 'account', gateway_id: 'gateway',
-      web_access: {allowed: true, revision: 3},
-    };
-    overviewFixture.readCloudStatus = () => status;
-    overviewFixture.cloudResponses = {capabilities: {web_client: {enabled: true, origin}, web_address_qr_image: image}};
-    overviewFixture.snapshot.dataDir = '/fixture-cloud';
-    overviewFixture.push();
-  }, {server, origin, image});
-  const row = page.locator('#cloud-addresses .entity-row[data-kind="cloud"]');
-  const tile = row.locator('.tile-cloud');
-  await expect(row.locator('.row-title')).toHaveText('网页云接入');
-  await expect(tile).toHaveCSS('background-color', 'rgb(230, 244, 254)');
-  await expect(tile).toHaveCSS('color', 'rgb(13, 116, 206)');
-  await row.locator('xpath=../..').screenshot({path: testInfo.outputPath('cloud-entrance-light.png')});
-  expect(await page.locator('#addresses .entity-row').first()
-    .evaluate(row => getComputedStyle(row, '::before').content)).toBe('""');
-  await page.emulateMedia({colorScheme: 'dark'});
-  await expect(tile).toHaveCSS('background-color', 'rgb(17, 40, 64)');
-  await expect(tile).toHaveCSS('color', 'rgb(112, 184, 255)');
-  await page.getByRole('button', {name: 'EN', exact: true}).click();
-  await expect(row.locator('.row-title')).toHaveText('Web cloud address');
-  await row.locator('xpath=../..').screenshot({path: testInfo.outputPath('cloud-entrance-dark.png')});
-  const copy = row.locator('.url-copy-btn');
-  await expect(copy.locator('.url-host')).toHaveText('cloud.example.test');
-  await copy.click();
-  await expect(copy).toHaveClass(/is-copied/);
-  expect(await page.evaluate(() => overviewFixture.calls.copy)).toEqual([origin]);
-  await row.getByRole('button', {name: 'Open Web cloud address'}).click();
-  expect(await page.evaluate(() => overviewFixture.calls.cloud.filter(item => item.action === 'open-web'))).toEqual([{
-    action: 'open-web', origin: server, account_id: 'account', gateway_id: 'gateway',
-    expected_revision: 3, web_origin: origin, dataDir: '/fixture-cloud',
-  }]);
-  const qr = row.getByRole('button', {name: 'Scan', exact: true});
-  const dialog = page.getByRole('dialog', {name: 'Web cloud QR code'});
-  await qr.click();
-  await expect(dialog.locator('img')).toHaveAttribute('src', image);
-  await dialog.locator('img').evaluate(node => node.decode());
-  await expectNoOverflow(dialog);
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  await expect(qr).toBeFocused();
-  await expectNoOverflow(page.locator('html'));
-  await expect(row).not.toContainText('·');
-  await check();
+  await expect(page.locator('#private-address')).toHaveText('未连接');
+  await expect(page.locator('#overview-workbench')).toBeDisabled();
+  await verify();
 });
 
 test('saved credentials load when their settings open and preserve a draft typed during the read', async ({page, browserName}) => {
@@ -318,45 +199,6 @@ test('saved credentials load when their settings open and preserve a draft typed
   await page.locator('[data-tab="overview"]').click();
   await page.locator('[data-tab="devices"]').click();
   expect(await reads()).toBe(1);
-  await check();
-});
-
-test('reopening network access recreates a removed transfer entry with its current grant', async ({page, browserName}) => {
-  const check = await openOverview(page, browserName, {populated: true});
-  const transfer = page.locator('#local-data-transfer');
-  const entries = page.locator('#local-transfer-entries');
-  const entry = entries.locator('details').filter({hasText: '192.168.1.24:8787'});
-  await page.locator('[data-tab="network"]').click();
-  await expect(transfer).not.toHaveAttribute('open', '');
-  await expect(entries).toBeHidden();
-  expect(await transfer.evaluate(node => Boolean(node.compareDocumentPosition(
-    document.getElementById('network-advanced')) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
-  await transfer.locator(':scope > summary').focus();
-  await page.keyboard.press('Space');
-  await expect(entries).toBeVisible();
-  await expect(entry).toHaveCount(1);
-  await entry.evaluate(node => { overviewFixture.previousTransferEntry = node; });
-  await page.locator('[data-tab="overview"]').click();
-  await page.evaluate(({lan}) => {
-    const previous = overviewFixture.snapshot.urls;
-    overviewFixture.snapshot.urls = previous.filter(url => url !== lan);
-    overviewFixture.push();
-    overviewFixture.snapshot.urls = previous;
-    overviewFixture.push();
-  }, {lan});
-
-  await page.locator('[data-tab="network"]').click();
-  await expect(entry).toHaveCount(1);
-  expect(await entry.evaluate(node => node === overviewFixture.previousTransferEntry)).toBe(false);
-  await expect(transfer).toHaveAttribute('open', '');
-  await expect(transfer.locator(':scope > summary')).toBeVisible();
-  const trigger = entry.locator('summary');
-  await trigger.click();
-  await expect(entry.locator('img')).toBeVisible();
-  await trigger.click();
-  await expect.poll(() => page.evaluate(() => overviewFixture.calls.pairing)).toEqual([
-    {action: 'create', url: lan, purpose: 'history-transfer'}, {action: 'revoke', id: 'live-qr'},
-  ]);
   await check();
 });
 
@@ -450,7 +292,7 @@ test('quota resumes from account completion events even during a read', async ({
   await check();
 });
 
-test('overview widgets render live quota, device sessions and activity, and share the transfer dialog', async ({page, browserName, viewport}, info) => {
+test('overview widgets render live quota, device sessions and activity over Serve', async ({page, browserName, viewport}, info) => {
   const verifyConsole = await openOverview(page, browserName, {populated: true});
   const panel = page.locator('[data-panel="overview"]');
   const grid = panel.locator('.widget-grid');
@@ -458,10 +300,8 @@ test('overview widgets render live quota, device sessions and activity, and shar
   const meters = cards.nth(0).locator('progress');
   const activity = cards.nth(1).locator('.activity-item');
   const devices = cards.nth(2).locator('.device-pill');
-  const transfer = cards.nth(3).getByRole('button', {name: '传输码'});
-  const dialog = page.locator('#network-pairing');
 
-  await expect(cards.locator('h2')).toHaveText(['账号与额度', '最近活动', '已连接设备', '本地数据传输']);
+  await expect(cards.locator('h2')).toHaveText(['账号与额度', '最近活动', '已连接设备']);
   await expect(cards.nth(0).locator('.widget-plan')).toHaveText('Plus');
   await expect(cards.nth(0).locator('.quota-email')).toHaveText('dev@example.com');
   await expect(cards.nth(0).locator('.quota-client-icon')).toHaveCSS('width', '16px');
@@ -490,9 +330,6 @@ test('overview widgets render live quota, device sessions and activity, and shar
   await expect(devices.first().locator('.device-pill-dot')).toHaveCSS('width', '6px');
   await expect(devices.last().locator('.device-desktop')).toBeVisible();
   await expect(devices.last()).toHaveClass(/is-idle/);
-  await expect(cards.nth(3).locator('.widget-transfer-badge')).toHaveText('就绪');
-  await expect(cards.nth(3).locator('.transfer-addr')).toHaveText('192.168.1.24:8787');
-  await expect(transfer).toHaveCSS('height', '32px');
   await expect(grid.locator('canvas, img[src^="data:"]')).toHaveCount(0);
 
   for (const width of [921, 920, viewport.width]) {
@@ -504,14 +341,14 @@ test('overview widgets render live quota, device sessions and activity, and shar
       return {x, y, height};
     }));
     if (width > 920) {
-      for (const index of [0, 2]) {
+      for (const index of [0]) {
         expect(boxes[index].y).toBe(boxes[index + 1].y);
         expect(boxes[index].height).toBe(boxes[index + 1].height);
         expect(boxes[index + 1].x).toBeGreaterThan(boxes[index].x);
       }
       expect(boxes[2].y - boxes[0].y - boxes[0].height).toBe(16);
     } else {
-      expect(boxes.map(box => box.x)).toEqual(Array(4).fill(boxes[0].x));
+      expect(boxes.map(box => box.x)).toEqual(Array(3).fill(boxes[0].x));
       expect(boxes[1].y - boxes[0].y - boxes[0].height).toBe(16);
     }
   }
@@ -522,28 +359,6 @@ test('overview widgets render live quota, device sessions and activity, and shar
   await expect(cards.first()).toHaveCSS('background-color', 'rgb(32, 32, 35)');
   await grid.screenshot({path: info.outputPath('overview-widgets-dark.png')});
 
-  await transfer.click();
-  await expect(dialog).toBeVisible();
-  await expect(dialog.locator('#network-pairing-title')).toHaveText('本地数据传输');
-  await expect(dialog.locator('#network-pairing-kind')).toHaveText('局域网直传');
-  await expect(dialog.locator('#network-pairing-address')).toHaveText(lan);
-  const qr = dialog.getByRole('img', {name: '扫码选择会话'});
-  await expect(qr).toBeVisible();
-  await qr.evaluate(image => image.decode());
-  await expectNoOverflow(dialog);
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  await expect.poll(() => page.evaluate(() => overviewFixture.calls.pairing)).toEqual([
-    {action: 'create', url: lan, purpose: 'history-transfer'}, {action: 'revoke', id: 'live-qr'},
-  ]);
-  await panel.locator('.entity-row[data-kind="lan"]').getByRole('button', {name: '扫码'}).click();
-  await expect(dialog.locator('#network-pairing-title')).toHaveText('扫码连接');
-  await expect(dialog.getByRole('img', {name: '扫码登录'})).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  await expect.poll(() => page.evaluate(() => overviewFixture.calls.pairing.slice(2))).toEqual([
-    {action: 'create', url: lan}, {action: 'revoke', id: 'live-qr'},
-  ]);
 
   await page.evaluate(() => {
     const {snapshot, accountsValue, accountQuota, push} = overviewFixture;
@@ -553,15 +368,11 @@ test('overview widgets render live quota, device sessions and activity, and shar
         {...first, remainingPercent: 19}, {...second, remainingPercent: 0},
       ]}]}};
     snapshot.runtime.instanceId = 'restart';
-    snapshot.preferences.lan = false;
     snapshot.preferences.port = 8788;
-    snapshot.urls.unshift('https://new-remote.example.test/');
-    snapshot.notificationUrls.unshift('https://new-remote.example.test');
+    snapshot.urls.unshift('https://new-remote.example.ts.net/');
+    snapshot.notificationUrls.unshift('https://new-remote.example.ts.net');
     push();
   });
-  await expect(transfer).toBeDisabled();
-  await expect(cards.nth(3).locator('.widget-transfer-badge')).toHaveText('待机');
-  await expect(cards.nth(3).locator('.transfer-addr')).toBeHidden();
   await expect(meters.first()).toHaveAttribute('value', '19');
   await expect(meters.first()).toHaveCSS('--progress-color', '#FFC53D');
   await expect(meters.last()).toHaveAttribute('value', '0');
@@ -578,7 +389,6 @@ test('overview widgets render live quota, device sessions and activity, and shar
   });
   await expect(activity.locator('.activity-text')).toHaveText(['网关已停止', '客户端状态已更新', '远程 HTTPS 入口已就绪']);
   await expect(cards.nth(2).locator('.device-pill.is-idle')).toHaveCount(3);
-  await expect(transfer).toBeDisabled();
   await expectNoOverflow(page.locator('html'));
 
   await devices.first().click();
@@ -594,14 +404,12 @@ test('overview widgets show translated empty states and only read while visible'
   await page.clock.install();
   const verifyConsole = await openOverview(page, browserName);
   const grid = page.locator('.widget-grid');
-  const transfer = grid.getByRole('button', {name: '传输码'});
   await expect(grid.locator('.quota-empty')).toHaveText('未登录 Codex');
   await expect(grid.locator('.widget-plan')).toBeHidden();
   await expect(grid.locator('.activity-empty')).toHaveText('暂无活动记录');
   await expect(grid.locator('.device-empty')).toHaveText('暂无已连接设备');
   await expect(grid.locator('.widget-device-count')).toHaveText('0 台');
   await expect(grid.locator('progress')).toHaveCount(0);
-  await expect(transfer).toBeDisabled();
   await grid.screenshot({path: info.outputPath('overview-widgets-empty.png')});
 
   await page.locator('[data-tab="network"]').click();
@@ -617,11 +425,10 @@ test('overview widgets show translated empty states and only read while visible'
   await expect(grid.locator('progress')).toHaveCount(0);
   await page.locator('[data-set-language="en"]').click();
   await expect(page.locator('#hero-title')).toHaveText('Gateway stopped');
-  await expect(grid.locator('h2')).toHaveText(['Account and quota', 'Recent activity', 'Connected devices', 'Local data transfer']);
+  await expect(grid.locator('h2')).toHaveText(['Account and quota', 'Recent activity', 'Connected devices']);
   await expect(grid.locator('.quota-empty')).toHaveText('API access mode');
   await expect(grid.locator('.activity-empty')).toHaveText('No recent activity');
   await expect(grid.locator('.device-empty')).toHaveText('No connected devices');
-  await expect(grid.locator('.widget-transfer-badge')).toHaveText('Standby');
   await expectNoOverflow(page.locator('html'));
   expect(await page.locator('body').innerText()).not.toContain('·');
   expect(await page.evaluate(() => overviewFixture.calls.account)).toEqual([]);
@@ -660,8 +467,6 @@ test('the shared gateway bar handles port conflicts, launch and stop across main
   const verifyConsole = await openOverview(page, browserName);
   const panel = page.locator('[data-panel="overview"]');
   const hero = page.locator('main > .top-bar + #hero-card');
-  const port = page.locator('#port-dialog');
-  const qrButtons = panel.locator('.qr-pill-btn');
   const primary = hero.locator('.hero-primary-morph');
   const stop = hero.locator('#stop');
 
@@ -680,7 +485,6 @@ test('the shared gateway bar handles port conflicts, launch and stop across main
   if (viewport.width > 600) await expect(hero).toHaveCSS('height', '74px');
   await expect(stop).toHaveCSS('display', 'none');
   await expect(hero.locator('.hero-error-row')).toBeHidden();
-  await expect(qrButtons.first()).toBeDisabled();
   await expectContentSizedButton(hero.locator('#start'));
   await hero.locator('#start').hover();
   await expect(hero.locator('#start')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
@@ -695,12 +499,6 @@ test('the shared gateway bar handles port conflicts, launch and stop across main
     await expectNoOverflow(hero);
   }
   const network = page.locator('[data-panel="network"]');
-  await hero.locator('#hero-port-chip').click();
-  await expect(port).toBeVisible();
-  await expect(network).toBeVisible();
-  await expect(port.locator('#port')).toHaveValue('8787');
-  await page.keyboard.press('Escape');
-  await expect(port).toBeHidden();
 
   await hero.getByRole('button', {name: '启动网关'}).click();
   await expect(hero).toHaveAttribute('data-state', 'error');
@@ -711,16 +509,10 @@ test('the shared gateway bar handles port conflicts, launch and stop across main
   await expect(hero.locator('#hero-dot')).toHaveCSS('background-color', 'rgb(233, 70, 52)');
   await expectNoOverflow(hero);
   await hero.screenshot({path: info.outputPath('gateway-light-conflict.png')});
-  await hero.getByRole('button', {name: '更改端口', exact: true}).click();
-  await expect(port).toBeVisible();
-  await expect(network).toBeVisible();
-  await port.locator('#port').fill('8788');
-  await port.getByRole('button', {name: '保存'}).click();
-  await expect(port).toBeHidden();
-  await expect(hero.locator('#hero-port-chip')).toHaveText('端口 8788');
+  await page.evaluate(() => { overviewFixture.conflict = false; });
 
   await page.locator('[data-tab="accounts"]').click();
-  await hero.getByRole('button', {name: '启动网关'}).click();
+  await hero.getByRole('button', {name: '重试启动'}).click();
   await expect(hero).toHaveAttribute('data-state', 'starting');
   await expect(hero.locator('#hero-spinner')).toBeVisible();
   await expect(hero.locator('#hero-spinner')).toHaveCSS('animation-name', 'none');
@@ -728,7 +520,6 @@ test('the shared gateway bar handles port conflicts, launch and stop across main
   await expect(hero.locator('.hero-error-row')).toBeHidden();
   await expect(stop).toHaveCSS('display', 'none');
   await expectContentSizedButton(hero.locator('#start'));
-  await expect(qrButtons.first()).toBeDisabled();
   await page.emulateMedia({reducedMotion: 'no-preference'});
   const transition = await primary.evaluate(async morph => {
     const before = morph.getBoundingClientRect();
@@ -756,7 +547,6 @@ test('the shared gateway bar handles port conflicts, launch and stop across main
   await expect(hero).toHaveAttribute('data-state', 'running');
   await expect(hero.getByRole('heading')).toHaveText('网关运行中');
   await expect(panel).toHaveAttribute('data-gateway-running', 'true');
-  await expect(qrButtons.first()).toBeEnabled();
   const buttons = hero.locator('#overview-workbench, #stop');
   expect(await buttons.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).borderRadius))).toEqual(['14px', '14px']);
   await expectContentSizedButton(hero.locator('#overview-workbench'));
@@ -768,7 +558,7 @@ test('the shared gateway bar handles port conflicts, launch and stop across main
   if (viewport.width > 600) await expect(hero).toHaveCSS('height', '74px');
   else await expectNoOverflow(hero);
   await hero.locator('#overview-workbench').click();
-  expect(await page.evaluate(() => overviewFixture.calls.open)).toEqual([remote]);
+  expect(await page.evaluate(() => overviewFixture.calls.open)).toEqual([tailscale]);
   await expect(page.locator('[data-tab="accounts"]')).toHaveAttribute('aria-current', 'page');
   await page.locator('[data-tab="overview"]').click();
   await page.locator('[data-set-theme="dark"]').click();
@@ -803,17 +593,15 @@ test('the shared gateway bar handles port conflicts, launch and stop across main
   await expect(stop).toHaveCSS('display', 'none');
   await expect(panel).toHaveAttribute('data-gateway-running', 'false');
   await expectContentSizedButton(hero.locator('#start'));
-  await expect(qrButtons.first()).toBeDisabled();
   expect(await page.evaluate(() => overviewFixture.calls.themes)).toEqual(['dark']);
   await verifyConsole();
 });
 
-test('overview renders live clients and addresses, copies in place and reuses the pairing dialog', async ({page, browserName}, info) => {
+test('overview renders live clients and addresses, copies in place and discards legacy addresses', async ({page, browserName}, info) => {
   const verifyConsole = await openOverview(page, browserName);
   const panel = page.locator('[data-panel="overview"]');
   const rows = panel.locator('.entity-row');
   const chips = panel.locator('.client-pill');
-  const dialog = page.locator('#network-pairing');
 
   await page.evaluate(() => {
     overviewFixture.snapshot.runtime.running = true;
@@ -832,81 +620,20 @@ test('overview renders live clients and addresses, copies in place and reuses th
   expect(measurements[3]).toContain('0px 0px 0px 3px');
   await expect(chips.last()).toHaveClass(/is-inactive/);
   await expect(panel.getByRole('switch')).toHaveCount(0);
-  await expect(rows.locator('.row-title')).toHaveText(['远程 HTTPS', 'Tailscale', '局域网', '本机网页']);
-  await expect(rows.locator('.url-host')).toHaveText(['bridge.example.test:8443', 'macbook-pro.tailnet.ts.net', '192.168.1.24:8787', '127.0.0.1:8787']);
-  const hostIsHighlighted = await rows.first().locator('.url-copy-btn').evaluate(node => getComputedStyle(node).color !== getComputedStyle(node.querySelector('.url-host')).color);
-  expect(hostIsHighlighted).toBe(true);
-  const qrBox = await rows.first().locator('.qr-pill-btn').boundingBox();
-  const openBox = await rows.last().locator('.open-pill-btn').boundingBox();
-  expect(qrBox.height).toBe(34);
-  expect(openBox.height).toBe(34);
-  expect(Math.abs(qrBox.x + qrBox.width - openBox.x - openBox.width)).toBeLessThan(1);
-
-  const copy = rows.first().locator('.url-copy-btn');
-  const url = copy.locator('.url-value');
-  await copy.scrollIntoViewIfNeeded();
-  const initialUrlBox = await url.boundingBox();
-  await copy.click();
-  await expect(url).toBeVisible();
-  await expect(url).toHaveText(remote);
-  expect(await url.boundingBox()).toEqual(initialUrlBox);
-  await expect(copy.locator('.url-copied-icon')).toBeVisible();
-  await expect(copy.locator('.url-copy-hint')).toHaveCSS('color', 'rgb(32, 131, 104)');
-  await expect(rows.first().getByRole('status')).toHaveText('已复制');
-  await rows.first().screenshot({path: info.outputPath('overview-address-copied.png')});
-  await copy.focus();
-  await page.evaluate(({lan}) => {
-    overviewFixture.snapshot.urls = overviewFixture.snapshot.urls.map(value => value === lan ? lan.replace('.24:', '.29:') : value);
+  await expect(rows.locator('.row-title')).toHaveText(['Tailscale Serve']);
+  await rows.locator('.url-copy-btn').click();
+  await expect.poll(() => page.evaluate(() => overviewFixture.calls.copy)).toEqual([tailscale]);
+  await rows.locator('.ghost-icon-btn').click();
+  await expect.poll(() => page.evaluate(() => overviewFixture.calls.open)).toEqual([tailscale]);
+  await page.evaluate(() => {
+    overviewFixture.snapshot.urls = [];
     overviewFixture.push();
-  }, {lan});
-  await expect(copy).toHaveClass(/is-copied/);
-  await expect(copy).toBeFocused();
-  await expect(rows.nth(2).locator('.url-host')).toHaveText('192.168.1.29:8787');
-  await expect(copy).not.toHaveClass(/is-copied/, {timeout: 2500});
-  await expect(rows.first().getByRole('status')).toBeEmpty();
-  expect(await page.evaluate(() => overviewFixture.calls.copy)).toEqual([remote]);
-  await expectNoOverflow(page.locator('html'));
-
-  await page.mouse.move(0, 0);
-  await page.screenshot({path: info.outputPath('overview-light-running.png')});
-  await rows.nth(1).getByRole('button', {name: '扫码'}).click();
-  await expect(dialog).toBeVisible();
-  const qrImageNode = dialog.getByRole('img', {name: '扫码登录'});
-  await expect(qrImageNode).toBeVisible();
-  await qrImageNode.evaluate(image => image.decode());
-  await expect(dialog.locator('#network-pairing-kind')).toHaveText('Tailscale');
-  await expect(dialog.locator('#network-pairing-address')).toHaveText(tailscale);
-  await expect(dialog.locator('progress')).toHaveCount(0);
-  await expectNoOverflow(dialog);
-  await page.screenshot({path: info.outputPath('overview-pairing.png')});
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  await expect.poll(() => page.evaluate(() => overviewFixture.calls.pairing)).toEqual([
-    {action: 'create', url: tailscale}, {action: 'revoke', id: 'live-qr'},
-  ]);
-
-  await panel.locator('[data-client-id="' + profile + '"]').click();
-  await expect(page.locator('[data-tab="accounts"]')).toHaveAttribute('aria-current', 'page');
-  await expect(page.locator('#quota-continue-setting')).toBeHidden();
-  await page.locator('[data-tab="overview"]').click();
-  await panel.locator('[data-client-id="codex"]').click();
-  await expect(page.locator('#quota-continue-setting')).toBeVisible();
-  await expect.poll(() => page.evaluate(() => overviewFixture.calls.quota.length)).toBeGreaterThan(0);
-
-  await page.locator('[data-tab="overview"]').click();
-  await page.evaluate(() => { overviewFixture.clients = []; overviewFixture.pushClients(); });
-  await expect(panel.locator('#overview-client-pills')).toHaveText('未接入客户端');
-  await page.evaluate(({local, lan, remote}) => {
-    overviewFixture.snapshot.urls = [local, lan, remote];
-    overviewFixture.push();
-  }, {local, lan, remote});
-  await expect(rows.locator('.row-title')).toHaveText(['远程 HTTPS', '局域网', '本机网页']);
-  await page.evaluate(({local, lan}) => { overviewFixture.snapshot.urls = [local, lan]; overviewFixture.push(); }, {local, lan});
-  await expect(rows.locator('.row-title')).toHaveText(['局域网', '本机网页']);
+  });
+  await expect(rows).toHaveCount(0);
+  await expect(page.locator('#overview-workbench')).toBeDisabled();
   await expect(panel).not.toContainText('未配置远程访问');
   await page.locator('[data-set-language="en"]').click();
   await expect(panel.getByRole('heading', {name: 'Connection addresses'})).toBeVisible();
-  await expect(rows.locator('.row-title')).toHaveText(['LAN', 'Local web']);
   await expectContentSizedButton(page.locator('#overview-workbench'));
   await expectContentSizedButton(page.locator('#stop'), 14);
   await expectNoOverflow(page.locator('html'));
