@@ -286,6 +286,32 @@ def trace():
         </script>""")
 
 
+def sending():
+    data = rows('send-' + args.evidence) if args.evidence else []
+    if not data:
+        return ''
+    attempts = Counter((r['delay'], r['iteration'], r['variant']) for r in data)
+    if attempts != Counter((d, n, i) for d in (30, 200, 0) for n in range(20) for i in (0, 1)):
+        raise ValueError('expected 20 send pairs per condition')
+    result = []
+    for delay in (30, 200, 0):
+        for variant, name in enumerate(['基线', '候选']):
+            sample = [r for r in data if r['variant'] == variant and r['delay'] == delay]
+            def times(field):
+                values = numeric([r.get(field) for r in sample if r['success']])
+                if not values:
+                    return '—'
+                return fmt(median(values)) + ' / ' + fmt(pct(values))
+            result.append([name, delay if delay else '丢回执', len(sample), sum(not r['success'] for r in sample),
+                           sum(r['posts'] != 1 for r in sample), sum(r['unknown'] for r in sample),
+                           median([len(r['frames']) for r in sample]), times('local'), times('pending'), times('notice')])
+    return section('主聊发送 · 固定接口等待', """
+        <p>与网络模拟分开。每次在内存 SQLite 新建独立合成会话，执行两次紧邻的提交动作。实际调用输入控制器、草稿登记、阅读器和回执结算。仅在适配器注入 30 或 200 ms 固定等待。零等待组让唯一的写请求丢失回执。每版每组 20 次，交替先后。</p>""" +
+        table('版本|每次等待 ms|n|行为不符|写次数异常|待确认|调用中位|核对摘要|登记回调|结果回调', result) +
+        """<p>时延为从首次进入提交方法起算的 P50 / P95，单位毫秒。基线没有摘要和登记回调。写次数不等于一次记异常，回执丢失时进入待确认属于正确行为。结果回调是测试适配器与本机结算完成，真实业务受理、T1、T2、T10 显示帧均未知。</p>
+        <p>普通主聊串行请求由 9 次减为 6 次。省去重复的身份、目录、最近页读取。仍有一次实时核验、回执预检、写前身份和 CSRF 核验以及单次写入。摘要先于保存，登记之后才可另写下一条。回放不含工作区文件引用、真实网络、服务排队、模型或工具时间。</p>""")
+
+
 def bench():
     overhead, soak = rows('overhead'), rows('soak')
     results = []
@@ -355,7 +381,8 @@ def manifest():
 def main():
     if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', args.date):
         raise ValueError('expected measurement date')
-    html = payload(header(args.date))+network()+trace()+bench()+manifest()
+    versions = manifest()
+    html = payload(header(args.date))+network()+trace()+bench()+versions+sending()
     html += Path(__file__).with_name('review.html').read_text()
     (root/'report.html').write_text(html+'</main></html>')
 
