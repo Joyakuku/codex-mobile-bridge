@@ -285,6 +285,17 @@ test('Detailed RCP byte windows count active streams, preserve parallel bursts a
  await Promise.all(burst);
  time=4150;assert.match(Http.traffic(),/ overflow=8$/);
  body.end();await b;
+ const {execFileSync}=require('node:child_process');
+ const report=JSON.parse(execFileSync('python3',['-B','scripts/perf/trace.py'],
+  {input:Http.report()+'\n'+Http.traffic(),encoding:'utf8'}));
+ const rx=report.rcp_receive;
+ assert.equal(rx.seconds,4);assert.equal(rx.peak_Bps,1250050);
+ assert.equal(rx.received_bytes,1250091);
+ assert.equal(rx.longest_at_least_1_MBps_s,1);
+ assert.deepEqual(rx.by_route,{body:1250000,updates:51,auth:32,overflow:8});
+ assert.equal(rx.windows[0].sources[0].operation,undefined);
+ assert.equal(rx.windows[0].sources[1].operation,'unassigned');
+ assert.doesNotMatch(JSON.stringify(report),/cookie|secret|ts.net/);
  time=35150;stream.data(17);
  assert.equal(Http.traffic().split('\n').length,31);
  assert(!Http.traffic().includes('1250000'));
