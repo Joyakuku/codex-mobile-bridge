@@ -42,3 +42,29 @@ class NetworkJournalTests(unittest.TestCase):
         for lines in [[sample(1)]*2, [sample(1)]*98, [f'OP main begin op={OP} at=1']*2]:
             with self.assertRaises(ValueError):
                 analyze(lines)
+
+    def test_receive_peaks_include_open_events_and_count_completed_requests_only_once(self):
+        first, live = '0'*15+'1', 'b'*16
+        data = analyze([sample(1), 'RX1 4', f'RX 50 body:{first}=12 updates:{live}=999988',
+                        f'RX 1050 updates:{live}=1500000', 'RX 2050', f'RX 3050 updates:{live}=1400000'])
+        stats = data['rcp_receive']
+        self.assertEqual(stats['peak_Bps'], 1500000)
+        self.assertEqual(stats['peak_start_ms'], [1050])
+        self.assertEqual(stats['longest_at_least_1_MBps_s'], 2)
+        self.assertEqual(stats['received_bytes'], 3900000)
+        self.assertEqual(stats['by_route'], {'body': 12, 'updates': 3899988})
+        parts = stats['windows'][0]['sources']
+        self.assertEqual(parts[0]['operation'], OP)
+        self.assertNotIn('operation', parts[1])
+        self.assertEqual(data['operations'][OP]['received_bytes'], 12)
+        overflow = 'RX 0' + ''.join(f' auth:{n:016x}=1' for n in range(8)) + ' overflow=15'
+        self.assertEqual(analyze(['RX1 1', overflow])['rcp_receive']['received_bytes'], 23)
+
+    def test_reject_incomplete_inconsistent_and_unbounded_receive_exports(self):
+        token = '0'*15+'1'
+        for lines in [['RX1 1'], ['RX1 2', 'RX 0', 'RX 2000'], ['RX1 1', 'RX 0 overflow=3'],
+                      ['RX1 1', 'RX 0 /private=1'], ['RX1 1', f'RX 0 body:{token}=13'],
+                      ['RX1 1', f'RX 0 asset:{token}=5'], ['RX1 1', f'RX 250 body:{token}=1'],
+                      ['RX1 1', f'RX 0 body:{token}=1 body:{token}=2'], ['网络诊断 · 详细']]:
+            with self.assertRaises(ValueError):
+                analyze([sample(1), *lines])

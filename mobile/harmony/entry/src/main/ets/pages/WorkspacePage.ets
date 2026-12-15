@@ -732,7 +732,8 @@ export struct WorkspacePage {
   }
   private showInfo(license: boolean): void {
     try {
-      this.content = license ? this.licenses() : GatewayHttp.report() + '\n\n' + (this.metrics?.report() || '暂无运行耗时记录');
+      const traffic = license ? '' : GatewayHttp.traffic();
+      this.content = license ? this.licenses() : GatewayHttp.report() + (traffic ? '\n' + traffic : '') + '\n\n' + (this.metrics?.report() || '暂无运行耗时记录');
       this.section = license ? '开源许可' : '本次运行耗时';
     } catch { this.getUIContext().getPromptAction().showToast({ message: '无法打开，请重试' }); }
   }
@@ -1149,7 +1150,7 @@ export struct WorkspacePage {
       Divider().color($r('app.color.separator'))
       if (this.section) {
         if (this.section === '本次运行耗时') {
-          Text('网络诊断只在本次运行保留最近 96 条。切换档位会清空网络记录。')
+          Text('本次保留最近 96 条记录。详细档另列最近 30 个完整秒的接收字节。切档清空。')
             .fontSize(TypeScale.note).fontColor($r('app.color.ink')).width('100%').padding(PageMetrics.inset)
           Flex({ wrap: FlexWrap.Wrap }) {
             ForEach(['关闭并清空', '轻量', '详细'], (label: string, level: number) => {

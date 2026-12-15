@@ -27,15 +27,73 @@ def covered(intervals):
     return total
 
 
+def receive_windows(lines, operations):
+    """Full, contiguous seconds only. Active and evicted requests may have no end row."""
+    header = re.fullmatch(r'RX1 ([1-9]|[12][0-9]|30)', lines[0])
+    if not header or len(lines) != int(header[1])+1:
+        raise ValueError('incomplete receive window')
+    known = {row['request']: (op, row) for op, group in operations.items() for row in group['requests']}
+    bins = []
+    totals = defaultdict(int)
+    routes = {}
+    counts = defaultdict(int)
+    maximum = duration = streak = 0
+    for line in lines[1:]:
+        fields = line.split(' ')
+        if not 2 <= len(fields) <= 11 or fields[0] != 'RX' or not re.fullmatch(NUMBER, fields[1]):
+            raise ValueError('invalid receive window')
+        at = int(fields[1])
+        if bins and bins[-1]['start_ms']+1000 != at:
+            raise ValueError('not consecutive seconds')
+        parts = []
+        seen = set()
+        for field in fields[2:]:
+            match = re.fullmatch(rf'(?:({ROUTES}):({TOKEN})|(overflow))=([1-9][0-9]{{0,14}})', field)
+            if not match:
+                raise ValueError('invalid receive sample')
+            route, token, overflow, raw = match.groups()
+            if token in seen or (overflow and len(seen) != 8) or (not overflow and len(seen) >= 8):
+                raise ValueError('duplicate or excess source')
+            seen.add(token)
+            size = int(raw)
+            part = dict(route=route or 'overflow', bytes=size)
+            if token:
+                if routes.setdefault(token, route) != route:
+                    raise ValueError('conflicting category')
+                part['request'] = token
+                counts[token] += size
+                if token in known:
+                    op, row = known[token]
+                    if (row['route'] != route or counts[token] > row['bytes'] or at > row['start_ms']+row['elapsed_ms']
+                            or at+1000 <= row['start_ms']):
+                        raise ValueError('inconsistent request and receive windows')
+                    part['operation'] = op
+            parts.append(part)
+            totals[part['route']] += size
+        total = sum(p['bytes'] for p in parts)
+        bins.append(dict(start_ms=at, bytes=total, sources=parts))
+        maximum = max(maximum, total)
+        streak = streak+1 if total >= 1_000_000 else 0
+        duration = max(duration, streak)
+    return dict(seconds=len(bins), received_bytes=sum(totals.values()), peak_Bps=maximum,
+                peak_start_ms=[b['start_ms'] for b in bins if b['bytes'] == maximum],
+                longest_at_least_1_MBps_s=duration, by_route=dict(sorted(totals.items(), key=lambda p: -p[1])),
+                windows=bins)
+
+
 def analyze(lines):
     operations = defaultdict(lambda: dict(kind=None, stages=[], requests=[]))
     requests = set()
     connections = defaultdict(set)
     skipped = 0
-    if len(lines) > 97:
+    rx = next((i for i, line in enumerate(lines) if line.startswith('RX')), len(lines))
+    lines, windows = lines[:rx], lines[rx:]
+    if len(lines) > 96 + int(bool(lines) and lines[0] == '网络诊断 · 详细') or len(windows) > 31:
         raise ValueError('expected one network journal')
-    for line in lines:
+    for pos, line in enumerate(lines):
         if line == '网络诊断 · 详细':
+            if pos:
+                raise ValueError('multiple journal headers')
             continue
         event = EVENT.fullmatch(line)
         if event:
@@ -95,8 +153,11 @@ def analyze(lines):
                 group['clock'] = 'inconsistent'
             else:
                 group.update(clock='interval', offset_us=[lo, hi], uncertainty_us=(hi-lo)/2)
-    return dict(operations=dict(operations), ignored_lines=skipped, requests=len(requests),
+    result = dict(operations=dict(operations), ignored_lines=skipped, requests=len(requests),
                 handler_connections=len(connections), repeated_handler_samples=sum(len(v)-1 for v in connections.values()))
+    if windows:
+        result['rcp_receive'] = receive_windows(windows, operations)
+    return result
 
 
 if __name__ == '__main__':
@@ -105,8 +166,8 @@ if __name__ == '__main__':
         if len(data) > 65536:
             raise ValueError('input too large')
         result = analyze(data.decode('utf8').splitlines())
-        if not result['operations']:
+        if not result['operations'] and 'rcp_receive' not in result:
             raise ValueError('no samples')
         print(json.dumps(result, indent=2))
     except (ValueError, UnicodeError):
-        sys.exit('需要一段不超过 96 条、编号互异的详细网络记录。请单独导出同一档的本机记录。')
+        sys.exit('需要同一详细档的最多 96 条网络记录及可选的连续接收窗口。请检查编号、时间和字节是否一致。')

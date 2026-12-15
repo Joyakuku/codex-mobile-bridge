@@ -22,25 +22,69 @@ export class GatewayHttp {
   private static level: number = 0;
   private static epoch: number = 0;
   private static samples: string[] = [];
+  private static originMs: number = -1;
+  private static windows: Map<number, Map<string, number>> = new Map();
   static diagnostics(level: number): void {
     GatewayHttp.epoch++;
     GatewayHttp.level = level === 2 || level === 1 ? level : 0;
     GatewayHttp.samples = [];
+    GatewayHttp.windows.clear();
+    GatewayHttp.originMs = -1;
+    if (GatewayHttp.level === 2) {
+      try { GatewayHttp.originMs = GatewayHttp.now(); } catch { /* Request results remain independent. */ }
+    }
   }
   static report(): string {
     const label = ['已关闭', '轻量', '详细'][GatewayHttp.level];
     return '网络诊断 · ' + label + (GatewayHttp.samples.length ? '\n' + GatewayHttp.samples.join('\n') : '');
   }
   private static now(): number { return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP); }
-  private record(epoch: number, id: string, start: number, path: string, post: boolean,
-    status: number, bytes: number, server: string, phases: string): void {
-    if (!start || epoch !== GatewayHttp.epoch || !GatewayHttp.level) { return; }
+  private static category(path: string): string {
     const route = path.split('?')[0].split('/').pop() || '';
     const mode = /[?&]mode=(recent|body|older|range|process|watch)(&|$)/.exec(path);
-    const category = route === 'sync' && mode ? mode[1] :
+    return route === 'sync' && mode ? mode[1] :
       ['auth', 'sessions', 'list', 'side-chat', 'delivery', 'send', 'message-management', 'updates',
         'upload', 'download', 'preview', 'draft-upload', 'reply-request', 'interrupt-turn'].includes(route) ? route :
       /\/(desktop-images|files)\//.test(path) ? 'asset' : 'other';
+  }
+  // Count callback bytes while a request is still live. Retain bounded
+  // one-second bins, never the URL, response buffer or a user's object id.
+  private static received(epoch: number, key: string, bytes: number): void {
+    if (epoch !== GatewayHttp.epoch || GatewayHttp.originMs < 0 || !bytes) { return; }
+    try {
+      const index = Math.floor((GatewayHttp.now() - GatewayHttp.originMs) / 1000);
+      if (!Number.isSafeInteger(index) || index < 0) { return; }
+      let bin = GatewayHttp.windows.get(index);
+      if (!bin) {
+        for (const n of GatewayHttp.windows.keys()) {
+          if (n < index - 30) { GatewayHttp.windows.delete(n); }
+        }
+        bin = new Map<string, number>();
+        GatewayHttp.windows.set(index, bin);
+      }
+      const field = bin.size >= 8 && !bin.has(key) ? 'overflow' : key;
+      bin.set(field, (bin.get(field) || 0) + bytes);
+    } catch { /* Missing counters cannot change the response. */ }
+  }
+  static traffic(): string {
+    if (GatewayHttp.level !== 2 || GatewayHttp.originMs < 0) { return ''; }
+    try {
+      const end = Math.floor((GatewayHttp.now() - GatewayHttp.originMs) / 1000);
+      if (!Number.isSafeInteger(end) || end < 1) { return ''; }
+      const lines: string[] = ['RX1 ' + Math.min(end, 30)];
+      for (let i = Math.max(0, end - 30); i < end; i++) {
+        let line = 'RX ' + (GatewayHttp.originMs + i * 1000);
+        const bin = GatewayHttp.windows.get(i);
+        if (bin) { bin.forEach((size: number, key: string) => { line += ' ' + key + '=' + size; }); }
+        lines.push(line);
+      }
+      return lines.join('\n');
+    } catch { return ''; }
+  }
+  private record(epoch: number, id: string, start: number, path: string, post: boolean,
+    status: number, bytes: number, server: string, phases: string): void {
+    if (!start || epoch !== GatewayHttp.epoch || !GatewayHttp.level) { return; }
+    const category = GatewayHttp.category(path);
     const elapsed = Math.max(0, GatewayHttp.now() - start);
     let line = (post ? 'POST ' : 'GET ') + category + ' ' + status + ' ' + bytes + ' B ' + elapsed + ' ms';
     if (id) {
@@ -119,6 +163,7 @@ export class GatewayHttp {
         if (detail) { id = util.generateRandomUUID().replace(/-/g, '').slice(0, 16); }
       } catch { start = 0; }
     }
+    const receiveKey = detail && /^[a-f0-9]{16}$/.test(id) ? GatewayHttp.category(path) + ':' + id : '';
     const correlation = id && operation && operation.epoch === epoch && /^[a-f0-9]{16}$/.test(operation.id) ?
       ' op=' + operation.id : '';
     const chunks: Uint8Array[] = []; let bytes = 0, overflow = false, failed = false;
@@ -128,6 +173,7 @@ export class GatewayHttp {
       transfer: { autoRedirect: false, timeout: { connectMs: Math.min(15000, this.timeout), transferMs: this.timeout } },
       tracing: { collectTimeInfo: detail, httpEventsHandler: { onDataReceive: (data: ArrayBuffer): number => {
         if (correlation && !bytes && data.byteLength && consume) { operation?.mark('firstBytes'); }
+        if (receiveKey) { GatewayHttp.received(epoch, receiveKey, data.byteLength); }
         bytes += data.byteLength;
         if (bytes > limit) { overflow = true; if (client) { this.close(client); } return 0; }
         try { if (consume) { consume(data); } else { chunks.push(new Uint8Array(data)); } }

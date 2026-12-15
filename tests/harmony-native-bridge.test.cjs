@@ -254,3 +254,42 @@ test('Detailed operation samples preserve overlapping callers, hide arbitrary fi
  context.util.generateRandomUUID=()=>{throw Error('timing unavailable');};
  assert.equal(Http.begin('main'),undefined);await submit(main);
 });
+
+test('Detailed RCP byte windows count active streams, preserve parallel bursts and expire on opt-out',async()=>{
+ const {http,context}=httpFixture(),Http=context.GatewayHttp;
+ let time=150,count=0;
+ context.systemDateTime={getUptime:()=>time,TimeType:{STARTUP:0}};
+ context.util.generateRandomUUID=()=>String(++count).padStart(16,'0')+'a'.repeat(16);
+ const pending=[];
+ context.rcp.createSession=options=>({close(){},fetch:()=>new Promise(resolve=>{
+  pending.push({data:n=>options.requestConfiguration.tracing.httpEventsHandler.onDataReceive(new ArrayBuffer(n)),
+   end:()=>resolve({statusCode:200,headers:{}})});
+ })});
+ const read=(path)=>http.request('https://gateway.example.ts.net','/api/'+path,'cookie=secret',9000000,()=>{});
+ for(const level of [0,1]){
+  Http.diagnostics(level);const p=read('updates');const r=pending.shift();r.data(10);r.end();await p;
+  assert.equal(Http.traffic(),'');
+ }
+ Http.diagnostics(2);
+ const a=read('updates'),b=read('sessions/secret/sync?mode=body&key=secret'),[stream,body]=pending.splice(0);
+ stream.data(20);time=1149;body.data(1250000);stream.data(30);
+ assert.equal(Http.traffic(),'');
+ time=1150;stream.data(1);
+ assert.match(Http.traffic(),/RX 150 updates:0000000000000001=50 body:0000000000000002=1250000/);
+ assert.doesNotMatch(Http.traffic(),/cookie|secret|gateway|ts.net/);
+ time=3150;const text=Http.traffic();
+ assert.match(text,/RX 1150 updates:0000000000000001=1\nRX 2150$/);
+ assert(!Http.report().includes('GET updates'));
+ const burst=Array.from({length:10},()=>read('auth'));
+ for(const r of pending.splice(0)){r.data(4);r.end();}
+ await Promise.all(burst);
+ time=4150;assert.match(Http.traffic(),/ overflow=8$/);
+ body.end();await b;
+ time=35150;stream.data(17);
+ assert.equal(Http.traffic().split('\n').length,31);
+ assert(!Http.traffic().includes('1250000'));
+ Http.diagnostics(0);Http.diagnostics(2);stream.data(60);stream.end();await a;
+ time+=1000;assert.equal(Http.traffic(),'RX1 1\nRX 35150');
+ assert(!Http.report().includes('GET updates'));
+ Http.diagnostics(0);assert.equal(Http.traffic(),'');
+});
