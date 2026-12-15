@@ -2,6 +2,7 @@
 import http.client
 import json
 import socket
+import tempfile
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
@@ -11,19 +12,24 @@ from unittest.mock import MagicMock, patch
 
 from bridge.api.assets import served_asset_bytes
 from bridge.api.httpd import GatewayServer
-
+from private_workspace_http import PrivateConnection, private_socket
+from test_private_gateway import HOST, ORIGIN
 
 ROOT = Path(__file__).resolve().parents[1]
-HOST = 'phone.example.com'
+FORWARD = f'Host: localhost\r\nX-Forwarded-Host: {HOST}\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 100.90.0.2\r\n'
 THREAD = '11111111-1111-4111-8111-111111111111'
 
 
+@unittest.skipUnless(hasattr(socket, 'AF_UNIX'), 'Local Serve listener requires Unix sockets')
 class ProxyHTTPTests(unittest.TestCase):
     def setUp(self):
-        self.server = GatewayServer(
-            ('127.0.0.1', 0), SimpleNamespace(accounts=SimpleNamespace()),
-            {'auth': {'mode': 'none'}, 'origins': ['https://' + HOST],
-             'localAccess': False}, ROOT / 'web')
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        proxy = patch('bridge.api.tailnet.verify_proxy')
+        proxy.start()
+        self.addCleanup(proxy.stop)
+        self.server = GatewayServer(directory.name + '/serve.sock', SimpleNamespace(accounts=SimpleNamespace()),
+                                    {'auth': {'mode': 'tailscale'}, 'origins': [ORIGIN]}, ROOT / 'web')
         self.thread = None
         self.connections = []
 
@@ -40,12 +46,12 @@ class ProxyHTTPTests(unittest.TestCase):
         self.thread.start()
 
     def connect(self):
-        connection = socket.create_connection(self.server.server_address, timeout=2)
+        connection = private_socket(self.server.server_address, timeout=2)
         self.connections.append(connection)
         return connection
 
     def request(self, connection, headers='', body=b'', method='GET', path='/wsl-accounts.js'):
-        connection.sendall((f'{method} {path} HTTP/1.1\r\nHost: {HOST}\r\n'
+        connection.sendall((f'{method} {path} HTTP/1.1\r\n{FORWARD}'
                             + headers + '\r\n').encode('ascii') + body)
         response = http.client.HTTPResponse(connection)
         response.begin()
@@ -100,7 +106,7 @@ class ProxyHTTPTests(unittest.TestCase):
     def test_rejected_post_returns_error_before_delayed_body_and_closes(self):
         self.start()
         connection = self.connect()
-        connection.sendall((f'POST /api/accounts/switch HTTP/1.1\r\nHost: {HOST}\r\n'
+        connection.sendall((f'POST /api/accounts/switch HTTP/1.1\r\n{FORWARD}'
                             'Origin: https://wrong.example\r\nContent-Length: 4\r\n'
                             'Content-Type: application/json\r\n\r\n').encode())
         response = http.client.HTTPResponse(connection)
@@ -113,12 +119,12 @@ class ProxyHTTPTests(unittest.TestCase):
         self.assertEqual(connection.recv(1), b'')
 
     def test_chunked_writes_remain_rejected(self):
-        self.start()
+        _, cookie, csrf = self.session_target()
         connection = self.connect()
         response, _ = self.request(
-            connection, 'Origin: https://' + HOST + '\r\n'
+            connection, cookie + csrf + 'Origin: https://' + HOST + '\r\n'
             'Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n',
-            b'0\r\n\r\n', method='POST', path='/api/login')
+            b'0\r\n\r\n', method='POST', path='/api/activity')
         self.assertEqual(response.status, 400)
         self.assertEqual(response.getheader('Connection'), 'close')
 
@@ -128,16 +134,20 @@ class ProxyHTTPTests(unittest.TestCase):
         target.for_host = lambda host: target
         target.pin = MagicMock(return_value={'id': THREAD, 'bridgePinned': True})
         target.archive = MagicMock(return_value={'id': THREAD, 'archived': True, 'status': 'confirmed'})
-        token, session = self.server.auth.new_session('127.0.0.1')
-        cookie = 'Cookie: ' + self.server.auth.cookie_name + '=' + token + '\r\n'
+        self.start()
+        from contextlib import closing
+        with closing(PrivateConnection(self.server.server_address)) as client:
+            client.request('GET', '/api/auth')
+            response = client.getresponse()
+            session = json.loads(response.read())
+            cookie = 'Cookie: ' + response.getheader('Set-Cookie').split(';')[0] + '\r\n'
         return target, cookie, 'X-CSRF-Token: ' + session['csrf'] + '\r\n'
 
     def test_framed_get_cannot_dispatch_pipelined_session_mutations(self):
         target, cookie, csrf = self.session_target()
-        self.start()
         for action, value in [('pin', {'pinned': True}), ('archive', {'archived': True, 'id': THREAD})]:
             body = json.dumps(value).encode()
-            pipeline = (f'POST /api/sessions/{THREAD}/{action} HTTP/1.1\r\nHost: {HOST}\r\n'
+            pipeline = (f'POST /api/sessions/{THREAD}/{action} HTTP/1.1\r\n{FORWARD}'
                         f'Origin: https://{HOST}\r\n' + cookie + csrf +
                         f'Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n').encode() + body
             # Without close, the unread GET body itself is a valid authenticated
@@ -156,7 +166,6 @@ class ProxyHTTPTests(unittest.TestCase):
 
     def test_session_write_auth_csrf_origin_and_framing_guards_remain_effective(self):
         target, cookie, csrf = self.session_target()
-        self.start()
         for action, value in [('pin', {'pinned': True}), ('archive', {'archived': True, 'id': THREAD})]:
             payload = json.dumps(value).encode()
             common = f'Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n'

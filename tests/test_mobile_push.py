@@ -61,26 +61,19 @@ class NativePushTests(unittest.TestCase):
         self.event();self.push.drain(True);self.sender.assert_not_called()
 
     def test_http_registration_needs_csrf_and_trusted_origin(self):
-        import http.client,json,threading
-        from bridge.api.httpd import GatewayServer
-        from bridge.features.auth.auth import password_record
+        from private_workspace_http import workspace_fixture
         from bridge.features.notifications.channels import Notifications
-        server=GatewayServer(('127.0.0.1',0),object(),{'auth':{'mode':'password','username':'test',**password_record('long-password')},'origins':['https://gateway.example']},ROOT/'web')
-        server.notifications=Notifications(None,self.path)
-        token,session=server.auth.new_session('127.0.0.1')
-        worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
-        def request(csrf='',origin='https://gateway.example',cookie=True):
-            c=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=3)
-            headers={'Host':'gateway.example','Origin':origin,'Content-Type':'application/json','X-CSRF-Token':csrf}
-            if cookie:headers['Cookie']='codex_mobile_session='+token
-            c.request('POST','/api/mobile/push',json.dumps(self.body),headers);r=c.getresponse();status=r.status;r.read();c.close();return status
-        try:
-            self.assertEqual(request(cookie=False),401)
-            self.assertEqual(request(),403)
-            self.assertEqual(request(session['csrf'],'https://evil.example'),403)
-            self.assertEqual(request(session['csrf']),200)
-            server.auth.logout(token);self.assertEqual(request(session['csrf']),401)
-        finally:server.shutdown();worker.join();server.server_close()
+        endpoint = workspace_fixture(self)
+        endpoint.server.notifications = Notifications(None, self.path)
+        headers = endpoint.login()
+        def status(extra):
+            return endpoint.request('POST', '/api/mobile/push', self.body, extra)[0]
+        self.assertEqual(status({}), 401)
+        self.assertEqual(status({'Cookie': headers['Cookie']}), 403)
+        self.assertEqual(status({**headers, 'Origin': 'https://evil.example'}), 403)
+        self.assertEqual(status(headers), 200)
+        endpoint.server.auth.logout(headers['Cookie'].split('=', 1)[1])
+        self.assertEqual(status(headers), 401)
 
     def test_provider_uses_fixed_https_endpoints_and_does_not_follow_redirects(self):
         import sys,types

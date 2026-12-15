@@ -5,16 +5,28 @@ import ssl
 import tempfile
 import threading
 import unittest
+from http.client import HTTPSConnection
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import URLError
+from urllib.parse import urlsplit
 
-from bridge.features.network.access import read_auth
+
 from bridge.features.notifications.channels import publish
 import bridge.features.auth.tls as tls
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT/'tests/fixtures/tls'
+
+
+def read_auth(origin):
+    url = urlsplit(origin)
+    connection = HTTPSConnection(url.hostname, url.port, context=tls.client_context(), timeout=5)
+    try:
+        connection.request('GET', '/api/auth')
+        return json.loads(connection.getresponse().read())
+    finally:
+        connection.close()
 
 
 class TLSTests(unittest.TestCase):

@@ -135,7 +135,7 @@ class LifecycleTests(unittest.TestCase):
         result = subprocess.run([sys.executable, '-B', str(ROOT / 'run.py'), '--help'],
                                 env=env, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('手机网关', result.stdout.decode('utf-8'))
+        self.assertIn('Tailscale Serve', result.stdout.decode('utf-8'))
 
     @unittest.skipUnless(os.name == 'nt', 'Windows command launchers')
     def test_launchers_fall_back_when_py_has_no_interpreter(self):
@@ -144,7 +144,7 @@ class LifecycleTests(unittest.TestCase):
             (root / 'py.cmd').write_text('@exit /b 1\n', encoding='ascii')
             (root / 'python.cmd').write_text('@"' + sys.executable + '" %*\n', encoding='utf-8')
             env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ.get('PATH', os.defpath))
-            for script in ('start.cmd', 'start-tunnel.cmd', 'stop.cmd'):
+            for script in ('stop.cmd',):
                 with self.subTest(script=script):
                     result = subprocess.run(['cmd.exe', '/d', '/c', str(ROOT / script), '--help'],
                         cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
@@ -212,6 +212,7 @@ class LifecycleTests(unittest.TestCase):
                 control.close()
             self.assertFalse(control.path.exists())
 
+    @unittest.skipUnless(sys.platform == 'linux', 'SO_PEERCRED is required for Serve')
     def test_gateway_process_start_auth_and_graceful_stop(self):
         with tempfile.TemporaryDirectory(dir=ROOT / '.tmp', prefix='gateway \u4e2d\u6587 ') as folder:
             root = Path(folder)
@@ -220,13 +221,11 @@ class LifecycleTests(unittest.TestCase):
                 sock.bind(('127.0.0.1', 0))
                 port = sock.getsockname()[1]
             with (root / 'output.log').open('wb') as log:
-                # This startup test must not discover a real installed runtime
-                # or attach to the user's globally named Windows desktop pipe.
-                isolated_windows = (['--codex-bin', str(root / 'missing-codex.exe'),
-                                     '--ipc-path', r'\\.\pipe\cmb-startup-test-' + uuid.uuid4().hex]
-                                    if os.name == 'nt' else [])
-                process = subprocess.Popen([sys.executable, '-B', str(ROOT / 'run.py'),
-                    '--port', str(port), '--config', str(config), '--codex-home', str(root), *isolated_windows],
+                # Synthetic node name, a temporary Unix socket and no real IPC.
+                launcher = "import run; run.local_origin=lambda:'https://desktop.example.ts.net'; run.main()"
+                process = subprocess.Popen([sys.executable, '-B', '-c', launcher, '--port', str(port),
+                    '--config', str(config), '--codex-home', str(root), '--ipc-path', str(root/'missing.sock'),
+                    '--codex-bin', str(root/'missing-codex')], cwd=ROOT,
                     env=dict(os.environ, PYTHONIOENCODING='cp1252'),
                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
                 try:
@@ -235,22 +234,16 @@ class LifecycleTests(unittest.TestCase):
                         if process.poll() is not None or time.monotonic() >= deadline:
                             self.fail('Gateway failed to start: ' + (root / 'output.log').read_text(encoding='utf-8', errors='replace'))
                         time.sleep(.05)
-                    self.assertIn('手机网关已启动', (root / 'output.log').read_text(encoding='utf-8'))
-                    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
-                    conn.request('GET', '/api/auth')
-                    response = conn.getresponse()
-                    self.assertEqual(response.status, 200)
-                    response.read()
-                    conn.close()
-                    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
-                    conn.request('GET', '/api/sessions')
-                    response = conn.getresponse()
-                    self.assertEqual(response.status, 401)
-                    response.read()
-                    conn.close()
-                    credentials = next(root.glob('*.txt')).read_text(encoding='utf-8')
-                    self.assertEqual(json.loads(config.read_text(encoding='utf-8'))['auth']['username'], 'admin')
-                    self.assertIn('\u8d26\u53f7', credentials)
+                    self.assertTrue((root/'serve.sock').is_socket())
+                    for route, expected in [('/api/health', 200), ('/api/auth', 403), ('/api/sessions', 403)]:
+                        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+                        conn.request('GET', route)
+                        response = conn.getresponse()
+                        self.assertEqual(response.status, expected)
+                        response.read()
+                        conn.close()
+                    self.assertFalse(config.exists())
+                    self.assertFalse((root/'首次登录.txt').exists())
                     result = subprocess.run([sys.executable, '-B', str(ROOT / 'stop.py'), '--config', str(config)],
                                             capture_output=True, timeout=20)
                     self.assertEqual(result.returncode, 0, result.stderr)

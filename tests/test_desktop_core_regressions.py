@@ -343,23 +343,6 @@ class HttpUpdatesNotificationsHardeningTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '登录已失效'):
                 ds_accounts._request('/api/v0/users/get_user_summary', 'tok')
 
-        # shared_relay Controller
-        from bridge.features.network.shared_relay import Controller, RelayError
-        err403 = _FakeHTTPError(403)
-        with patch('urllib.request.build_opener') as opener:
-            opener.return_value.open.side_effect = err403
-            with self.assertRaises(RelayError):
-                Controller(self.temp.name, test_http=True).request('http://127.0.0.1:9/relay', {})
-        self.assertTrue(err403.closed)
-
-        # cloud_account Controller
-        from bridge.features.network.cloud_account import Controller as CloudController, CloudError
-        err502 = _FakeHTTPError(502, b'{"code":"upstream"}')
-        with patch('urllib.request.build_opener') as opener:
-            opener.return_value.open.side_effect = err502
-            with self.assertRaises(CloudError):
-                CloudController(self.temp.name).request('https://cloud.example.test', '/v1/test')
-        self.assertTrue(err502.closed)
 
     def test_p2_1_gateway_server_closes_owned_resources_on_bind_oserror(self):
         sock = socket.socket()
@@ -378,40 +361,39 @@ class HttpUpdatesNotificationsHardeningTests(unittest.TestCase):
         upd_close.assert_called_once()
         broker_close.assert_called_once()
 
+    @unittest.skipUnless(hasattr(socket, 'AF_UNIX'), 'Local Serve listener requires Unix sockets')
     def test_p1_22_p1_4_p1_5_p2_3_httpd_routes_and_desktop_internal_500(self):
         bridge = SimpleNamespace(accounts=SimpleNamespace())
         bridge.for_host = lambda host: bridge
-        server = httpd.GatewayServer(
-            ('127.0.0.1', 0), bridge,
-            {'auth': {'mode': 'password', 'password': 'secret'}, 'origins': []},
-            ROOT / 'web', data_dir=self.temp.name,
-        )
-        port = server.server_address[1]
-        origin = f'http://127.0.0.1:{port}'
-        server.origins.add(origin)
-        server.hosts.add(f'127.0.0.1:{port}')
+        import test_private_gateway as private
+        from private_workspace_http import PrivateConnection
+        socket_path = str(Path(self.temp.name) / 'serve.sock')
+        proxy = patch('bridge.api.tailnet.verify_proxy')
+        proxy.start()
+        self.addCleanup(proxy.stop)
+        server = httpd.GatewayServer(socket_path, bridge, {'auth': {'mode': 'tailscale'}, 'origins': [private.ORIGIN]},
+                                    ROOT / 'web', data_dir=self.temp.name)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.desktop_sessions.close)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-
-        token, session = server.auth.new_session('127.0.0.1', 'test')
-        headers = {
-            'Host': f'127.0.0.1:{port}',
-            'Origin': origin,
-            'Cookie': f'{server.auth.cookie_name}={token}',
-            'X-CSRF-Token': session['csrf'],
-        }
+        headers = {'Origin': private.ORIGIN}
 
         def req(method, path):
-            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+            conn = PrivateConnection(socket_path)
             try:
                 conn.request(method, path, headers=headers)
                 resp = conn.getresponse()
+                if resp.getheader('Set-Cookie'):
+                    headers['Cookie'] = resp.getheader('Set-Cookie').split(';')[0]
                 return resp.status, json.loads(resp.read())
             finally:
                 conn.close()
+
+        status, auth = req('GET', '/api/auth')
+        self.assertEqual(status, 200)
+        headers['X-CSRF-Token'] = auth['csrf']
 
         # P1-22: GET /api/desktop-sessions/antigravity/tasks?sessionId=s1&id=swarm:board
         server.desktop_sessions.config.setdefault('enabled', {})['antigravity'] = True
@@ -436,19 +418,18 @@ class HttpUpdatesNotificationsHardeningTests(unittest.TestCase):
             if name == 'codex':
                 raise ValueError('default codex disabled')
         ws_headers = {
-            'Host': f'127.0.0.1:{port}',
-            'Origin': origin,
-            'Cookie': f'{server.auth.cookie_name}={token}',
+            'Origin': private.ORIGIN,
+            'Cookie': headers['Cookie'],
             'Upgrade': 'websocket',
             'Connection': 'Upgrade',
             'Sec-WebSocket-Key': base64.b64encode(os.urandom(16)).decode(),
             'Sec-WebSocket-Version': '13',
-            'Sec-WebSocket-Protocol': 'terminal.v1, ' + session['csrf'],
+            'Sec-WebSocket-Protocol': 'terminal.v1, ' + auth['csrf'],
         }
         tid = '11111111-1111-4111-8111-111111111111'
         with patch.object(server.desktop_sessions, 'require_enabled', side_effect=fake_require), \
                 patch('bridge.api.terminal_ws.serve', side_effect=lambda handler, *a: handler.output(200, {'upgraded': True})):
-            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+            conn = PrivateConnection(socket_path)
             try:
                 conn.request('GET', f'/api/sessions/{tid}/terminal?host={codex_entry}&id={tid}&after=0', headers=ws_headers)
                 resp = conn.getresponse()
@@ -463,7 +444,7 @@ class HttpUpdatesNotificationsHardeningTests(unittest.TestCase):
             fake_ws_bridge = SimpleNamespace(identifier=tid)
             with patch.object(server.desktop_sessions, 'workspace_bridge', return_value=fake_ws_bridge), \
                     patch('bridge.api.terminal_ws.serve', side_effect=lambda handler, *a: handler.output(200, {'provider': provider})):
-                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+                conn = PrivateConnection(socket_path)
                 try:
                     conn.request('GET', f'/api/desktop-sessions/{provider}/terminal?sessionId=s1&id={tid}&after=0', headers=ws_headers)
                     resp = conn.getresponse()

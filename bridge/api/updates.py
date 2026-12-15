@@ -9,7 +9,8 @@ import time
 
 from bridge.api import websocket
 from bridge.api.update_sources import source_for
-from relay.protocol import UPDATES_PATH as PATH
+
+PATH = '/api/updates'
 
 PROTOCOL = 'bridge.updates.v1'
 EVENT_TYPE = 'text/event-stream'

@@ -40,12 +40,9 @@ class PrivateJsonTests(unittest.TestCase):
         from bridge.features.accounts import accounts
         from bridge.features.notifications import channels
         from bridge.features.updates import gateway
-        from bridge.features.network import shared_relay, runtime
         value = {'fixture': '私有设置'}
         writers = [(lifecycle, lifecycle.private_json), (accounts, accounts.private_json),
-                   (channels, channels.write_json), (gateway, gateway.write_json),
-                   (runtime, runtime._write_status),
-                   (shared_relay, lambda path, value: shared_relay.save_config(path.parent, value, name=path.name))]
+                   (channels, channels.write_json), (gateway, gateway.write_json)]
         for module, write in writers:
             native = SimpleNamespace(write_private=Mock())
             with self.subTest(module=module.__name__), \

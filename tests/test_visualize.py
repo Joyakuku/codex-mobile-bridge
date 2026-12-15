@@ -177,34 +177,3 @@ class VisualizeHttpTests(unittest.TestCase):
         self.assertEqual(calls, [(support.THREAD, 'a' * 64)])
         validate('GET', url)
         with self.assertRaises(PermissionError): validate('POST', url)
-
-
-class VisualizeRelayTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        try:
-            from aiohttp.test_utils import TestClient, TestServer
-            from relay.server import create_app, STATE
-        except ModuleNotFoundError as error:
-            raise unittest.SkipTest(str(error)) from error
-        self.temp = tempfile.TemporaryDirectory(dir=support.ROOT / '.tmp')
-        self.app = create_app(Path(self.temp.name) / 'relay', 'http://127.0.0.1:1', test_http=True)
-        self.server = TestServer(self.app); await self.server.start_server()
-        self.client = TestClient(self.server); await self.client.start_server()
-        self.state = self.app[STATE]
-        self.state.origin = str(self.server.make_url('')).rstrip('/')
-        self.state.host = self.state.origin.removeprefix('http://')
-
-    async def asyncTearDown(self):
-        await self.client.close(); self.state.registry.close(); self.temp.cleanup()
-
-    async def test_scoped_shell_requires_phone_and_retains_its_policy(self):
-        self.assertEqual((await self.client.get('/visualize-shell')).status, 401)
-        self.state.phone_auth = lambda _: {'id': 'fixture'}
-        for prefix in ('', '/d/' + 'a' * 32):
-            response = await self.client.get(prefix + '/visualize-shell')
-            self.assertEqual(response.status, 200)
-            self.assertEqual(response.headers['Content-Security-Policy'], SHELL_CSP)
-            self.assertEqual(await response.read(), shell_bytes(support.ROOT / 'web'))
-            page = await self.client.get(prefix + '/')
-            self.assertIn(self.state.origin + prefix + '/visualize-shell', page.headers['Content-Security-Policy'])
-            self.assertEqual((await self.client.get(prefix + '/visualize-shell?text=x')).status, 404)

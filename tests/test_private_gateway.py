@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from bridge.api.httpd import GatewayServer
+from bridge.app.desktop import Desktop
 
 HOST = 'desktop.example.ts.net'
 ORIGIN = 'https://' + HOST
@@ -33,8 +34,31 @@ def serve_connection(path):
     return client
 
 
+class PrivateAdvertisement(unittest.TestCase):
+    def test_only_serve_is_advertised_with_saved_and_pending_addresses(self):
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            desktop = Desktop(directory)
+            desktop.status = lambda: {'running': True, 'pid': 12, 'instanceId': 'owned'}
+            (directory / 'desktop.json').write_text(json.dumps({
+                'port': 8787, 'lan': True, 'lanInterfaces': ['en0'], 'codexHome': name}))
+            (directory / 'network-status.json').write_text(json.dumps({
+                'pid': 12, 'instanceId': 'owned', 'mode': 'selected', 'enabled': True,
+                'addresses': ['192.168.1.7'], 'pendingAddresses': ['192.168.1.8']}))
+            with patch('bridge.api.tailnet.local_origin', return_value=ORIGIN):
+                result = desktop.snapshot()
+            self.assertEqual(result['urls'], [ORIGIN + '/'])
+            self.assertEqual(result['notificationUrls'], result['urls'])
+            with patch('bridge.api.tailnet.local_origin', side_effect=OSError):
+                result = desktop.snapshot()
+            self.assertEqual(result['urls'], [])
+            self.assertEqual(result['notificationUrls'], [])
+
+
 class PrivateGateway(unittest.TestCase):
     def setUp(self):
+        if not hasattr(socket, 'AF_UNIX'):
+            self.skipTest('Private Serve requires a Unix domain socket')
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = directory.name + '/serve.sock'

@@ -71,10 +71,3 @@ class PdfPreviewLimitTests(unittest.TestCase):
         validate('GET', path)
         for provider in ('claude', 'deepseek'):
             validate('GET', '/api/desktop-sessions/' + provider + '/workspace/download?sessionId=synthetic&path=sample.pdf&preview=1')
-        try:
-            from relay.server import Relay
-        except ModuleNotFoundError:
-            return
-        device = 'a' * 32
-        request = SimpleNamespace(match_info={'device': device}, path_qs='/d/' + device + path)
-        self.assertEqual(object.__new__(Relay).api_path(request), path)

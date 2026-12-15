@@ -54,7 +54,7 @@ from bridge.api.mermaid_render import SHELL_PATH as MERMAID_SHELL_PATH, shell_cs
 LOG = logging.getLogger(__name__)
 from bridge.features.endpoints.registry import codex_list_hosts
 from bridge.api.assets import STATIC, FONT_ROUTE, PDF_CMAP_ROUTE, PDF_FONT_ROUTE, VERSION_KEY, served_asset_bytes
-from bridge.api import updates as update_api, cloud_updates
+from bridge.api import updates as update_api
 from bridge.features.network.updates import UpdateBroker
 
 
@@ -85,14 +85,6 @@ GOAL_STATUS_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/goal/status$")
 
 
 class GatewayServer(ThreadingHTTPServer):
-    def cloud_web_resource(self, path):
-        from bridge.api.cloud_web import is_resource
-        return is_resource(path)
-
-    def cloud_web_response(self, path, body, headers, request):
-        from bridge.api.cloud_web import adapt_response
-        return adapt_response(self, path, body, headers, request)
-
     daemon_threads = True
     allow_reuse_address = True
     # HTTP/2 proxies fan a cold page out into many simultaneous HTTP/1.1 connects.
@@ -678,8 +670,6 @@ class Handler(BaseHTTPRequestHandler):
                 except RecursionError:
                     raise ValueError('显示设置层级过深') from None
                 return self.output(200, {'gatewayId': self.server.display_gateway_id, **result})
-            if path == cloud_updates.PATH:
-                return cloud_updates.serve(self, parse_qs(urlsplit(self.path).query, keep_blank_values=True), write, auth)
             if path == update_api.PATH:
                 return update_api.serve(self, write, auth)
             if path.startswith('/api/history-transfer/'):

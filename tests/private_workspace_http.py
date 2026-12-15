@@ -54,7 +54,9 @@ class WorkspaceEndpoint(unittest.TestCase):
         gateway.PrivateGateway.setUp(self)
         self.socket_path = self.path
         self.server.bridge = LocalWorkspace()
-        self.enterContext(patch('bridge.api.tailnet.verify_proxy'))
+        proxy = patch('bridge.api.tailnet.verify_proxy')
+        proxy.start()
+        self.addCleanup(proxy.stop)
 
     def exchange(self, method, path, data=None, headers=None):
         connection = gateway.serve_connection(self.socket_path)

@@ -1,11 +1,19 @@
 """Private listener and real timeline projection, with no live desktop writes."""
 import json
+from contextlib import ExitStack
 import unittest
 from unittest.mock import Mock, patch
 
 import private_workspace_http
 import test_bridge
 from bridge.app.service import LiveSession
+
+
+def enter_context(case, context):
+    # TestCase.enterContext became available in Python 3.11.
+    stack = ExitStack()
+    case.addCleanup(stack.close)
+    return stack.enter_context(context)
 
 
 class TurnControl(unittest.TestCase):
@@ -21,10 +29,10 @@ class TurnControl(unittest.TestCase):
                                     'items': [{'id': 'q', 'type': 'userMessage',
                                                'content': [{'type': 'text', 'text': 'hello'}]}]}]}
         self.bridge.live[session.id] = session
-        self.enterContext(patch.object(self.bridge, 'session', return_value=session))
-        self.enterContext(patch.object(self.bridge, '_draft_account_identity', return_value='c' * 64))
-        self.enterContext(patch.object(self.bridge, 'activate', side_effect=AssertionError('no activation')))
-        self.rpc = self.enterContext(patch.object(self.bridge, '_call'))
+        enter_context(self, patch.object(self.bridge, 'session', return_value=session))
+        enter_context(self, patch.object(self.bridge, '_draft_account_identity', return_value='c' * 64))
+        enter_context(self, patch.object(self.bridge, 'activate', side_effect=AssertionError('no activation')))
+        self.rpc = enter_context(self, patch.object(self.bridge, '_call'))
         recent = self.bridge.timeline_read(session.id, 'sync', sync_mode='recent')
         meta = recent['meta']
         self.assertTrue(meta['connected'])
@@ -231,7 +239,7 @@ class NativeFollowUp(unittest.TestCase):
         self.session = self.running()
         self.session.question_skips = self.bridge.question_skips
         state = self.session.state
-        self.enterContext(patch.object(self.bridge, '_target', side_effect=AssertionError('no owner resolution')))
+        enter_context(self, patch.object(self.bridge, '_target', side_effect=AssertionError('no owner resolution')))
         with self.session.condition:
             state['latestModel'] = 'fixture-model'
             state['latestReasoningEffort'] = 'high'
@@ -452,19 +460,19 @@ class NativeModel(unittest.TestCase):
         session = LiveSession(test_bridge.THREAD)
         session.connected, session.owner, session.state = True, 'original', test_bridge.state()
         self.bridge.live[session.id] = session
-        self.enterContext(patch.object(self.bridge, '_draft_account_identity', return_value='c' * 64))
-        self.enterContext(patch.object(self.bridge, 'activate', side_effect=AssertionError('no activation')))
-        self.rpc = self.enterContext(patch.object(self.bridge, '_call', return_value={'applied': True}))
+        enter_context(self, patch.object(self.bridge, '_draft_account_identity', return_value='c' * 64))
+        enter_context(self, patch.object(self.bridge, 'activate', side_effect=AssertionError('no activation')))
+        self.rpc = enter_context(self, patch.object(self.bridge, '_call', return_value={'applied': True}))
         self.models = [{'id': '供应商/模型', 'name': '模型', 'efforts': ['low', 'high']}]
         cache = {'state': 'fresh', 'identity': 'd' * 64}
-        self.catalog = self.enterContext(patch.object(self.bridge.catalog_reader, 'get_kind',
+        self.catalog = enter_context(self, patch.object(self.bridge.catalog_reader, 'get_kind',
             return_value={'cache': cache, 'models': self.models}))
-        self.enterContext(patch.object(self.bridge.catalog_reader, 'model_identity', return_value=cache['identity']))
+        enter_context(self, patch.object(self.bridge.catalog_reader, 'model_identity', return_value=cache['identity']))
         with patch.object(self.bridge, 'session', return_value=session):
             recent = self.bridge.timeline_read(session.id, 'sync', sync_mode='recent')
         self.version = recent['meta']['modelVersion']
         self.catalog.assert_not_called()
-        self.enterContext(patch.object(self.bridge, 'session', side_effect=AssertionError('must reuse owner')))
+        enter_context(self, patch.object(self.bridge, 'session', side_effect=AssertionError('must reuse owner')))
         self.original = self.bridge.model_choice(session.id, self.version)
         self.choice = dict(account='c' * 64, catalog=self.original['catalog'], model='供应商/模型', effort='high')
         self.rpc.assert_not_called()
@@ -663,7 +671,7 @@ class SideControl(unittest.TestCase):
         self.session, self.source = session, source
         original = self.bridge.store.get(parent)
         self.rows = {parent: original, session.id: dict(original, id=session.id, attached_thread_parent_id=parent)}
-        self.enterContext(patch.object(self.bridge.store, 'get', side_effect=self.rows.__getitem__))
+        enter_context(self, patch.object(self.bridge.store, 'get', side_effect=self.rows.__getitem__))
         self.request = dict(id=7, method='item/commandExecution/requestApproval',
                             params=dict(threadId=session.id, turnId='turn', command='example', availableDecisions=['decline']))
         if temporary:
@@ -726,10 +734,10 @@ class SideControl(unittest.TestCase):
         self.invalid(self.stop)
         self.invalid(self.reply)
         self.assertNotIn('sideControl', self.page(False))
-        self.catalog = self.enterContext(patch.object(self.bridge.catalog_reader, 'get_kind', return_value={
+        self.catalog = enter_context(self, patch.object(self.bridge.catalog_reader, 'get_kind', return_value={
             'cache': dict(state='fresh', identity='fixture'),
             'models': [dict(id='next', efforts=['medium', 'high'])]}))
-        self.enterContext(patch.object(self.bridge.catalog_reader, 'model_identity', return_value='fixture'))
+        enter_context(self, patch.object(self.bridge.catalog_reader, 'model_identity', return_value='fixture'))
         meta = self.page()
         self.assertNotIn('modelVersion', meta)
         version = meta['sideControl']['modelVersion']
@@ -777,7 +785,7 @@ class SideControl(unittest.TestCase):
         from bridge.features.workspace.uploads import Uploads
         self.idle_catalog(temporary)
         if temporary:
-            self.session.uploads = Uploads(self.enterContext(tempfile.TemporaryDirectory()))
+            self.session.uploads = Uploads(enter_context(self, tempfile.TemporaryDirectory()))
         meta = self.page()
         self.assertNotIn('uploadVersion', meta)
         grant = meta['sideControl']['uploadVersion']
@@ -1045,7 +1053,7 @@ class SideLifecycle(unittest.TestCase):
         self.create = dict(version=meta['sideVersion'], account=meta['draftAccountIdentity'], creationId=str(uuid.uuid4()))
         self.bridge.session.side_effect = AssertionError('no parent activation or rebinding')
         self.bridge.side_chats.factory = lambda *args: SideChat(*args, runtime_factory=RuntimeFixture)
-        self.enterContext(patch('bridge.features.sessions.side_chat.check_runtime'))
+        enter_context(self, patch('bridge.features.sessions.side_chat.check_runtime'))
         return root
 
     def perform(self, action, body):

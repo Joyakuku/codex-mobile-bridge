@@ -8,7 +8,6 @@ import unittest
 from unittest.mock import patch
 
 import test_bridge
-from bridge.features.network.named_tunnel import transport_failure
 
 
 class TransportTests(unittest.TestCase):
@@ -77,15 +76,6 @@ class TransportTests(unittest.TestCase):
         self.assertIn('ray=-', text)
         self.assertIn('status=200 written=False', text)
         self.assertNotIn('PRIVATE_', text)
-
-
-class TunnelDiagnostics(unittest.TestCase):
-    def test_provider_output_only_exposes_allowlisted_labels(self):
-        line = 'ERR Request failed error="Unable to reach the origin service: connection refused" connIndex=2 cfRay=abcdef0123456789-ATL dest=https://private.example/secret?token=SECRET config=SECRET'
-        self.assertEqual(transport_failure(line), {'cause': 'origin_refused', 'connection': '2', 'ray': 'abcdef0123456789-ATL'})
-        self.assertEqual(transport_failure('ERR secret=PRIVATE'), {'cause': 'other', 'connection': '-', 'ray': '-'})
-        self.assertIsNone(transport_failure('INF Updated config=PRIVATE'))
-        self.assertIsNone(transport_failure('ERR Failed to send ICMP reply PRIVATE'))
 
 
 if __name__ == '__main__':

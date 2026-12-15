@@ -1,5 +1,6 @@
 """CLI access at the bridge and authenticated HTTP boundaries, using only fixtures."""
 import json
+import socket
 import sqlite3
 import tempfile
 import threading
@@ -1137,6 +1138,7 @@ class RemoteCliGoalTests(CliBridgeFixture):
         self.assertEqual(retry['status'], 'unknown')
         self.cli.set_goal.assert_called_once_with(self.thread_id, 'Remote objective')
 
+@unittest.skipUnless(hasattr(socket, 'AF_UNIX'), 'Local Serve listener requires Unix sockets')
 class CliDiagnosticsHttpTests(CliBridgeFixture):
     def setUp(self):
         super().setUp()

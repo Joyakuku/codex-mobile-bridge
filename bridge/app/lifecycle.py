@@ -52,11 +52,11 @@ class GatewayControl:
         self.closed = threading.Event()
         self.worker = None
 
-    def start(self, shutdown, pairing=None, instance_id=None, auth=None, account=None, notifications=None, accounts=None, harness=None, desktop_sessions=None, cli_access=None, network_adaptation=None, cloud=None, restart_impact=None, network_settings=None):
+    def start(self, shutdown, pairing=None, instance_id=None, auth=None, account=None, notifications=None, accounts=None, harness=None, desktop_sessions=None, cli_access=None, restart_impact=None):
         from bridge.features.accounts.account import AccountError
         self.pairing_dir = Path(tempfile.mkdtemp(prefix=".pairing-", dir=self.path.parent))
-        self.record.update(networkSettingsManagement=network_settings is not None, restartImpact=restart_impact is not None, pairingDir=self.pairing_dir.name, instanceId=instance_id, deviceManagement=auth is not None,
-                           desktopSessionsManagement=desktop_sessions is not None, harnessManagement=harness is not None, accountsManagement=accounts is not None, accountManagement=account is not None, cliAccessManagement=cli_access is not None, notificationManagement=notifications is not None, networkAdaptationManagement=network_adaptation is not None, cloudManagement=cloud is not None)
+        self.record.update(restartImpact=restart_impact is not None, pairingDir=self.pairing_dir.name, instanceId=instance_id, deviceManagement=auth is not None,
+                           desktopSessionsManagement=desktop_sessions is not None, harnessManagement=harness is not None, accountsManagement=accounts is not None, accountManagement=account is not None, cliAccessManagement=cli_access is not None, notificationManagement=notifications is not None)
         self.request_path.unlink(missing_ok=True)
         private_json(self.path, self.record)
         def watch_requests(wait):
@@ -64,16 +64,16 @@ class GatewayControl:
                 if read_record(self.request_path) == self.record:
                     shutdown()
                     return
-                if pairing or cloud or auth:
+                if self.record.get("instanceId") or auth or pairing:
                     for request in self.pairing_dir.glob('*.request'):
                         value = read_record(request)
                         request.unlink(missing_ok=True)
                         if not isinstance(value, dict) or value.get('control') != self.record:
                             continue
-                        if value.get('payload', {}).get('action') in ('account', 'accounts', 'harness', 'desktop-sessions', 'cli-access', 'cloud') and (account or harness or desktop_sessions or cli_access or cloud):
+                        if value.get('payload', {}).get('action') in ('account', 'accounts', 'harness', 'desktop-sessions', 'cli-access') and (account or harness or desktop_sessions or cli_access):
                             def account_request(request=request, value=value):
                                 try:
-                                    handler = {'accounts': accounts, 'account': account, 'harness': harness, 'desktop-sessions': desktop_sessions, 'cli-access': cli_access, 'cloud': cloud}[value['payload']['action']]
+                                    handler = {'accounts': accounts, 'account': account, 'harness': harness, 'desktop-sessions': desktop_sessions, 'cli-access': cli_access}[value['payload']['action']]
                                     if handler is None:
                                         raise ValueError('请更新网关')
                                     result = {'ok': True, 'result': handler(value['payload'].get('value', {}))}
@@ -102,10 +102,8 @@ class GatewayControl:
                                 result = {'ok': True, 'result': auth.manage(payload.get('value', {}))}
                             elif payload.get('action') == 'notification-watches' and notifications:
                                 result = {'ok': True, 'result': notifications(payload.get('value', {}))}
-                            elif payload.get('action') == 'network-adaptation' and network_adaptation:
-                                result = {'ok': True, 'result': network_adaptation(payload.get('value', {}))}
-                            elif payload.get('action') == 'network-settings' and network_settings:
-                                result = {'ok': True, 'result': network_settings(payload.get('value', {}))}
+                            elif payload == {'action': 'status'}:
+                                result = {'ok': True, 'result': {'instanceId': self.record['instanceId']}}
                             else:
                                 raise ValueError('不支持此控制操作')
                         except (ValueError, TypeError, OSError) as exc:

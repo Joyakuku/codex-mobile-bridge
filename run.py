@@ -32,6 +32,8 @@ def inherited_listener():
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Tailscale Serve 私网网关", allow_abbrev=False)
     parser.add_argument("--config", type=Path, default=ROOT / ".local/config.json")
     parser.add_argument("--port", type=int, default=8787, help="本机健康检查端口")

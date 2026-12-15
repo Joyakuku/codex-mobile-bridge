@@ -1,1 +1,1 @@
-"""Optional, headless shared transport for personal Codex gateways."""
+"""Legacy protocol validators for archived client and resource contracts."""

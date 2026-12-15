@@ -97,12 +97,11 @@ class DesktopTests(unittest.TestCase):
         snapshot['preferences']['codexHome'] = str(self.directory)
         return snapshot
 
-    def test_snapshot_does_not_wait_for_cloud_or_notification_watch_details(self):
-        with patch.object(self.desktop, 'cloud_status', side_effect=AssertionError('cloud status read')), \
-                patch.object(self.desktop, 'notification_watches', side_effect=AssertionError('watch list read')):
+    def test_snapshot_does_not_poll_watches_or_advertise_a_stopped_gateway(self):
+        with patch.object(self.desktop, 'notification_watches', side_effect=AssertionError('watch list read')):
             value = self.desktop.snapshot()
         self.assertFalse(value['runtime']['running'])
-        self.assertTrue(value['urls'])
+        self.assertEqual(value['urls'], [])
 
     def test_snapshot_stream_does_not_wait_for_the_live_device_list(self):
         reading = threading.Event()
@@ -155,181 +154,22 @@ class DesktopTests(unittest.TestCase):
     def test_defaults_preserve_8787_and_private_credentials(self):
         snapshot = self.value()
         self.assertEqual(snapshot['preferences']['port'], 8787)
-        self.assertEqual(snapshot['auth']['mode'], 'password')
+        self.assertEqual(snapshot['auth']['mode'], 'tailscale')
         self.assertFalse(snapshot['notifications']['enabled'])
         self.assertFalse(snapshot['notifications']['barkEnabled'])
         self.assertNotIn('hash', snapshot['auth'])
-        self.assertTrue((self.directory/'首次登录.txt').is_file())
-
-    def test_save_roundtrip_and_secrets_are_not_returned(self):
-        value = self.value()
-        old_hash = self.desktop.config()['auth']['hash']
-        value['notifications'].update(topic='private', token='private-token', enabled=True,
-                                      barkEnabled=True, barkKey='private-bark-key', pushplusEnabled=True, pushplusToken='private-pushplus')
-        self.desktop.save(value)
-        snapshot = self.desktop.snapshot()
-        self.assertEqual(snapshot['notifications']['token'], '')
-        self.assertTrue(snapshot['notifications']['hasToken'])
-        self.assertEqual(settings(self.directory)['token'], 'private-token')
-        self.assertEqual(snapshot['notifications']['barkKey'], '')
-        self.assertTrue(snapshot['notifications']['hasBarkKey'])
-        self.assertEqual(snapshot['notifications']['pushplusToken'], '')
-        self.assertTrue(snapshot['notifications']['hasPushplusToken'])
-        self.desktop.save(snapshot)
-        self.assertEqual(settings(self.directory)['pushplusToken'], 'private-pushplus')
-        self.assertEqual(settings(self.directory)['barkKey'], 'private-bark-key')
-        self.assertEqual(self.desktop.config()['auth']['hash'], old_hash)
-        value['auth']['password'] = 'a new password for test'
-        self.desktop.save(value)
         self.assertFalse((self.directory/'首次登录.txt').exists())
-        self.assertNotEqual(self.desktop.config()['auth']['hash'], old_hash)
 
-    def test_password_change_can_keep_only_current_phone_bindings(self):
+    def test_stale_connection_preferences_cannot_change_the_private_listener(self):
         value = self.value()
-        old_config = self.desktop.config()['auth']
-        old_password = next(line[3:] for line in (self.directory/'首次登录.txt').read_text(encoding='utf-8').splitlines()
-                            if line.startswith('密码：'))
-        auth = Auth(old_config, self.directory)
-        kept, _ = auth.new_session('192.0.2.1', 'BridgeMobile/0.1-iOS')
-        revoked, _ = auth.new_session('192.0.2.2', 'BridgeMobile/0.1-Android')
-        browser, _ = auth.new_session('192.0.2.3', 'Safari')
-        auth.manage({'action': 'revoke', 'id': auth.key(revoked)})
-        value['auth'].update(password='new-password-for-testing', revokeBoundDevices=False)
-        self.desktop.save(value)
-        with self.assertRaises(ValueError):
-            auth.new_session('192.0.2.5', 'BridgeMobile/0.1-iOS')
-        restarted = Auth(self.desktop.config()['auth'], self.directory)
-        self.assertIsNotNone(restarted.get(kept))
-        self.assertIsNone(restarted.get(revoked))
-        self.assertIsNone(restarted.get(browser))
-        with self.assertRaises(LoginRejected):
-            restarted.login('admin', old_password, '192.0.2.4')
-        self.assertIsNotNone(Auth(self.desktop.config()['auth'], self.directory).get(kept))
-
-    def test_password_change_revokes_by_default_and_rejects_invalid_option(self):
-        value = self.value()
-        auth = Auth(self.desktop.config()['auth'], self.directory)
-        phone, _ = auth.new_session('192.0.2.1', 'BridgeMobile/0.1-iOS')
-        value['auth'].update(password='new-password-for-testing', revokeBoundDevices='false')
-        with self.assertRaises(ValueError):
-            self.desktop.save(value)
-        self.assertIsNotNone(Auth(self.desktop.config()['auth'], self.directory).get(phone))
-        value['auth'].pop('revokeBoundDevices')
-        self.desktop.save(value)
-        self.assertIsNone(Auth(self.desktop.config()['auth'], self.directory).get(phone))
-
-    def test_keep_binding_requires_stopped_gateway_before_any_write(self):
-        value = self.value()
-        value['auth'].update(password='new-password-for-testing', revokeBoundDevices=False)
-        before = self.desktop.config_path.read_bytes()
-        self.desktop.status = lambda: {'running': True, 'portOccupied': False}
-        with self.assertRaises(ValueError):
-            self.desktop.save(value)
-        self.assertEqual(self.desktop.config_path.read_bytes(), before)
-
-    def test_failed_config_write_restores_phone_bindings_and_can_retry(self):
-        value = self.value()
-        old_config = self.desktop.config()['auth']
-        phone, _ = Auth(old_config, self.directory).new_session('192.0.2.1', 'BridgeMobile/0.1-iOS')
-        before_config = self.desktop.config_path.read_bytes()
-        before_sessions = (self.directory/'auth-sessions.json').read_bytes()
-        value['auth'].update(password='new-password-for-testing', revokeBoundDevices=False)
-        from bridge.app.desktop import write_json
-        with patch('bridge.app.desktop.write_json', side_effect=lambda path, data: (_ for _ in ()).throw(OSError('disk full')) if path == self.desktop.config_path else write_json(path, data)):
-            with self.assertRaises(OSError):
-                self.desktop.save(value)
-        self.assertEqual(self.desktop.config_path.read_bytes(), before_config)
-        self.assertEqual((self.directory/'auth-sessions.json').read_bytes(), before_sessions)
-        self.assertIsNotNone(Auth(old_config, self.directory).get(phone))
-        self.desktop.save(value)
-        self.assertIsNotNone(Auth(self.desktop.config()['auth'], self.directory).get(phone))
-
-    def test_stale_credential_migration_rejects_without_erasing_new_bindings(self):
-        value = self.value()
-        old_config = dict(self.desktop.config()['auth'])
-        phone, _ = Auth(old_config, self.directory).new_session('192.0.2.1', 'BridgeMobile/0.1-iOS')
-        value['auth'].update(password='new-password-for-testing', revokeBoundDevices=False)
-        self.desktop.save(value)
-        current_config = dict(self.desktop.config()['auth'])
-        current_sessions = (self.directory/'auth-sessions.json').read_bytes()
-        with self.assertRaises(ValueError):
-            Auth.preserve_trusted_on_password_change(old_config, {**old_config, 'hash': 'stale-new-hash'},
-                                                     self.directory, lambda: self.fail('stale config published'))
-        self.assertEqual((self.directory/'auth-sessions.json').read_bytes(), current_sessions)
-        self.assertIsNotNone(Auth(current_config, self.directory).get(phone))
-
-    def test_concurrent_password_saves_preserve_only_current_bindings(self):
-        first = self.value()
-        second = self.value()
-        phone, _ = Auth(self.desktop.config()['auth'], self.directory).new_session('192.0.2.1', 'BridgeMobile/0.1-iOS')
-        first['auth'].update(password='first-new-password', revokeBoundDevices=False)
-        second['auth'].update(password='second-new-password', revokeBoundDevices=False)
-        entered = threading.Event()
-        release = threading.Event()
-        errors = []
-        from bridge.app.desktop import password_record
-        calls = 0
-
-        def delayed_record(password):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                entered.set()
-                if not release.wait(5):
-                    raise TimeoutError('first save did not resume')
-            return password_record(password)
-
-        def save(desktop, value):
-            try:
-                desktop.save(value)
-            except Exception as error:
-                errors.append(error)
-
-        with patch('bridge.app.desktop.password_record', side_effect=delayed_record):
-            one = threading.Thread(target=save, args=(self.desktop, first))
-            other = Desktop(self.directory)
-            other.status = self.desktop.status
-            two = threading.Thread(target=save, args=(other, second))
-            one.start()
-            self.assertTrue(entered.wait(5))
-            two.start()
-            release.set()
-            one.join(10)
-            two.join(10)
-        self.assertFalse(one.is_alive() or two.is_alive())
-        self.assertEqual(errors, [])
-        self.assertIsNotNone(Auth(self.desktop.config()['auth'], self.directory).get(phone))
-
-    def test_account_change_cannot_keep_phone_binding(self):
-        value = self.value()
-        auth = Auth(self.desktop.config()['auth'], self.directory)
-        phone, _ = auth.new_session('192.0.2.1', 'BridgeMobile/0.1-iOS')
-        value['auth'].update(password='new-password-for-testing', username='other', revokeBoundDevices=False)
-        self.desktop.save(value)
-        self.assertIsNone(Auth(self.desktop.config()['auth'], self.directory).get(phone))
-
-    def test_no_password_save_keeps_binding_and_mode_change_revokes_it(self):
-        value = self.value()
-        phone, _ = Auth(self.desktop.config()['auth'], self.directory).new_session('192.0.2.1', 'BridgeMobile/0.1-iOS')
-        value['auth']['revokeBoundDevices'] = True
-        self.desktop.save(value)
-        self.assertIsNotNone(Auth(self.desktop.config()['auth'], self.directory).get(phone))
-        value['auth'].update(mode='none', password='new-password-for-testing', revokeBoundDevices=False)
-        self.desktop.save(value)
-        self.assertIsNone(Auth(self.desktop.config()['auth'], self.directory).get(phone))
-
-    def test_login_duration_roundtrip_and_invalid_save_is_atomic(self):
-        value = self.value()
-        self.assertEqual(value['auth']['sessionHours'], 12)
-        value['auth']['sessionHours'] = 0
-        self.assertEqual(self.desktop.save(value)['auth']['sessionHours'], 0)
-        old = self.desktop.config_path.read_bytes()
-        value['auth']['sessionHours'] = -1
-        value['notifications']['barkKey'] = 'must-not-save'
-        with self.assertRaises(ValueError):
-            self.desktop.save(value)
-        self.assertEqual(self.desktop.config_path.read_bytes(), old)
-        self.assertFalse(settings(self.directory)['barkKey'])
+        value['preferences'].update(lan=True, tunnel=True, connections=[{'id': 'obsolete'}])
+        value['notifications'].update(token='synthetic-token')
+        snapshot = self.desktop.save(value)
+        self.assertEqual(snapshot['auth'], {'mode': 'tailscale'})
+        self.assertFalse({'lan', 'tunnel', 'connections'} & snapshot['preferences'].keys())
+        self.assertNotIn('synthetic-token', json.dumps(snapshot))
+        self.assertTrue(snapshot['notifications']['hasToken'])
+        self.assertNotIn('--lan', self.desktop.argv())
 
     def test_notification_tests_use_selected_channel_and_hide_service_errors(self):
         with patch('bridge.app.desktop.publish') as ntfy, patch('bridge.app.desktop.publish_bark') as bark:
@@ -420,7 +260,8 @@ class DesktopTests(unittest.TestCase):
 
     def test_validation_does_not_partially_change_gateway_config(self):
         value = self.value();before = self.desktop.config()
-        for modify in [lambda v:v['auth'].update(password='short'), lambda v:v.update(origins=['http://example.com']), lambda v:v['notifications'].update(server='file:///secret')]:
+        for modify in [lambda v: v['preferences'].update(port=0), lambda v: v['preferences'].update(autoStart=1),
+                       lambda v: v['preferences'].update(codexBin='bad\x00path')]:
             invalid = copy.deepcopy(value);modify(invalid)
             with self.assertRaises(ValueError): self.desktop.save(invalid)
             self.assertEqual(self.desktop.config(), before)
@@ -432,7 +273,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(argv[argv.index('--port')+1], '8787')
         self.assertEqual(argv[argv.index('--codex-bin')+1], '/path with spaces/codex')
         self.assertNotIn('--tunnel', argv)
-        self.assertIn('--lan', argv)
+        self.assertNotIn('--lan', argv)
 
     def test_running_gateway_is_adopted_without_duplicate_spawn(self):
         self.desktop.status = lambda: {'running': True}
@@ -454,46 +295,3 @@ class DesktopTests(unittest.TestCase):
                     self.desktop.start()
                 self.assertEqual(raised.exception.validation['field'], 'port')
                 spawn.assert_not_called()
-
-
-class CloudflareSetupTests(unittest.TestCase):
-    def test_blank_saved_path_rediscovers_and_missing_program_never_spawns(self):
-        from bridge.features.notifications.channels import write_json
-        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as directory:
-            data = Path(directory)
-            desktop = Desktop(data)
-            desktop.status = lambda: {'running': False}
-            write_json(data/'desktop.json', {'cloudflared': '', 'codexHome': directory, 'tunnel': True})
-            with patch('bridge.app.desktop.shutil.which', return_value=''), patch('bridge.app.desktop.sys.platform', 'fixture'), patch('bridge.app.desktop.sys._MEIPASS', str(data/'absent-bundle'), create=True):
-                with patch('bridge.app.desktop.subprocess.Popen') as spawn:
-                    with self.assertRaisesRegex(ValueError, '请在「其他网络设置」中检查 Cloudflare 组件'): desktop.start()
-                    spawn.assert_not_called()
-                (data/'bin').mkdir()
-                executable = data/'bin'/('cloudflared.exe' if os.name == 'nt' else 'cloudflared')
-                executable.write_text('fixture', encoding='utf8');executable.chmod(0o700)
-                self.assertEqual(desktop.preferences()['cloudflared'], str(executable))
-
-    def test_quick_tunnel_status_is_scoped_to_running_gateway(self):
-        from bridge.features.notifications.channels import write_json
-        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as directory:
-            data = Path(directory);desktop = Desktop(data)
-            desktop.status = lambda: {'running': True, 'pid': 100}
-            write_json(data/'cloudflare-status.json', {'pid': 99, 'state': 'ready'})
-            self.assertEqual(desktop.snapshot()['quickTunnel'], {})
-            write_json(data/'cloudflare-status.json', {'pid': 100, 'state': 'failed', 'message': 'failed'})
-            self.assertEqual(desktop.snapshot()['quickTunnel']['state'], 'failed')
-            desktop.status = lambda: {'running': False, 'pid': None}
-            self.assertEqual(desktop.snapshot()['quickTunnel'], {})
-
-    def test_quick_tunnel_url_is_hidden_when_tunnel_is_reconnecting(self):
-        from bridge.features.notifications.channels import write_json
-        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as directory:
-            data = Path(directory)
-            desktop = Desktop(data)
-            desktop.status = lambda: {'running': True, 'pid': 100}
-            write_json(data/'desktop.json', {'tunnel': True, 'cloudflared': ''})
-            (data/'外网地址.txt').write_text('https://old.trycloudflare.com\n', encoding='utf-8')
-            write_json(data/'cloudflare-status.json', {'pid': 100, 'state': 'ready', 'message': ''})
-            self.assertIn('https://old.trycloudflare.com', desktop.snapshot()['urls'])
-            write_json(data/'cloudflare-status.json', {'pid': 100, 'state': 'reconnecting', 'message': ''})
-            self.assertNotIn('https://old.trycloudflare.com', desktop.snapshot()['urls'])

@@ -363,7 +363,6 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
                 child.wait(timeout=25)
             except subprocess.TimeoutExpired:
                 print('原生运行时仍在正常退出，保留连接记录供下次核验', file=sys.stderr)
-                return 1
-        if child is not None and active.exists() and _read(active) == record:
+        if child is not None and child.returncode is not None and active.exists() and _read(active) == record:
             active.unlink()
-    return child.returncode if child is not None else 1
+    return child.returncode if child is not None and child.returncode is not None else 1

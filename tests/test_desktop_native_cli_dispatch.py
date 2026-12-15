@@ -22,16 +22,16 @@ class DesktopNativeCliDispatchTests(unittest.TestCase):
         native.assert_called_once_with(['--version'])
 
     def test_native_cloud_command_keeps_its_original_cli_arguments(self):
-        with patch.object(sys, 'argv', ['desktop.py','cloud','list']), patch.object(sys, 'platform', 'win32'), \
+        with patch.object(sys, 'argv', ['desktop.py','serve','list']), patch.object(sys, 'platform', 'win32'), \
              patch.dict(os.environ, {}, clear=True), patch.object(windows, 'inherited_cli', return_value=23) as native:
             with self.assertRaises(SystemExit) as result:
                 runpy.run_path(str(ROOT/'desktop.py'), run_name='__fixture__')
         self.assertEqual(result.exception.code, 23)
-        native.assert_called_once_with(['cloud','list'])
+        native.assert_called_once_with(['serve','list'])
 
     def test_gateway_management_never_enters_auxiliary_cli_dispatch(self):
         desktop = SimpleNamespace(Desktop=Mock())
-        for action in ('management-stream','snapshot','network-settings','start','stop','accounts','cloud','--terminal-child'):
+        for action in ('management-stream','snapshot','save','start','stop','accounts','serve','--terminal-child'):
             arguments = ['desktop.py',action] + ([] if action=='--terminal-child' else ['--data-dir','/fixture/profile'])
             with self.subTest(action=action), patch.object(sys, 'argv', arguments), \
                  patch.object(sys, 'platform', 'win32'), patch.dict(os.environ, {}, clear=True), \
@@ -40,7 +40,7 @@ class DesktopNativeCliDispatchTests(unittest.TestCase):
                 runpy.run_path(str(ROOT/'desktop.py'), run_name='__fixture__')
                 native.assert_not_called()
 
-        with patch.object(sys, 'argv', ['desktop.py','cloud','--data-dir=/fixture/profile']), \
+        with patch.object(sys, 'argv', ['desktop.py','serve','--data-dir=/fixture/profile']), \
              patch.object(sys, 'platform', 'win32'), patch.dict(os.environ, {}, clear=True), \
              patch.dict(sys.modules, {'bridge.app.desktop':desktop}), patch.object(windows, 'inherited_cli') as native:
             runpy.run_path(str(ROOT/'desktop.py'), run_name='__fixture__')

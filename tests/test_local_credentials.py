@@ -87,20 +87,6 @@ class MacCredentialsTests(unittest.TestCase):
         self.assertEqual(json.loads((self.directory/'connection-vault.json').read_text()), {'one': True})
         self.assertFalse((self.directory/'.credential-vault/key').exists())
 
-    def test_desktop_private_read_exposes_migration_only_and_public_snapshot_hides_local_secrets(self):
-        from bridge.app.desktop import Desktop
-        from test_connection_setup import entry
-        desktop = Desktop(self.directory);desktop.status = lambda:{'running':False}
-        value = desktop.snapshot();value['preferences'].update(codexHome=str(self.directory),connections=[entry()])
-        desktop.save(value);write_json(self.directory/'connection-vault.json', {'test-server':True})
-        with patch.object(secrets, 'backend', side_effect=AssertionError('No automatic Keychain')):
-            self.assertEqual(desktop.snapshot()['credentialMigrations'], ['test-server'])
-            self.assertEqual(desktop.read_credentials({'id':'test-server'}), {'migrationRequired':True})
-            desktop.connection_credentials({'id':'test-server','secrets':{'password':'private-fixture'}})
-            self.assertEqual(desktop.read_credentials({'id':'test-server'}), {'password':'private-fixture'})
-            self.assertEqual(desktop.snapshot()['credentialMigrations'], [])
-            self.assertNotIn('private-fixture',json.dumps(desktop.snapshot()))
-
     def test_migration_status_ignores_orphans_unused_secrets_and_other_platforms(self):
         rows = [{'id': 'old', 'accessMode': 'cloudflare', 'enabled': False},
                 {'id': 'saved', 'accessMode': 'server', 'sshAuth': 'password'},

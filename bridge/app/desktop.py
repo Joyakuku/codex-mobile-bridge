@@ -3,8 +3,6 @@ import errno
 import http.client
 import json
 import os
-import secrets
-import shutil
 import socket
 import subprocess
 import sys
@@ -16,14 +14,10 @@ from urllib.parse import urlsplit, parse_qsl
 
 from bridge.resources import project_root
 
-from bridge.features.auth.auth import Auth, password_record, session_hours, session_file_lock
+from bridge.features.auth.auth import Auth, session_file_lock
 from bridge.app.lifecycle import read_record, request_stop, request_pairing
 from bridge.features.notifications.channels import Notifications, read_json, read_status_json, write_json, settings, save_settings, save_webhook_endpoint, webhook_config, publish, publish_bark, publish_pushplus, publish_webhook, visible_webhook, WebhookDeliveryError, resolved_webhook_provider
-import bridge.features.network.access as access
-import bridge.features.network.addresses as network
-import bridge.features.network.interfaces as interfaces
-from bridge.features.network.adaptation import settings as adaptation_settings, migrate_legacy_interfaces
-from bridge.api.validation import FieldError, at_field
+from bridge.api.validation import FieldError
 
 
 class Desktop:
@@ -95,9 +89,6 @@ class Desktop:
             return bridge.cli_access_control(value)
         return bridge.accounts_control(value) if action == 'accounts' else bridge.accounts.account(value)
 
-    def cloud(self, value):
-        raise ValueError('仅支持 Tailscale Serve')
-
     def config(self):
         return {'auth': {'mode': 'tailscale'}, 'origins': []}
 
@@ -105,8 +96,7 @@ class Desktop:
         defaults = {'autoStart': False, 'port': 8787, 'codexHome': os.environ.get('CODEX_HOME', str(Path.home()/'.codex')),
                     'ipcPath': '', 'codexBin': ''}
         saved = read_json(self.data_dir/'desktop.json', {})
-        return {**{k: saved.get(k, v) for k, v in defaults.items()}, 'connections': [], 'lan': False,
-                'lanAddresses': [], 'lanInterfaces': [], 'localAccess': False, 'tunnel': False, 'cloudflared': ''}
+        return {key: saved.get(key, value) for key, value in defaults.items()}
 
     def status(self, *, require_listener=False):
         preferences = self.preferences()
@@ -117,11 +107,7 @@ class Desktop:
                 connection.request('GET', '/api/health')
                 response = connection.getresponse()
                 payload = json.loads(response.read(65536))
-                if response.status != 200 or payload.get('service') != 'codex-mobile-bridge':
-                    connection.request('GET', '/api/auth')
-                    response = connection.getresponse()
-                    payload = json.loads(response.read(65536))
-                connected = response.status == 200 and (payload.get('service') == 'codex-mobile-bridge' or ('authenticated' in payload and 'passwordless' in payload))
+                connected = response.status == 200 and payload.get('service') == 'codex-mobile-bridge'
                 supports = bool(payload.get('notifications'))
                 instance = payload.get('instanceId')
             finally:
@@ -131,12 +117,10 @@ class Desktop:
         record = read_record(self.data_dir/'gateway-control.json')
         managed = connected and bool(record) and (not record.get('instanceId') or record['instanceId'] == instance)
         if not require_listener and not managed and record and record.get('instanceId'):
-            # A specific loopback listener (for example an SSH forward) can
-            # shadow a LAN listener. Verify the live owner through its
-            # existing authenticated local channel, never merely a saved PID.
+            # Verify a possibly shadowed listener through authenticated local IPC.
             try:
-                reply = request_pairing(self.data_dir, {'action': 'status', 'ids': []}, timeout=1)
-                if reply == {'states': {}} and read_record(self.data_dir/'gateway-control.json') == record:
+                reply = request_pairing(self.data_dir, {'action': 'status'}, timeout=1)
+                if reply == {'instanceId': record['instanceId']} and read_record(self.data_dir/'gateway-control.json') == record:
                     managed = True
                     instance = record['instanceId']
                     supports = bool(record.get('notificationManagement'))
@@ -154,23 +138,17 @@ class Desktop:
             urls = [local_origin() + '/'] if runtime['running'] else []
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             urls = []
-        notification_urls = urls
-        rows, network_status, external, quick = [], {}, {}, {}
-        cloudflared = {'path': '', 'available': False}
         notifications = settings(self.data_dir)
-        from bridge.features.accounts.secrets import pending_migrations
-        return {'preferences': preferences, 'auth': {'username': config['auth'].get('username', 'admin'), 'mode': config['auth']['mode'], 'sessionHours': config['auth'].get('sessionHours', 12)},
-                'origins': config.get('origins', []), 'notifications': {**notifications, 'token': '', 'hasToken': bool(notifications['token']), 'barkKey': '', 'hasBarkKey': bool(notifications['barkKey']), 'pushplusToken': '', 'hasPushplusToken': bool(notifications['pushplusToken']), **visible_webhook(notifications)},
-                'notificationUrls': notification_urls,
+        return {'preferences': preferences, 'auth': config['auth'], 'origins': config['origins'],
+                'notifications': {**notifications, 'token': '', 'hasToken': bool(notifications['token']),
+                                  'barkKey': '', 'hasBarkKey': bool(notifications['barkKey']),
+                                  'pushplusToken': '', 'hasPushplusToken': bool(notifications['pushplusToken']),
+                                  **visible_webhook(notifications)},
+                'notificationUrls': urls,
                 'securityNotificationStatus': read_status_json(self.data_dir/'security-notifications.json', {}),
                 'addressNotificationStatus': read_status_json(self.data_dir/'address-notifications.json', {}),
                 'notificationStatus': read_status_json(self.data_dir/'notification-status.json', {}),
-                'dataDir': str(self.data_dir), 'credentialsAvailable': False,
-                'credentialMigrations': pending_migrations(self.data_dir, preferences['connections']),
-                'networkInterfaces': rows, 'networkStatus': network_status,
-                'networkAdaptation': {**adaptation_settings(self.data_dir),
-                                      'running': runtime['running']},
-                'runtime': runtime, 'urls': urls, 'externalStatus': external, 'cloudflared': cloudflared, 'quickTunnel': quick}
+                'dataDir': str(self.data_dir), 'runtime': runtime, 'urls': urls}
 
     def snapshot_stream(self, source, output):
         from concurrent.futures import ThreadPoolExecutor
@@ -209,14 +187,8 @@ class Desktop:
                 else:
                     read(action)
 
-    def cloud_status(self, runtime=None):
-        return {'profiles': []}
-
-    def network_adaptation(self, value):
-        raise ValueError('仅支持 Tailscale Serve')
-
     def save(self, value):
-        with session_file_lock(self.data_dir/'network-settings'), session_file_lock(self.config_path):
+        with session_file_lock(self.data_dir/'desktop.json'):
             return self._save(value)
 
     def _save(self, value):
@@ -226,19 +198,17 @@ class Desktop:
         port = preferences['port']
         if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
             raise FieldError('端口必须为 1–65535', 'port')
-        preferences['lanAddresses'] = at_field('lan-scope', network.selected_addresses, preferences['lanAddresses'])
-        preferences['lanInterfaces'] = at_field('lan-scope', interfaces.selected_interfaces,
-                                                preferences['lanInterfaces'])
-        for key in ('lan', 'tunnel', 'autoStart', 'localAccess'):
-            if not isinstance(preferences[key], bool):
-                raise ValueError('网络开关格式不正确')
-        for key in ('codexHome', 'codexBin', 'ipcPath', 'cloudflared'):
+        if not isinstance(preferences['autoStart'], bool):
+            raise ValueError('启动开关格式不正确')
+        for key in ('codexHome', 'codexBin', 'ipcPath'):
             if not isinstance(preferences[key], str) or '\x00' in preferences[key] or len(preferences[key]) > 4096:
-                raise FieldError('路径格式不正确', {'codexHome': 'codex-home', 'codexBin': 'codex-bin', 'ipcPath': 'ipc-path', 'cloudflared': 'cloudflared'}[key])
+                raise FieldError('路径格式不正确', {'codexHome': 'codex-home', 'codexBin': 'codex-bin', 'ipcPath': 'ipc-path'}[key])
         if not Path(preferences['codexHome']).expanduser().is_dir():
             raise FieldError('Codex 数据目录不存在', 'codex-home')
         if self.status()['running'] and any(preferences[k] != old_preferences[k] for k in preferences if k != 'autoStart'):
             raise ValueError('请先停止网关再更改网络或运行路径，以免正在使用的地址失效')
+        if 'notifications' in value:
+            save_settings(self.data_dir, value['notifications'])
         write_json(self.data_dir/'desktop.json', preferences)
         return self.snapshot()
 
@@ -250,17 +220,11 @@ class Desktop:
                 args.extend([flag, p[key]])
         return args
 
-    def network_settings(self, value):
-        raise ValueError('仅支持 Tailscale Serve')
-
-    def check_startup(self, preferences, temporary, defer_legacy=False):
+    def check_startup(self, preferences):
         if not Path(preferences['codexHome']).expanduser().is_dir():
             raise ValueError('请先选择存在的 Codex 数据目录')
 
     def start(self, value=None, *, wait_ready=False):
-        temporary = {}
-        defer_legacy = sys.platform == 'darwin' and (value or {}).get('deferLegacyCredentials') is True
-        self.config()
         state = self.status()
         if state['running']:
             if wait_ready:
@@ -268,29 +232,23 @@ class Desktop:
             return {'started': False, 'message': '已连接正在运行的网关'}
         self.close_local(check_busy=True)
         preferences = self.preferences()
-        self.check_startup(preferences, temporary, defer_legacy)
-        rows = interfaces.enumerate_interfaces() if preferences['lan'] else []
-        for address in network.bindings(preferences, rows):
-            with socket.socket() as probe:
-                if os.name != "nt":
-                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                try:
-                    probe.bind((address, preferences['port']))
-                except OSError as exc:
-                    if exc.errno == errno.EADDRINUSE or getattr(exc, 'winerror', None) == 10048:
-                        raise FieldError('端口已被占用，请更换监听端口后重试', 'port') from exc
-                    raise ValueError('所选网卡地址不可用或端口已被占用，请检查网卡与端口；不会自动开放其他网卡') from exc
+        self.check_startup(preferences)
+        with socket.socket() as probe:
+            if os.name != 'nt':
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                probe.bind(('127.0.0.1', preferences['port']))
+            except OSError as exc:
+                if exc.errno == errno.EADDRINUSE or getattr(exc, 'winerror', None) == 10048:
+                    raise FieldError('端口已被占用，请更换监听端口后重试', 'port') from exc
+                raise ValueError('无法监听本机健康检查端口') from exc
         command = [sys.executable] if getattr(sys, 'frozen', False) else [sys.executable, str(project_root()/'desktop.py')]
-        command += ['serve', '--data-dir', str(self.data_dir), '--connection-secrets-stdin']
-        if defer_legacy:
-            command.append('--defer-legacy-credentials')
+        command += ['serve', '--data-dir', str(self.data_dir)]
         kwargs = {'creationflags': subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
         # Frozen children run as independent applications, not multiprocessing workers.
         environment = {**os.environ, 'PYINSTALLER_RESET_ENVIRONMENT': '1'}
         with (self.data_dir/'gateway.log').open('ab') as log:
-            process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=log, stderr=log, env=environment, **kwargs)
-            process.stdin.write(json.dumps(temporary).encode('utf-8'))
-            process.stdin.close()
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=environment, **kwargs)
         self.starting_until = time.monotonic() + 30
         if wait_ready:
             deadline = time.monotonic() + 20
@@ -411,7 +369,7 @@ class Desktop:
             if not config['addressEnabled'] or not targets:
                 raise ValueError('请先开启入口通知及至少一个通知通道，并保存配置。')
             if not urls:
-                raise ValueError('请先启动网关，并启用局域网或等待外网入口就绪。')
+                raise ValueError('请先启动私网网关并确认 Tailscale Serve 已就绪。')
             failed = []
             for channel in targets:
                 try:
@@ -442,21 +400,6 @@ class Desktop:
         accepted = {'feishu': '飞书', 'dingtalk': '钉钉', 'discord': 'Discord', 'telegram': 'Telegram'}.get(provider, name) + ' 已接受测试通知'
         return {'message': f'{accepted}，请在手机确认是否收到'}
 
-    def deployment(self, value):
-        entry = access.select_connection(self.preferences(), value)
-        files = access.deployment(entry)
-        return {'files': files, 'accessMode': entry['accessMode']}
-
-    def export_deployment(self, value):
-        import zipfile
-        files = access.deployment(access.select_connection(self.preferences(), value))
-        path = self.data_dir/'固定入口部署.zip'
-        with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-            for name, content in files.items():
-                archive.writestr(name, content)
-        path.chmod(0o600)
-        return {'path': str(path)}
-
     def read_credentials(self, value):
         # Explicit private IPC only. Never include plaintext in polled snapshots.
         if isinstance(value, dict) and value.get('channel') == 'webhook':
@@ -464,69 +407,13 @@ class Desktop:
                 raise ValueError('Webhook 地址读取请求格式不正确')
             return {'webhookUrl': webhook_config(settings(self.data_dir), value.get('webhookId', 'legacy')).get('webhookUrl', '')}
         if value.get('id'):
-            from bridge.features.accounts.secrets import read, LegacyCredentialsRequired
-            if not any(c['id'] == value['id'] for c in self.preferences()['connections']):
-                raise ValueError('请先保存连接配置。')
-            try:
-                return read(self.data_dir, value['id'])
-            except LegacyCredentialsRequired:
-                return {'migrationRequired': True}
+            raise ValueError('不支持旧连接凭据')
         notification = settings(self.data_dir)
-        result = {key: notification[key] for key in ('token', 'barkKey', 'pushplusToken')}
-        initial = self.data_dir/'首次登录.txt'
-        result['password'] = ''
-        if initial.exists():
-            result['password'] = next((line[3:] for line in initial.read_text(encoding='utf-8').splitlines() if line.startswith('密码：')), '')
-        return result
+        return {key: notification[key] for key in ('token', 'barkKey', 'pushplusToken')}
 
     def webhook_endpoint(self, value):
         config, selected = save_webhook_endpoint(self.data_dir, value)
         return {**visible_webhook(config), 'selectedWebhookId': selected}
-
-    def connection_credentials(self, value):
-        entry = next((c for c in self.preferences()['connections'] if c['id'] == value.get('id')), None)
-        if not entry:
-            raise ValueError('请先保存连接配置。')
-        from bridge.features.accounts.secrets import save, migrate
-        if value.get('migrate') is True:
-            migrate(self.data_dir, entry['id'])
-        else:
-            save(self.data_dir, entry['id'], value.get('secrets', {}))
-        return {'message': '连接凭据已保存。'}
-
-    def server_setup(self, value):
-        entry = access.select_connection(self.preferences(), value, allow_disabled=True)
-        if entry['accessMode'] != 'server':
-            raise ValueError('请选择自有服务器连接。')
-        import bridge.features.network.server_connection as server_connection
-        action = value.get('action')
-        if action == 'diagnostics':
-            return {'prompt': server_connection.diagnostic_prompt(entry, value.get('language'))}
-        if action == 'host':
-            return server_connection.host_probe(entry, self.data_dir)
-        if action == 'trust':
-            return server_connection.trust(entry, self.data_dir, value.get('fingerprint'))
-        if action == 'inspect':
-            return server_connection.inspect(entry, self.data_dir, value.get('secrets'))
-        raise ValueError('App 仅支持 SSH 连接检查；服务器安装与权限配置请手动完成。')
-
-    def check_entry(self, value):
-        status = self.status()
-        if not status['running']:
-            raise ValueError('请先启动网关，再检测固定入口')
-        return access.check_entry(access.select_connection(self.preferences(), value), instance_id=status.get('instanceId'))
-
-    def tailscale_setup(self, value):
-        from bridge.features.network.tailscale import inspect
-        if isinstance(value, dict) and 'draftPort' in value:
-            return inspect(access.validate({'accessMode': 'tailscale', 'tailscalePort': value['draftPort']}))
-        entry = access.select_connection(self.preferences(), value, allow_disabled=True)
-        if entry['accessMode'] != 'tailscale':
-            raise ValueError('请选择 Tailscale 连接。')
-        return inspect(entry)
-
-    def pairing(self, value):
-        raise ValueError('设备由 Tailscale 授权')
 
     def transfer_settings(self, value=None):
         from bridge.features.workspace.preferences import transfer_settings
@@ -535,10 +422,7 @@ class Desktop:
     def logs(self):
         # Reverse complete timestamped records, keeping traceback lines readable.
         import re
-        paths = [('Gateway', self.data_dir/'gateway.log'), ('Cloudflare', self.data_dir/'tunnel.log')]
-        for entry in self.preferences()['connections']:
-            if entry['accessMode'] == 'server':
-                paths.append((entry['name'] or entry['id'], self.data_dir/('ssh-tunnel-'+entry['id']+'.log')))
+        paths = [('Gateway', self.data_dir/'gateway.log')]
         sections = []
         for label, path in paths:
             if not path.exists():
