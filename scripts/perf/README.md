@@ -71,3 +71,16 @@ python3 -B scripts/perf/report.py "$d" --date 2026-12-16 --base 37e04f1b --candi
 | 资源 | [HTTP 语义](https://www.rfc-editor.org/rfc/rfc9110.html) 与 [缓存重验证](https://www.rfc-editor.org/rfc/rfc9111.html) 支持以强版本核验原字节。磁盘缓存可跨重启，但额外涉及撤权、加密和原子提交。当前只在内存缓存并重新核验。保留原 [SQLite 原子提交](https://sqlite.org/atomiccommit.html) 和离线归档。 |
 | 受理 | 参考 [Matrix 事务标识](https://spec.matrix.org/latest/client-server-api/)，沿用已有提交编号、原子登记和查询。未知时重发存在重复受理风险。选择临时输入与原稿分离，不引入第二个发件箱。 |
 | 观测与绘制 | [Python 单调时钟](https://docs.python.org/3/library/time.html)、[W3C](https://www.w3.org/TR/trace-context/) 和 [采样](https://opentelemetry.io/docs/concepts/sampling/) 提供时间及关联设计参考。短编号和内存记录开销可测，缺少全程分布式关联。[OpenHarmony 性能建议](https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/performance/arkts-performance-improvement-recommendation.md) 用于核对列表。RCP 以本地 SDK 的 TimeInfo 和 systemDateTime 声明为准。华为动态站点未取得完整正文。 |
+
+## 本机分段分析
+
+详细档中 OP main、side、check、open、stream 分别代表主聊、侧聊、核对回执、打开会话和一次订阅拨号。op 为本机独立操作号，id 匹配网关的响应采样。conn 仅表示 Serve 到网关处理器的连接及其成功采样顺序。未采样的响应不累计。begin、feedback、saved、verify、verified、claimed、dispatch、receipt、settled 分别为进入操作、更新控件状态、保存、开始与结束核验、登记、调用写请求、返回可解析消息与本机结算。最终结果随操作记录。subscribeStart 与 firstBytes 不证明收到了有效的 SSE 事件。preview、ready 为文字模型与在线模型，不代表帧。
+
+仅将同一设备、同一前台连续时段内「网络诊断 · 详细」及后续至多 96 条记录放入本轮私有目录的 network.txt。不要附加其他页面、启动记录或原始日志。以下命令只读本机文件。
+
+```bash
+umask 077
+python3 -B scripts/perf/trace.py < "$d/network.txt" > "$d/network-summary.json"
+```
+
+逐请求窗额外向两侧各放宽 1 毫秒，按操作求时钟偏移区间交集，uncertainty_us 为区间半宽，未另估晶振漂移。无可用测点、跨度超过 10 秒、区间不相交时不拟合。跨休眠、路由变化必须拆开采集。request_union_ms 是端侧所有请求活跃区间并集，不是整条操作的关键路径。unassigned 不推断归属。工具忽略格式不符的行并报告数量，不回显未知内容。原始截断日志可能缺少 begin 或结算，不能据此推断失败或成功。
