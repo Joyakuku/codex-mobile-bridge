@@ -118,7 +118,48 @@ def compare(groups, count):
     return {'sizes': groups, 'serial_ms': samples, 'serial_drops': drops}
 
 
-def calibrate(names, count, groups):
+def contention(count):
+    # A small write-sized echo races a 1 MiB download on a separate warm TCP
+    # connection. Synchronize on the first received byte, not on thread start.
+    def trial(busy):
+        with socket.create_connection(ADDRESS, timeout=12) as small:
+            small.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if isinstance(probe(small), str):
+                return {'failure': 'warmup'}
+            if not busy:
+                return {'small': probe(small, 512, 256)}
+            with socket.create_connection(ADDRESS, timeout=12) as image:
+                if isinstance(probe(image), str):
+                    return {'failure': 'warmup'}
+                size = 1048576
+                start = CLOCK()
+                image.sendall(struct.pack('!II', 1, size) + bytes(1))
+                receive(image, 1)
+                first = CLOCK()
+                with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                    def drain():
+                        receive(image, size-1)
+                        return CLOCK()
+                    bulk = pool.submit(drain)
+                    issued = CLOCK()
+                    latency = probe(small, 512, 256)
+                    ready = CLOCK()
+                    end = bulk.result()
+                return {'small': latency, 'first': (first-start)/1e6, 'bulk': (end-start)/1e6,
+                        'overlap': max(0, min(end, ready)-issued)/1e6}
+
+    visits = []
+    for index in range(count):
+        for busy in (bool(index % 2), not bool(index % 2)):
+            try:
+                result = trial(busy)
+            except (OSError, EOFError) as error:
+                result = {'failure': type(error).__name__}
+            visits.append(dict(iteration=index, busy=busy, **result))
+    return visits
+
+
+def calibrate(names, count, groups, compete=False):
     with socketserver.ThreadingTCPServer(ADDRESS, Echo) as server:
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -161,6 +202,8 @@ def calibrate(names, count, groups):
                             start = CLOCK()
                             result['parallel'] = list(pool.map(lambda _: probe(), range(3)))
                             result['wall_ms'] = (CLOCK()-start)/1e6
+                    if compete:
+                        result['contention'] = contention(count)
                     if groups:
                         result.update(compare(groups, count))
                     after = counters()
@@ -186,8 +229,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('profiles', nargs='*')
     parser.add_argument('--samples', type=int, default=20)
+    parser.add_argument('--contention', action='store_true', help='S1/S4 warm small TCP with and without a competing download')
     parser.add_argument('--compare', nargs=2, metavar=('BASE', 'CANDIDATE'))
     args = parser.parse_args()
+    if args.contention and (args.compare or set(args.profiles) - {'S1', 'S4'}):
+        parser.error('contention requires S1/S4 and no separate comparison')
     groups = sequences(args.compare or [])
     choices = [*PROFILES, 'S7']
     if not 1 <= args.samples <= 100 or set(args.profiles) - set(choices):
@@ -204,7 +250,7 @@ def main():
         raise SystemExit('isolation unavailable')
     print(json.dumps({'run': uuid.uuid4().hex, 'surface': 'isolated-linux-tcp'}), flush=True)
     command('ip', 'link', 'set', 'lo', 'up', 'mtu', '1500')
-    calibrate(args.profiles or choices, args.samples, groups)
+    calibrate(args.profiles or (['S1', 'S4'] if args.contention else choices), args.samples, groups, args.contention)
 
 
 if __name__ == '__main__':

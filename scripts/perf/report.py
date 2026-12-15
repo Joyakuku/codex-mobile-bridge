@@ -312,6 +312,82 @@ def sending():
         <p>普通主聊串行请求由 9 次减为 6 次。省去重复的身份、目录、最近页读取。仍有一次实时核验、回执预检、写前身份和 CSRF 核验以及单次写入。摘要先于保存，登记之后才可另写下一条。回放不含工作区文件引用、真实网络、服务排队、模型或工具时间。</p>""")
 
 
+def supplement():
+    if not args.evidence:
+        return ''
+    tag = args.evidence
+    def passed(key):
+        rc = root / (key+'.rc')
+        return rc.is_file() and rc.read_text().strip() == '0'
+    def nonnegative(row, keys):
+        return all(type(row[key]) is int and row[key] >= 0 for key in keys.split())
+
+    pictures = rows('pictures-'+tag)
+    restarts = rows('restart-'+tag)
+    competition = rows('competition')
+    if not (pictures or restarts or competition):
+        return ''
+    html = ''
+    if pictures:
+        expected = Counter((count, repeat, variant) for count in (1, 10, 50)
+                           for repeat in ([True] if count == 1 else [True, False]) for variant in (0, 1))
+        if not passed('pictures-'+tag) or Counter((r['count'], r['repeat'], r['variant']) for r in pictures) != expected:
+            raise ValueError('missing image comparison')
+        groups = {}
+        for r in pictures:
+            if (type(r['repeat']) is not bool or not nonnegative(r, 'variant count opens full validations checks bytes peak entries misses')
+                    or r['opens'] != (10 if r['count'] == 1 else 2*r['count'])
+                    or r['full']+r['validations'] != r['opens'] or r['checks'] != r['opens']):
+                raise ValueError('invalid picture counters')
+            groups[r['count'], r['repeat'], r['variant']] = r
+        metrics = []
+        for (count, repeat, variant), item in groups.items():
+            if variant:
+                continue
+            other = groups[count, repeat, 1]
+            metrics.append([count, '同图' if repeat else '各异', item['opens'], item['full'], other['full'],
+                            other['validations'], item['bytes'], other['bytes'], other['entries'], other['peak'], other['misses']])
+        html += '<h3>图片 · 顺序打开后原路返回</h3>'+table(
+            '图数|内容|每版打开|前 200|后 200|后 304|前字节|后字节|最多项|最大缓存 B|有效时重取', metrics)
+        html += """<p>PNG、JPEG 和 WebP 均在本机生成并校验。单图连开十次，其余按正序和逆序各一次。每次使用新的预览阅读器，共用工作台绑定，每次验证返回的全部字节。50 张各异图片超过缓存容量，淘汰后重取另计。最大缓存只计算保留的编码字节，不含解码、临时副本和页面。</p>
+        <p>这些是合成 HTTP 适配器返回的响应体，未测设备上的 ImageKit、滚动、切换会话、前后台及进程重启。不能用这里的字节数解释实际 WiFi 峰值。</p>"""
+    if restarts:
+        if (not passed('restart-'+tag) or [r['n'] for r in restarts] != list(range(40))
+                or any([r['dials'], r['observed'], r['invalidations'], r['open']] != [2, 2, 1, 0] for r in restarts)):
+            raise ValueError('incomplete reconnect sequence')
+        times = numeric([r['recovery'] for r in restarts])
+        if len(times) != 40 or min(times) < 0:
+            raise ValueError('invalid reconnect times')
+        html += '<h3>专用服务重启 · SSE</h3>'+table('n|重连 P50 ms|P95 ms|最大 ms|残留连接', [
+            [len(times), median(times), pct(times), max(times), sum(r['open'] for r in restarts)]])
+        html += """<p>本机 Unix 套接字在首个心跳后中断半个事件，关闭监听并重建。计时至新连接收到第一次有效更新，包含 250 ms 重连计时器。每次只收到一个有效提示，前一个连接的迟到回调被拒绝。采用原生订阅状态机与分帧器，未测完整身份复核、网络、重新拉取或绘制。</p>
+        <p>首轮夹具在套接字关闭通知到达前就检查清理，失败记录保存在 restart-fixture-early.log。上表只列逐一等待关闭通知后的完整重测。</p>"""
+    if competition:
+        by_profile = {r.get('profile'): r for r in competition}
+        if not passed('competition') or by_profile.get('restored', {}).get('qdisc') != []:
+            raise ValueError('contention calibration not restored')
+        metrics = []
+        for name in ['S1', 'S4']:
+            trials = by_profile[name]['contention']
+            if Counter((r['iteration'], r['busy']) for r in trials) != Counter((i, b) for i in range(20) for b in (True, False)):
+                raise ValueError('unpaired contention samples')
+            for busy in (False, True):
+                sample = [r for r in trials if r['busy'] == busy]
+                values = numeric([r.get('small') for r in sample])
+                overlap = numeric([r.get('overlap') for r in sample])
+                metrics.append([name, '并发下载' if busy else '单独', len(sample), len(sample)-len(values),
+                                median(values) if values else '—', pct(values), max(values) if values else '—',
+                                sum(v > 0 for v in overlap) if busy else '—'])
+        html += '<h3>同带宽 · 另一个连接下载 1 MiB</h3>'+table('档位|条件|n|失败|P50 ms|P95 ms|最大 ms|实际重叠次数', metrics)
+        html += """<p>独立 Linux 命名空间，两个暖 TCP 连接。收到大响应第一个字节后启动 512 B 上行、256 B 下行的小请求。各档交替先后。重叠按用户态收发区间计算。未经过设备调度、CONNECT、Serve 或业务客户端。</p>"""
+    disk = 'disk-'+tag
+    if passed(disk) and re.search(r'(?m)^[^\n]*pass 1$', (root/disk).read_text()):
+        html += """<h3>本地归档空间不足</h3><p>通过。内存 SQLite 限制页数后，草稿替换和正文覆盖分别触发 SQLITE_FULL。先前正文、草稿、附件引用、待确认记录及修订号均未改变，完整性检查通过。恢复页数并重新初始化后显式写入成功。没有填满真实磁盘，未测系统级低存储提示。</p>"""
+    if passed('go-race-'+tag):
+        html += '<p>Go 隧道竞态检查通过，连续三轮。详见 go-race-'+tag+'。</p>'
+    return section('图片、断流、并发与存储故障', html)
+
+
 def bench():
     overhead, soak = rows('overhead'), rows('soak')
     results = []
@@ -382,7 +458,7 @@ def main():
     if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', args.date):
         raise ValueError('expected measurement date')
     versions = manifest()
-    html = payload(header(args.date))+network()+trace()+bench()+versions+sending()
+    html = payload(header(args.date))+network()+trace()+bench()+versions+sending()+supplement()
     html += Path(__file__).with_name('review.html').read_text()
     (root/'report.html').write_text(html+'</main></html>')
 

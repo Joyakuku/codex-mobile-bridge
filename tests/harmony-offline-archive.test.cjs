@@ -6495,3 +6495,32 @@ test('A07 reopening a complete answer revalidates the live page each time withou
   reader.retainAnswer('over','y'.repeat(1048577));assert(!reader.reopened.has('over'));
  }finally{f.close();}
 });
+
+test('A05 A14 SQLITE_FULL keeps committed messages, attachments and pending receipts until an explicit retry',async()=>{
+ const f=await fixture();
+ try{
+  const call=(action,input={})=>f.archive.serial(()=>f.archive.composer(f.account,action,{sessionId:f.session,...input}));
+  const original={draft:{text:'keep',attachmentDrafts:[{id:'one'}]},outbox:[{id:'pending'}]};
+  await call('composerWrite',{revision:0,value:original});
+  const merge=(text,version,syncedAt)=>f.merge({syncedAt,turns:[{id:'t',questionTime:1,messages:[
+   {...message('answer',text,1),version}]}]});
+  await merge('first','v1',100);
+  const pages=f.sql.prepare('PRAGMA page_count').get().page_count;
+  f.sql.exec('PRAGMA max_page_count='+pages);
+  const next={draft:{text:'草稿'.repeat(40000)},outbox:[]};
+  await assert.rejects(call('composerWrite',{revision:1,value:next}),e=>e.errcode===13);
+  await assert.rejects(merge('正文'.repeat(50000),'v2',200),e=>e.errcode===13);
+  const saved=await call('composerRead');
+  assert.equal(saved.revision,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(saved.value)),original);
+  assert.equal((await f.archive.page(f.account,f.session,{})).rows[0].text,'first');
+  assert.equal(f.sql.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+  f.sql.exec('PRAGMA max_page_count=1024');
+  await f.archive.init();
+  assert.equal((await call('composerRead')).revision,1);
+  assert((await call('composerWrite',{revision:1,value:next})).applied);
+  await merge('restored','v2',200);
+  assert.equal((await f.archive.page(f.account,f.session,{})).rows[0].text,'restored');
+  assert.equal((await call('composerRead')).value.draft.text,next.draft.text);
+ }finally{f.close();}
+});

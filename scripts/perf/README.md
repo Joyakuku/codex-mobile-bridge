@@ -92,3 +92,24 @@ node scripts/perf/send.cjs "$origin" 20 > "$d/send-cand9.jsonl"
 ```
 
 使用上文解出的基线和当前源码。加载实际输入控制器的提交方法、DraftTransfer、OnlineReader、NativeCommands 与内存 SQLite 归档。只为合成目标模拟成功的身份、目录、最近页、回执预检与单次写入。每次 API 调用独立等 30 或 200 毫秒，零延迟组丢回执。每版每组 20 次，交替顺序，每次连续调用两次发送。仅测控件状态赋值、提交登记回调、网关适配器调用与完成回调。该测试不经过 RCP 和 tc，不含设备渲染、真实输入法与模型。send-cand9.jsonl 的后缀须与 --evidence 一致，报告只汇总每组各 20 份且编号配对的数据。原始序列只存数值、类别和一次性随机号。出现异常须保留输出、退出码和失败原因。
+
+## 图片、存储故障、订阅重启和下载竞争
+
+从仓库根目录运行，使用前面的私有目录、基线与本次证据后缀。图片实验需 Python Pillow 支持 PNG、JPEG 和 WebP。只在内存生成合成图，通过子进程管道交给 Node，不能直接把 pictures.py 的中间输出保存为诊断记录。大小图分别为 160×96 纯色与 1024×768 固定种子噪声。按十张一行建立最近页。测试检查预览全部字节、授权版本回查数、在途清理及有效缓存是否重取，未使用真实文件。
+
+```bash
+tag=cand9
+umask 077
+node scripts/perf/pictures.cjs "$origin" > "$d/pictures-$tag.jsonl" 2> "$d/pictures-$tag.log"
+echo $? > "$d/pictures-$tag.rc"
+node scripts/perf/restart.cjs > "$d/restart-$tag.jsonl" 2> "$d/restart-$tag.log"
+echo $? > "$d/restart-$tag.rc"
+node --test --test-name-pattern=SQLITE_FULL tests/harmony-offline-archive.test.cjs > "$d/disk-$tag" 2>&1
+echo $? > "$d/disk-$tag.rc"
+python3 -B scripts/perf/netem.py --contention --samples 20 > "$d/competition.jsonl"
+echo $? > "$d/competition.rc"
+```
+
+restart 创建独占目录中的 Unix 套接字服务，逐次中断未完成事件，重启监听，核对新提示、旧回调和资源释放。只替代订阅传输，无法验证真机上的认证、网关重启或 TLS。数据库测试只限制内存 SQLite 页数，不消耗系统可用空间。下载竞争只在独立网络命名空间的 S1、S4 条件下，对比暖连接上的小请求与另一个连接下载时的小请求。按首字节后启动记录实际重叠，并保留失败。与应用内优先级、线程或连接池排队分开解释。
+
+本轮补充工具不修改候选包 2057e10b 的运行源码。回退时先撤回报告和取证脚本，再按版本次序撤回 2057e10b 的长回答复用、20e9f392 的核对摘要、2362b4de 的操作关联以及前述各功能。无新增磁盘缓存或数据库格式。
