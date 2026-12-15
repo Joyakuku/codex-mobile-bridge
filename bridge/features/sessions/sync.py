@@ -3,7 +3,7 @@ import hashlib
 import re
 import time
 
-from .timeline import PAGE_BYTES, assistant_output, encoded
+from .timeline import PAGE_BYTES, WIDE_DETAIL_CHARS, assistant_output, encoded
 
 _ITEM = re.compile(r'(?:[0-9a-f]{24}-(?:[0-9]+|error)|process-[0-9a-f]{24})\Z')
 _VERSION = re.compile(r'[0-9a-f]{24}\Z')
@@ -24,11 +24,11 @@ def digest(value):
 def parse_query(query):
     mode = query.get('mode', ['recent'])[0]
     fields = {
-        'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText'},
+        'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText', 'tailFrom'},
         'older': {'limit', 'before', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'range': {'limit', 'start', 'end', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'process': {'key', 'limit', 'before', 'after', 'ifVersion', 'known', 'indexOnly'},
-        'body': {'key', 'offset', 'version', 'ifVersion', 'fileIndex'},
+        'body': {'key', 'offset', 'version', 'ifVersion', 'fileIndex', 'wide'},
         'watch': {'ifVersion', 'waitMs'},
     }
     if mode in fields and mode != 'watch':
@@ -46,7 +46,11 @@ def parse_query(query):
         if name == 'scan':
             if not re.fullmatch(r'[0-9a-f]{32}', value):
                 raise ValueError('无效同步续页')
-        elif name == 'indexOnly':
+        elif name == 'tailFrom':
+            key, _, points = value.partition(':')
+            if not _ITEM.fullmatch(key) or not re.fullmatch(r'[1-9][0-9]{0,6}', points) or int(points) > 1048576:
+                raise ValueError('无效的正文前缀')
+        elif name in ('indexOnly', 'wide'):
             if value != '1':
                 raise ValueError('无效同步参数')
             value = True
@@ -64,6 +68,8 @@ def parse_query(query):
             if not (name == 'after' and value == 'latest'):
                 raise ValueError('无效同步游标')
         options[name] = value
+    if 'wide' in options and ('version' not in options or 'fileIndex' in options or 'ifVersion' in options):
+        raise ValueError('无效的正文分块参数')
     known = query.get('known', ())
     if len(known) > 100:
         raise ValueError('同步索引超过 100 项')
@@ -167,7 +173,7 @@ def _conditional(index, rows, version, known=None, ifVersion=None):
             **({'reusedBytes': reused_bytes} if reused_bytes else {})}
 
 
-def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=False, heldText=(), **options):
+def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=False, heldText=(), tailFrom=None, **options):
     if mode == 'range':
         options.setdefault('limit', 100)
     selected, before, has_more, complete = select_page(timeline, mode, **options)
@@ -224,6 +230,15 @@ def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=F
     version = digest([[{k: v for k, v in item.items() if k != 'order'} for item in index],
                       list(turns), before, has_more, coverage])
     result = _conditional(index, [] if indexOnly else rows, version, known, ifVersion)
+    if any(row.get('truncated') for row in rows):
+        result['bodyWindow'] = WIDE_DETAIL_CHARS
+        if tailFrom and mode == 'recent' and not indexOnly:
+            key, _, points = tailFrom.partition(':')
+            if key in (known or {}) and any(row['key'] == key and row.get('truncated') and
+                                            row.get('role') == 'assistant' for row in result['rows']):
+                prefix = timeline.prefix_proof(key, int(points))
+                if prefix:
+                    result['bodyPrefix'] = prefix
     if heldText:
         # The client can reuse a text body proved identical to this authorized
         # row. All metadata and attachment references still come from here.
@@ -290,7 +305,7 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
             'hasMore': bool(result['next']), 'deleted': deleted, 'files': []}
 
 
-def body(timeline, *, key, offset=0, version=None, ifVersion=None, fileIndex=None):
+def body(timeline, *, key, offset=0, version=None, ifVersion=None, fileIndex=None, wide=False):
     position = timeline.positions.get(key)
     if position is None:
         raise SyncCursorChanged('这条内容已更新，正在更新聊天')
@@ -303,7 +318,7 @@ def body(timeline, *, key, offset=0, version=None, ifVersion=None, fileIndex=Non
         return {'key': key, 'version': ifVersion, 'notModified': True, 'files': [],
                 **{field: detail[field] for field in ('activityType', 'commandActions') if field in detail},
                 **({'reusedBytes': reused_bytes} if reused_bytes else {})}
-    return timeline.detail(timeline.cursor(key), offset=offset, version=version)
+    return timeline.detail(timeline.cursor(key), offset=offset, version=version, wide=wide)
 
 
 def watch_file(path):

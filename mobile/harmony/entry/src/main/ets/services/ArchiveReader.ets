@@ -1340,7 +1340,7 @@ export async function completeReadingBody(row: ReadingRow, session: string, onli
     if (page.session !== session || page.cursor !== cursor || page.rows.length !== 1) { return; }
     const part = page.rows[0], text = part.text;
     if (part.key !== row.key || part.version !== row.version || part.bodyOffset !== Number(cursor) ||
-        part.truncated || part.bodyNext !== page.next || !text || text.length > 65536 ||
+        part.truncated || part.bodyNext !== page.next || !text || text.length > (online ? 131072 : 65536) ||
         /[\ud800-\udbff](?![\udc00-\udfff])|(?:^|[^\ud800-\udbff])[\udc00-\udfff]/.test(text)) { return; }
     if (online && expected >= 0 && part.bodyLength !== expected) { return; }
     expected = part.bodyLength;

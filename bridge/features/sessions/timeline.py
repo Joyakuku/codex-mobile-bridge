@@ -13,6 +13,7 @@ from bridge.clients.codex.ipc_json import StoredString
 PAGE_BYTES = 192 * 1024
 TEXT_PREVIEW = 8000
 DETAIL_CHARS = 16000
+WIDE_DETAIL_CHARS = 65536
 
 
 def encoded(value):
@@ -388,7 +389,17 @@ class Timeline:
             return {**self.page(projection=projection), 'reset': True}
         return {'epoch': self.epoch, 'sequence': self.sequence, 'rows': rows, 'meta': self.meta}
 
-    def detail(self, cursor, offset=0, version=None, fileIndex=None):
+    def prefix_proof(self, key, points):
+        # Only already materialized, ordinary messages are eligible. Never
+        # normalize tool output or scan unbounded IPC data for a cache hint.
+        text = self.details.get(key)
+        if not isinstance(text, (str, StoredString)) or not 0 < points < _text_size(text) or points > 1048576:
+            return None
+        prefix = _text_slice((text,), 0, points)
+        return {'key': key, 'points': points, 'length': _text_size(text),
+                'sha256': hashlib.sha256(prefix.encode()).hexdigest()}
+
+    def detail(self, cursor, offset=0, version=None, fileIndex=None, *, wide=False):
         position = self.position(cursor)
         if position is None:
             raise ValueError('这条内容已更新，请重新打开聊天')
@@ -420,7 +431,8 @@ class Timeline:
         parts = text if isinstance(text, tuple) else (text,)
         size = sum(_text_size(part) for part in parts)
         offset = max(0, min(offset, size)) if version == row['version'] else 0
-        end = min(size, offset + DETAIL_CHARS)
+        limit = WIDE_DETAIL_CHARS if wide and row.get('role') in ('assistant', 'user', 'error') else DETAIL_CHARS
+        end = min(size, offset + limit)
         return {'key': row['key'], 'version': row['version'], 'text': _text_slice(parts, offset, end),
                 'bodyLength': size,
                 **{field: row[field] for field in ('activityType', 'commandActions') if field in row},

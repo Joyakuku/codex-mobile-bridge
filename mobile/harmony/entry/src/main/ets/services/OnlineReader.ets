@@ -288,6 +288,7 @@ export function bindReadingFiles(page: ReadingPage, wire: ArchiveObject, version
 }
 
 export class ReaderSnapshot {
+  bodyWindow: number = 0;
   // In-memory proof of the original archive binding, shared only by readers
   // created from this workspace. It never enters a URL or the archive.
   binding: Object | null = null;
@@ -1064,7 +1065,7 @@ export class OnlineReader {
     return this.side ? this.side.accepts(meta) : target.allowed(meta);
   }
   private page(route: ReadingRoute, target: SessionTarget, wire: ArchiveObject, result: ReaderSnapshot,
-    synced: number): ReaderSnapshot {
+    synced: number, wide: boolean = false): ReaderSnapshot {
     const meta = (wire['session'] || wire['meta']) as ArchiveObject;
     if (wire['pending'] || wire['reset'] || wire['loadingHistory'] || meta?.['loadingHistory']) {
       result.message = '电脑仍在读取历史，请稍后核对'; return result;
@@ -1076,7 +1077,7 @@ export class OnlineReader {
       const body = this.visibleRow(wire, target, route, result);
       if (!body || typeof wire['text'] !== 'string' || (!text && (!Array.isArray(body['attachments']) ||
           !(body['attachments'] as ArchiveObject[]).length || !!route.cursor || wire['next'] !== null)) ||
-          size > 16000 || wire['fileIndex'] !== undefined ||
+          size > (wide ? 65536 : 16000) || (wide && typeof wire['bodyLength'] !== 'number') || wire['fileIndex'] !== undefined ||
           (wire['next'] !== null && wire['next'] !== Number(route.cursor) + size)) { return result; }
       result.page = new ReadingPage(route, body);
       result.page.synced = synced;
@@ -1923,7 +1924,44 @@ export class OnlineReader {
           delta += '&known=' + key + ':' + version;
         }
       }
-      let wire = await get(target.sync(query + delta));
+      // Ask for one proof only. No plaintext or content hash in the URL.
+      let tail: ReadingRow | undefined = undefined;
+      let points = 0;
+      if (delta && prior && prior.bodyWindow === 65536 && prior.page) {
+        const rows = prior.page.rows, last = rows[rows.length - 1];
+        if (last && last.role === 'assistant' && !last.truncated && !last.files.length && !last.attachments.length &&
+            last.text.length >= 4096 && last.text.length <= 2097152 && cursorPattern.test(last.key)) {
+          points = Array.from(last.text).length;
+          if (points <= 1048576) { tail = last; delta += '&tailFrom=' + last.key + ':' + points; }
+        }
+      }
+      let previewText = '', fingerprint = '';
+      if (tail && prior) {
+        const old = prior.originals.find((item: ArchiveObject) => item['key'] === tail?.key && item['version'] === tail?.version);
+        if (old && old['truncated'] === true && value(old, 'text') && tail.text.startsWith(value(old, 'text'))) {
+          previewText = value(old, 'text');
+          try {
+            fingerprint = (await Digest.sha256(new util.TextEncoder().encodeInto(previewText))).slice(0, 24);
+            if (digestPattern.test(fingerprint)) { delta += '&heldText=' + fingerprint; }
+          } catch { /* The normal preview is still readable. */ }
+        }
+      }
+      let wire: ArchiveObject;
+      try { wire = await get(target.sync(query + delta)); }
+      catch (error) {
+        // A gateway rollback can retire an advertised optional query.
+        if (!tail || !current() || !/ 400$/.test((error as Error).message)) { throw error as Error; }
+        delta = ''; wire = await get(target.sync(query));
+      }
+      if (delta && Array.isArray(wire['rows'])) {
+        for (const changed of wire['rows'] as ArchiveObject[]) {
+          if (!changed || changed['textRef'] === undefined) { continue; }
+          if (!fingerprint || changed['textRef'] !== fingerprint || changed['text'] !== undefined) {
+            delta = ''; wire = await get(target.sync(query)); break;
+          }
+          changed['text'] = previewText; changed['textRef'] = '';
+        }
+      }
       if (prior && delta && (wire['pending'] || !recentDelta(wire, prior))) {
         wire = await get(target.sync(query));
       }
@@ -1977,6 +2015,8 @@ export class OnlineReader {
       const snapshot = this.page(route, target, wire, result, parent?.page?.synced || Date.now());
       const meta = (wire['session'] || wire['meta']) as ArchiveObject;
       if (!forSend && snapshot.page && !snapshot.denied && (route.mode === 'recent' || route.mode === 'process')) {
+        const wide = wire['bodyWindow'] === 65536;
+        snapshot.bodyWindow = wide ? 65536 : 0;
         let fetched = false;
         for (const row of snapshot.page.rows) {
           if (!row.truncated || !['assistant', 'user', 'error'].includes(row.role)) { continue; }
@@ -1986,12 +2026,26 @@ export class OnlineReader {
           else if (previous && previous.resumeOffset > 0 && previous.text.startsWith(row.text)) {
             row.text = previous.text; row.resumeOffset = previous.resumeOffset; row.bodyLength = previous.bodyLength;
           }
+          const prefix = wire['bodyPrefix'] as ArchiveObject;
+          if (!previous && wide && tail && prefix && prefix['key'] === row.key && tail.key === row.key &&
+              tail.turn === row.turn && tail.role === row.role && tail.kind === row.kind && tail.phase === row.phase &&
+              !row.attachments.length && tail.text.startsWith(row.text) && prefix['points'] === points &&
+              typeof prefix['length'] === 'number' && Number.isSafeInteger(prefix['length']) && Number(prefix['length']) > points &&
+              queueDigest.test(value(prefix, 'sha256'))) {
+            try {
+              const hash = await Digest.sha256(new util.TextEncoder().encodeInto(tail.text));
+              if (!current()) { return null; }
+              if (hash === prefix['sha256']) {
+                row.text = tail.text; row.resumeOffset = points; row.bodyLength = Number(prefix['length']);
+              }
+            } catch { /* An unavailable digest falls back to the versioned full body. */ }
+          }
           if (!row.truncated) { continue; }
           const descriptors: ArchiveObject[] = [];
           await completeReadingBody(row, session, true, async (part: ReadingRoute): Promise<ReadingPage | null> => {
             fetched = true;
             try {
-              const path = target.sync(queryFor(part));
+              const path = target.sync(queryFor(part) + (wide ? '&wide=1' : ''));
               let data: ArchiveObject;
               try { data = await get(path); }
               catch (error) {
@@ -2002,7 +2056,7 @@ export class OnlineReader {
                 data = await get(path);
               }
               if (data['sourceVersion'] && data['sourceVersion'] !== snapshot.sourceVersion) { return null; }
-              const chunk = this.page(part, target, data, new ReaderSnapshot(), snapshot.page!.synced);
+              const chunk = this.page(part, target, data, new ReaderSnapshot(), snapshot.page!.synced, wide);
               if (chunk.denied) { snapshot.deny(); return null; }
               if (Array.isArray(data['files']) && descriptors.length <= 512) {
                 descriptors.push(...(data['files'] as ArchiveObject[]).slice(0, 513));

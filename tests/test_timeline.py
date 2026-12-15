@@ -628,3 +628,33 @@ class BodyLengthTests(unittest.TestCase):
                 chunks.append(part['text'])
                 offset = part['next']
             self.assertEqual(''.join(chunks), text)
+
+    def test_wide_body_requires_negotiation_and_prefix_proof_tracks_actual_unicode(self):
+        import hashlib
+        from bridge.features.sessions import sync
+        timeline = Timeline()
+        data = view(1)
+        source = '🚩a中' * 30000
+        data['turns'][0]['messages'][0]['text'] = source
+        timeline.update(data, conversation=True)
+        page = sync.read(timeline, 'recent')
+        key, version = (page['rows'][0][k] for k in ('key', 'version'))
+        self.assertEqual(page['bodyWindow'], 65536)
+        for suffix in ('0', '01', '-1', '1048577', '1.2', '２'):
+            with self.assertRaises(ValueError):
+                sync.parse_query({'tailFrom': [key + ':' + suffix]})
+        for extra in ({'wide': ['2']}, {'wide': ['1'], 'fileIndex': ['0']}, {'wide': ['1', '1']},
+                      {'wide': ['1'], 'ifVersion': [version]}):
+            with self.assertRaises(ValueError):
+                sync.parse_query({'mode': ['body'], 'key': [key], 'version': [version], **extra})
+        legacy = sync.read(timeline, 'body', key=key, version=version)
+        self.assertEqual(legacy['next'], 16000)
+        part = sync.read(timeline, 'body', key=key, version=version, wide=True)
+        self.assertEqual((part['next'], part['text']), (65536, source[:65536]))
+        for old, size, expected in [('0' * 24, 70000, True), (version, 70000, False), ('0' * 24, 90000, False)]:
+            mode, opts = sync.parse_query({'tailFrom': [key + ':' + str(size)], 'known': [key + ':' + old]})
+            result = sync.read(timeline, mode, **opts)
+            self.assertEqual('bodyPrefix' in result, expected)
+            if expected:
+                self.assertEqual(result['bodyPrefix'], dict(key=key, points=size, length=len(source),
+                    sha256=hashlib.sha256(source[:size].encode()).hexdigest()))
