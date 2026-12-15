@@ -543,7 +543,13 @@ interface PreviewBytes {
   data: Uint8Array;
 }
 
+interface PreviewTransfer {
+  current: () => boolean;
+  result: Promise<PreviewBytes | null>;
+}
+
 export class OnlineReader {
+  private readingImages: Map<string, PreviewTransfer> = new Map();
   private previews: Map<string, PreviewBytes> = new Map();
   private http: GatewayHttp = new GatewayHttp(10000);
   private generation: number = 0;
@@ -1474,7 +1480,7 @@ export class OnlineReader {
     const child = new OnlineReader(this.archive, this.account, this.base, this.selected,
       this.deltaEnabled, this.composeEnabled, this.isolatedDrafts);
     child.binding = this.binding; child.side = this.side; child.sideRoot = this.sideRoot;
-    child.previews = this.previews;
+    child.previews = this.previews; child.readingImages = this.readingImages;
     return child;
   }
   // Writes additionally require a current parent permission, not just an
@@ -1685,9 +1691,46 @@ export class OnlineReader {
   }
   private async imageBytes(proof: ReaderSnapshot, path: string, cookie: string, artifact: boolean,
     current: () => boolean, matches: () => Promise<boolean>): Promise<PreviewBytes | null> {
-    const limit = 8 * 1024 * 1024;
     const cacheKey = JSON.stringify([this.account.epoch, this.account.revision, proof.draftGateway,
       proof.draftAccount, proof.sideParent, proof.parentAccount, proof.verifiedSession, proof.directory, path]);
+    if (proof.temporary) { return this.readImage(proof, path, cookie, artifact, current, matches, cacheKey); }
+    const key = cacheKey + ':' + proof.sourceVersion;
+    const active = this.readingImages.get(key);
+    if (active && active.current()) {
+      let shared: PreviewBytes | null = null;
+      try { shared = await active.result; }
+      catch { if (active.current()) { return null; } }
+      if (!current()) { return null; }
+      if (shared && this.previews.get(cacheKey) === shared) {
+        // The byte transfer is shared. A reader still owns its own watch,
+        // binding, selection and mutable image buffer.
+        if (!await matches() || !await this.bound() || !current() ||
+            this.previews.get(cacheKey) !== shared) { return null; }
+        return { tag: shared.tag, mime: shared.mime, data: shared.data.slice() };
+      }
+      if (!shared && active.current()) { return null; }
+      // A cancelled owner cannot strand another reader. A no-store reply
+      // belongs to the original caller only and cannot satisfy a second tap.
+      if (shared) { return this.readImage(proof, path, cookie, artifact, current, matches, cacheKey); }
+      const replacement = this.readingImages.get(key);
+      if (replacement && replacement !== active && replacement.current()) {
+        return this.imageBytes(proof, path, cookie, artifact, current, matches);
+      }
+    }
+    const transfer: PreviewTransfer = { current: current,
+      result: this.readImage(proof, path, cookie, artifact, current, matches, cacheKey) };
+    this.readingImages.set(key, transfer);
+    try {
+      const image = await transfer.result;
+      if (!image || !current()) { return null; }
+      return { tag: image.tag, mime: image.mime, data: image.data.slice() };
+    } finally {
+      if (this.readingImages.get(key) === transfer) { this.readingImages.delete(key); }
+    }
+  }
+  private async readImage(proof: ReaderSnapshot, path: string, cookie: string, artifact: boolean,
+    current: () => boolean, matches: () => Promise<boolean>, cacheKey: string): Promise<PreviewBytes | null> {
+    const limit = 8 * 1024 * 1024;
     const stored = proof.temporary ? undefined : this.previews.get(cacheKey);
     // Revalidate the actual resource, including access, even when the chat version is unchanged.
     const extra: Record<string, string> = {};
@@ -1695,7 +1738,7 @@ export class OnlineReader {
     if (stored) { extra['If-None-Match'] = stored.tag; }
     const response = Object.keys(extra).length ? await this.http.request(this.base, path, cookie, limit,
       undefined, undefined, extra) : await this.http.request(this.base, path, cookie, limit);
-    if (!current()) { return null; }
+    if (!current() || (!proof.temporary && this.previews.get(cacheKey) !== stored)) { return null; }
     const header = (name: string): string => {
       const key = Object.keys(response.headers).find((field: string) => field.toLowerCase() === name);
       return key ? String(response.headers[key]) : '';
@@ -1710,14 +1753,16 @@ export class OnlineReader {
       }
       data = stored.data; mime = stored.mime;
     } else {
-      this.previews.delete(cacheKey);
+      if (!proof.temporary && (response.status !== 200 || !allowed)) { this.previews.delete(cacheKey); }
       if (response.status !== 200 || !data.length || data.length > limit ||
           !['image/png', 'image/jpeg', 'image/webp'].includes(mime)) { return null; }
     }
     if (!await matches() || !await this.bound() || !current()) { return null; }
+    const image: PreviewBytes = { tag: tag, mime: mime, data: data };
     if (allowed) {
+      if (this.previews.get(cacheKey) !== stored) { return null; }
       this.previews.delete(cacheKey);
-      this.previews.set(cacheKey, { tag: tag, mime: mime, data: stored && response.status === 304 ? stored.data : data.slice() });
+      this.previews.set(cacheKey, image);
       let used = 0;
       this.previews.forEach((entry: PreviewBytes) => { used += entry.data.length; });
       for (const key of this.previews.keys()) {
@@ -1726,18 +1771,22 @@ export class OnlineReader {
         this.previews.delete(key);
       }
     }
-    return { tag: tag, mime: mime, data: response.status === 304 ? data.slice() : data };
+    return image;
   }
   async previewImage(proof: ReaderSnapshot, row: ReadingRow, index: number): Promise<Uint8Array | null> {
     this.cancel();
     if (!proof.page || proof.binding !== this.binding || proof.denied || proof.verifiedSession !== proof.page.session ||
         !digestPattern.test(proof.sourceVersion) || !row.turn || !row.key || !row.version ||
+        !!proof.sideParent !== !!this.side || (this.side && (proof.sideParent !== this.side.parent ||
+          proof.temporary !== this.side.temporary || proof.verifiedSession !== this.side.session)) ||
         !Number.isSafeInteger(index) || index < 0 || index >= row.attachmentRefs.length) { return null; }
     const ref = row.attachmentRefs[index], target = new SessionTarget(proof.verifiedSession);
     const path = target.imagePath(ref);
     if (!path || ref['onlineLabel'] !== true || ref['session'] !== proof.verifiedSession) { return null; }
     const ticket = this.generation, cookie = DeviceBinding.cookies(this.base);
+    const version = proof.sourceVersion, session = proof.verifiedSession;
     const current = (): boolean => ticket === this.generation && this.selected() && !proof.denied &&
+      proof.sourceVersion === version && proof.verifiedSession === session && proof.page?.session === session &&
       row.attachmentRefs[index] === ref && target.imagePath(ref) === path && DeviceBinding.cookies(this.base) === cookie;
     const get = async (query: string): Promise<ArchiveObject> => {
       if (!current()) { throw new Error('图片已关闭'); }

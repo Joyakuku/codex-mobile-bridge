@@ -6268,3 +6268,63 @@ test('A12 revalidate authorized image bytes across ten project readers, reject c
   auth.sessionSync.identity='gone';assert.equal(await show(),null);assert.equal(downloads,4);
  } finally {f.close();}
 });
+
+test('A12 concurrent image opens share a validated transfer, never a mutable buffer or a stale grant',async()=>{
+ const f=await fixture();
+ try {
+  const {reader,wire,respond,target}=snapshotFixture(f);
+  wire.sourceVersion='a'.repeat(24);
+  wire.rows[0].attachments=[{type:'toolImage',desktopId:'d'.repeat(64),name:'fixture.png'}];
+  const proof=await reader.recent(target()),row=proof.page.rows[0];
+  let gets=0,downloads=0,checks=0,policy='private, must-revalidate',status=200;
+  const tag='"'+'b'.repeat(64)+'"';
+  const open=(options={})=>{
+   const child=reader.projectReader();
+   child.http.json=async(...args)=>{
+    if(!args[1].includes('mode=watch'))return respond(...args);
+    checks++;
+    return {version:options.stale?'e'.repeat(24):proof.sourceVersion};
+   };
+   child.http.request=async(_base,_path,_cookie,_limit,_consume,_body,headers)=>{
+    gets++;
+    const hit=headers?.['If-None-Match']===tag;
+    if(!hit)downloads++;
+    await new Promise(resolve=>setImmediate(resolve));
+    if(options.cancel)child.cancel();
+    return {status:status===200 && hit?304:status,headers:{ETag:tag,'Content-Type':'image/png','Cache-Control':policy},
+     data:hit?new Uint8Array():new Uint8Array([4,5,6])};
+   };
+   return child.previewImage(proof,row,0);
+  };
+  const batch=()=>Promise.all(Array.from({length:10},()=>open()));
+  const initial=await batch();
+  assert.deepEqual([downloads,gets,checks],[1,1,10]);
+  for(const data of initial){assert.equal(data[0],4);data[0]=0;}
+  const warm=await batch();
+  assert.deepEqual([downloads,gets,checks],[1,2,20]);
+  for(const data of warm){assert.equal(data[0],4);data[0]=0;}
+  const [first,late]=await Promise.all([open(),open({stale:true})]);
+  assert.equal(first[0],4);assert.equal(late,null);
+  const [cancelled,active]=await Promise.all([open({cancel:true}),open()]);
+  assert.equal(cancelled,null);assert.equal(active[0],4);
+  status=403;
+  const rejected=await batch();assert(rejected.every(i=>i===null));
+  status=200;policy='private, no-store';
+  const before=gets;
+  const pair=await Promise.all([open(),open()]);
+  assert.equal(gets-before,2);assert(pair.every(i=>i[0]===4));
+  assert.equal(reader.previews.size,0);assert.equal(reader.readingImages.size,0);
+  const n=gets;
+  proof.sideParent='other';assert.equal(await open(),null);proof.sideParent='';
+  assert.equal(gets,n);
+  policy='private, must-revalidate';
+  const held=reader.projectReader();
+  held.http.json=async(...args)=>args[1].includes('mode=watch')?{version:proof.sourceVersion}:respond(...args);
+  held.http.request=async()=>{
+   proof.sourceVersion='a'.repeat(23)+'b';
+   return {status:200,headers:{ETag:tag,'Content-Type':'image/png','Cache-Control':policy},data:new Uint8Array([4])};
+  };
+  assert.equal(await held.previewImage(proof,row,0),null);
+  assert.equal(reader.previews.size,0);assert.equal(reader.readingImages.size,0);
+ } finally {f.close();}
+});
