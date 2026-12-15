@@ -383,7 +383,7 @@ export struct ReadingMessage {
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 3 }) {
                   ForEach([0, 1, 2], (_dot: number) => {
-                    Circle().width(3).height(3).fill($r('app.color.subtle'))
+                    Row().width(3).height(3).borderRadius(2).backgroundColor($r('app.color.subtle'))
                   })
                 }.accessibilityLevel('no')
               }.width(PageMetrics.touch).height(PageMetrics.touch).backgroundColor(Color.Transparent)

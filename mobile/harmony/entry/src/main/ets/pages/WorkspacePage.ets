@@ -14,8 +14,7 @@ import { ProjectPanel } from './ProjectPanel';
 import { ProjectDownload, ProjectBookmark, ProjectBookmarks, ProjectLayout } from '../services/ProjectTools';
 import { KeyCode } from '@kit.InputKit';
 import { MobileIdentity } from '../services/MobileIdentity';
-import { accessibility } from '@kit.AccessibilityKit';
-import { deviceInfo } from '@kit.BasicServicesKit';
+import { reducedMotion } from './MessageArrival';
 import { RailGesture } from '../services/RailGesture';
 import { AnimatorResult, LengthMetrics } from '@kit.ArkUI';
 import { ArchiveObject } from '../services/OfflineArchive';
@@ -338,7 +337,7 @@ export struct WorkspacePage {
     };
     try {
       if (Math.abs(from - to) < 0.01 ||
-          (deviceInfo.sdkApiVersion >= 23 && accessibility.isAnimationReduceEnabledSync())) { finish(); return; }
+          reducedMotion()) { finish(); return; }
       const animation = this.getUIContext().createAnimator({
         duration: Math.round(100 + 100 * Math.abs(from - to)), easing: 'ease-out',
         delay: 0, fill: 'forwards', direction: 'normal', iterations: 1, begin: from, end: to
@@ -788,8 +787,8 @@ export struct WorkspacePage {
           }
           if (item.running) {
             Row({ space: 3 }) {
-              if (deviceInfo.sdkApiVersion >= 23 && accessibility.isAnimationReduceEnabledSync()) {
-                Circle().width(10).height(10).fill(Color.Transparent).stroke($r('app.color.accent')).strokeWidth(2)
+              if (reducedMotion()) {
+                Row().width(11).height(11).borderRadius(6).border({ color: $r('app.color.accent'), width: 2 })
               } else {
                 LoadingProgress().width(15).height(15).color($r('app.color.accent'))
               }
@@ -801,7 +800,7 @@ export struct WorkspacePage {
               .fontColor($r('app.color.waiting')).lineHeight(TypeScale.compactLine).accessibilityLevel('no')
           }
           if (item.unread) {
-            Circle().width(8).height(8).fill($r('app.color.accent')).margin({ top: 8 }).accessibilityLevel('no')
+            Row().width(8).height(8).borderRadius(4).backgroundColor($r('app.color.accent')).margin({ top: 8 }).accessibilityLevel('no')
           }
           Text(item.listTitle()).fontSize(TypeScale.body)
             .maxLines(item.group ? undefined : 1).textOverflow({ overflow: item.group ? TextOverflow.None : TextOverflow.Ellipsis })

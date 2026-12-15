@@ -89,3 +89,20 @@ test('A02 one visible SSE feed coalesces invalidations and ignores cancelled rep
   feed.stop(); finish([{id:ids[0],host:'local',connected:true,status:'active'}]); await new Promise(setImmediate);
   assert.equal(stops,2);assert.equal(paints,0);assert.equal(model.rows('',false,'')[1].running,0);
 });
+
+test('A04 session actions keep open contours and theme-specific contrast',()=>{
+  const root='mobile/harmony/entry/src/main/resources/';
+  const menu=read('pages/SessionMenu');
+  assert.doesNotMatch(menu,/Image\(icon\).*\.fillColor\(/);
+  const icons=new Set(Array.from(menu.matchAll(/app\.media\.(menu_\w+)/g),match=>match[1]));
+  assert.equal(icons.size,9);
+  for(const theme of ['base','dark']){
+    const colors=JSON.parse(readFileSync(root+theme+'/element/color.json','utf8')).color;
+    for(const icon of icons){
+      const svg=readFileSync(root+theme+'/media/'+icon+'.svg','utf8');
+      const name=icon==='menu_delete'?'danger':'ink';
+      assert.match(svg,/fill="none"/);
+      assert.ok(svg.includes('stroke="'+colors.find(row=>row.name===name).value+'"'));
+    }
+  }
+});

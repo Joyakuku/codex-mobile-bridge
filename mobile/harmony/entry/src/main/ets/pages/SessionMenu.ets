@@ -123,7 +123,9 @@ export struct SessionMenu {
   private option(label: string, icon: Resource, click: () => void, more: boolean = false, danger: boolean = false) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 12 }) {
-        Image(icon).width(21).height(21).fillColor(danger ? $r('app.color.danger') : $r('app.color.ink')).accessibilityLevel('no')
+        // Tinting a stroke-only SVG also fills its transparent contours.
+        // Base and dark resources carry the stroke color instead.
+        Image(icon).width(21).height(21).accessibilityLevel('no')
         Text(label).layoutWeight(1).fontSize(TypeScale.body).lineHeight(TypeScale.compactLine)
           .fontColor(danger ? $r('app.color.danger') : $r('app.color.ink'))
         if (more) {

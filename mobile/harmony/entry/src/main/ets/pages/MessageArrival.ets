@@ -57,7 +57,7 @@ export struct ActivityPulse {
   build() {
     Row({ space: 3 }) {
       ForEach([0, 1, 2], (i: number) => {
-        Circle().width(4).height(4).fill($r('app.color.accent')).opacity(i === 1 ? 1.4 - this.opacityValue : this.opacityValue)
+        Row().width(4).height(4).borderRadius(2).backgroundColor($r('app.color.accent')).opacity(i === 1 ? 1.4 - this.opacityValue : this.opacityValue)
       })
     }.height(20).accessibilityLevel('no').onVisibleAreaChange([0], (visible: boolean) => this.visible(visible))
   }

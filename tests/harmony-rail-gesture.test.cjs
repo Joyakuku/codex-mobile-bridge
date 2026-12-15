@@ -20,7 +20,7 @@ const program = [
 ].join('\n').replace(/^import .*;$/gm, '').replaceAll('export ', '');
 const { RailGesture, ProjectLayout, DirectorySnapshot, WorkspacePage } = vm.runInNewContext(
   stripTypeScriptTypes(program) + '\n({ RailGesture, ProjectLayout, DirectorySnapshot, WorkspacePage })', {
-    SessionWindow: { current: null }, Scroller: class {}, clearTimeout, setTimeout, deviceInfo: { sdkApiVersion: 21 },
+    SessionWindow: { current: null }, Scroller: class {}, clearTimeout, setTimeout, reducedMotion: () => false,
     GestureJudgeResult: { CONTINUE: 1, REJECT: 0 }, TouchType: { Down: 1, Cancel: 2, Up: 3 },
     SourceType: { TouchScreen: 1 }, SourceTool: { Pen: 2 }
   });
