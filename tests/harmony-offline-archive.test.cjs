@@ -6434,3 +6434,64 @@ test('A07 a slow detail leaves a detached text preview before the first body res
   }
  }finally{f.close();}
 });
+
+test('A07 reopening a complete answer revalidates the live page each time without retransferring unchanged details',async()=>{
+ const f=await fixture();
+ try{
+  const {reader,wire,auth,target,catalog,respond}=snapshotFixture(f),key='a'.repeat(24)+'-0',session=target();
+  const part='内容📕'.repeat(4000),source=part+'END',version='b'.repeat(24);
+  wire.sourceVersion='c'.repeat(24);wire.bodyWindow=65536;
+  wire.meta.cwd=catalog.sessions[0].cwd='/fixture';
+  wire.meta.draftAccountIdentity='d'.repeat(64);auth.draftIdentity='e'.repeat(64);
+  Object.assign(wire.rows[1],{key,version,kind:'agentMessage',detailCursor:key,truncated:true,text:'内容',phase:'final_answer',turnStatus:'completed'});
+  wire.index[1]={...wire.rows[1]};
+  let details=0,live=0,checks=0,body=source,previews=0;
+  const transport=async(...args)=>{
+   const path=args[1];
+   if(path==='/api/auth')checks++;
+   if(path.includes('mode=recent'))live++;
+   if(!path.includes('mode=body'))return respond(...args);
+   details++;
+   return {key,version:wire.rows[1].version,offset:0,text:body,next:null,bodyLength:Array.from(body).length};
+  };
+  reader.http.json=transport;
+  const open=async(r=reader)=>r.recent(session,0,undefined,false,()=>previews++);
+  for(let i=0;i<10;i++){
+   reader.cancel();
+   const result=await open();
+   assert.equal(result.page.rows[1].text,source);assert(!result.page.rows[1].truncated);
+   result.page.rows[1].text='local mutation';
+  }
+  assert.deepEqual([checks,live,details,previews],[10,10,1,1]);
+  wire.rows[1].version='1'.repeat(24);wire.index[1]={...wire.rows[1]};body=part+'revision';
+  assert.equal((await open()).page.rows[1].text,body);assert.equal(details,2);
+  wire.meta.draftAccountIdentity='f'.repeat(64);
+  await open();assert.equal(details,3);
+  auth.draftIdentity='1'.repeat(64);await open();assert.equal(details,4);
+  wire.meta.cwd=catalog.sessions[0].cwd='/elsewhere';await open();assert.equal(details,5);
+  const child=reader.projectReader();child.http.json=transport;await open(child);assert.equal(details,6);
+  wire.meta.temporary=true;assert(!(await open()).page);assert.equal(details,6);delete wire.meta.temporary;
+  auth.authenticated=false;assert((await open()).denied);assert.equal(details,6);
+  auth.authenticated=true;
+  wire.rows[1].attachments=[{type:'image',name:'attachment'}];await open();await open();assert.equal(details,8);
+  delete wire.rows[1].attachments;
+  wire.rows[1].version='2'.repeat(24);wire.index[1]={...wire.rows[1]};
+  reader.http.json=async(...args)=>args[1].includes('mode=body')?null:transport(...args);
+  assert((await open()).page.rows[1].truncated);
+  reader.http.json=transport;await open();assert.equal(details,9);
+  wire.sourceVersion='5'.repeat(24);
+  await open();assert.equal(details,10);
+  wire.rows[1].text='新开头';body='新开头'+part;
+  await open();assert.equal(details,11);
+  reader.deltaEnabled=false;await open();assert.equal(details,12);assert.equal(reader.reopened.size,0);
+  reader.deltaEnabled=true;
+  await open();assert.equal(reader.reopened.size,1);
+  await f.archive.clear(f.account,0,1);
+  assert((await open()).denied);assert.equal(reader.reopened.size,0);
+  for(let i=0;i<12;i++)reader.retainAnswer(String(i),'text');
+  assert.equal(reader.reopened.size,8);assert(!reader.reopened.has('3'));
+  for(let i=0;i<3;i++)reader.retainAnswer('long'+i,'x'.repeat(1048576));
+  assert.deepEqual([...reader.reopened.keys()],['long1','long2']);
+  reader.retainAnswer('over','y'.repeat(1048577));assert(!reader.reopened.has('over'));
+ }finally{f.close();}
+});

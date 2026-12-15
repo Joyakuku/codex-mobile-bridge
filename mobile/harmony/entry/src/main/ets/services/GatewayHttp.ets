@@ -69,7 +69,7 @@ export class GatewayHttp {
       const mark = (stage: string): void => {
         if (epoch !== GatewayHttp.epoch || !['begin', 'feedback', 'saved', 'verify', 'verified', 'claimed',
           'dispatch', 'receipt', 'settled', 'unknown', 'blocked', 'waiting', 'review', 'confirmed', 'submitted',
-          'preview', 'ready', 'closed', 'subscribeStart', 'firstBytes'].includes(stage)) { return; }
+          'preview', 'ready', 'closed', 'textHit', 'subscribeStart', 'firstBytes'].includes(stage)) { return; }
         try { GatewayHttp.append('OP ' + kind + ' ' + stage + ' op=' + id + ' at=' + GatewayHttp.now()); }
         catch { /* Timing cannot change a draft or abort a network operation. */ }
       };

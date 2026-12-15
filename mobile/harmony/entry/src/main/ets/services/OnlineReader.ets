@@ -1201,6 +1201,35 @@ export class OnlineReader {
       'syncedAt': synced, 'rows': projected, 'turns': [], 'before': next, 'next': next ? '>' + next : '' } as ArchiveObject);
     result.message = ''; return result;
   }
+  // A workspace reader can reopen an already validated plain answer.
+  // Never share its text with command readers, child readers or storage.
+  private reopened: Map<string, string> = new Map();
+  private retainAnswer(key: string, text: string): void {
+    if (!key || !text || text.length > 1048576) { return; }
+    this.reopened.delete(key);
+    let length = text.length;
+    this.reopened.forEach((value: string) => { length += value.length; });
+    for (const oldest of this.reopened.keys()) {
+      if (length <= 2097152 && this.reopened.size < 8) { break; }
+      length -= this.reopened.get(oldest)!.length; this.reopened.delete(oldest);
+    }
+    this.reopened.set(key, text);
+  }
+  private answerScope(session: string, result: ReaderSnapshot, meta: ArchiveObject): string {
+    const owner = value(meta, 'draftAccountIdentity');
+    if (!this.deltaEnabled || !queueDigest.test(owner) || !queueDigest.test(result.draftGateway) ||
+        !result.directory || result.directory !== value(meta, 'cwd') || meta['temporary'] || meta['attachedParent'] ||
+        meta['preview'] || meta['loadingHistory'] || !digestPattern.test(result.sourceVersion)) { return ''; }
+    const scope = JSON.stringify([this.account.id, this.account.epoch, this.account.revision, result.draftGateway,
+      owner, session, result.directory, result.sourceVersion]);
+    return scope.length <= 8192 ? scope : '';
+  }
+  private answerKey(scope: string, row: ReadingRow): string {
+    if (!scope || row.role !== 'assistant' || !row.completed || row.phase !== 'final_answer' ||
+        row.kind !== 'agentMessage' || !row.turn || row.turn.length > 512 || !row.truncated || !row.text ||
+        row.files.length || row.attachments.length || row.attachmentRefs.length) { return ''; }
+    return JSON.stringify([scope, row.turn, row.key, row.version]);
+  }
   // Keep this separate from the mutable snapshot. The reader can display
   // a bounded suffix while details arrive, but never use it as a proof.
   private previewBody(page: ReadingPage, show: (page: ReadingPage) => void): void {
@@ -1220,7 +1249,11 @@ export class OnlineReader {
   }
   async recent(session: string, offset: number = 0, preview?: StartupPreview,
     forSend: boolean = false, showBody?: (page: ReadingPage) => void, operation?: GatewayOperation): Promise<ReaderSnapshot | null> {
-    return this.readVerified(new ReadingRoute('recent', session), null, false, offset, null, preview, -1, forSend, showBody, operation);
+    const pending = this.readVerified(new ReadingRoute('recent', session), null, false, offset, null, preview, -1, forSend, showBody, operation);
+    if (!showBody) { return pending; }
+    const result = await pending;
+    if (result?.denied || !this.deltaEnabled) { this.reopened.clear(); }
+    return result;
   }
   // Return only the CSRF value for this immediate operation. It never enters
   // a snapshot, archive, script or log.
@@ -2085,7 +2118,19 @@ export class OnlineReader {
       }
       const snapshot = this.page(route, target, wire, result, parent?.page?.synced || Date.now());
       const meta = (wire['session'] || wire['meta']) as ArchiveObject;
+      const answers = new Map<ReadingRow, string>();
       if (!forSend && snapshot.page && !snapshot.denied && (route.mode === 'recent' || route.mode === 'process')) {
+        if (showBody && !this.side && !parent && !prior && !startup && meta && wire['bodyWindow'] === 65536 &&
+            (!Array.isArray(wire['files']) || !(wire['files'] as ArchiveObject[]).length)) {
+          const scope = this.answerScope(session, result, meta);
+          for (const row of snapshot.page.rows) {
+            const key = this.answerKey(scope, row);
+            if (!key) { continue; }
+            answers.set(row, key);
+            const remembered = this.reopened.get(key);
+            if (remembered && remembered.startsWith(row.text)) { row.finishBody(remembered); operation?.mark('textHit'); }
+          }
+        }
         if (showBody && !this.side && !startup && !parent && !prior && route.mode === 'recent' && !route.cursor &&
             !wire['temporary'] && !wire['attachedParent'] && !wire['pending'] && !wire['reset'] && wire['readable'] !== false &&
             meta && this.allows(target, meta) && !meta['temporary'] && !meta['attachedParent'] && !meta['loadingHistory'] &&
@@ -2151,6 +2196,7 @@ export class OnlineReader {
           if (!current()) { return null; }
           if (snapshot.denied) { return snapshot; }
           // File grants are never carried forward by a text checkpoint.
+          if (descriptors.length) { answers.delete(row); }
           if (row.truncated && descriptors.length) { row.resumeOffset = 0; }
           if (!row.truncated && descriptors.length) {
             const single = new ReadingPage(route, { 'id': session, 'rows': [], 'turns': [] } as ArchiveObject);
@@ -2334,6 +2380,11 @@ export class OnlineReader {
           snapshot.sideVersion = value(meta, 'sideVersion');
         }
         snapshot.tasks = target.provider === 'codex' || (meta['capabilities'] as ArchiveObject)?.['tasks'] === true;
+      }
+      if (answers.size && current() && !snapshot.denied && snapshot.verifiedSession === session && snapshot.page) {
+        answers.forEach((key: string, row: ReadingRow) => {
+          if (!row.truncated && !row.files.length && !row.attachments.length) { this.retainAnswer(key, row.text); }
+        });
       }
       // Reuse this authorized response. Persist only an anchor whose version
       // already exists in the archive, with no extra network read or body copy.

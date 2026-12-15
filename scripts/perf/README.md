@@ -74,7 +74,7 @@ python3 -B scripts/perf/report.py "$d" --date 2026-12-16 --base 37e04f1b --candi
 
 ## 本机分段分析
 
-详细档中 OP main、side、check、open、stream 分别代表主聊、侧聊、核对回执、打开会话和一次订阅拨号。op 为本机独立操作号，id 匹配网关的响应采样。conn 仅表示 Serve 到网关处理器的连接及其成功采样顺序。未采样的响应不累计。begin、feedback、saved、verify、verified、claimed、dispatch、receipt、settled 分别为进入操作、更新控件状态、保存、开始与结束核验、登记、调用写请求、返回可解析消息与本机结算。最终结果随操作记录。subscribeStart 与 firstBytes 不证明收到了有效的 SSE 事件。preview、ready 为文字模型与在线模型，不代表帧。
+详细档中 OP main、side、check、open、stream 分别代表主聊、侧聊、核对回执、打开会话和一次订阅拨号。op 为本机独立操作号，id 匹配网关的响应采样。conn 仅表示 Serve 到网关处理器的连接及其成功采样顺序。未采样的响应不累计。begin、feedback、saved、verify、verified、claimed、dispatch、receipt、settled 分别为进入操作、更新控件状态、保存、开始与结束核验、登记、调用写请求、返回可解析消息与本机结算。最终结果随操作记录。subscribeStart 与 firstBytes 不证明收到了有效的 SSE 事件。preview、ready 为文字模型与在线模型，不代表帧。textHit 表示授权最近页中的一条已完成长回答按版本复用了工作台内存文字。
 
 仅将同一设备、同一前台连续时段内「网络诊断 · 详细」及后续至多 96 条记录放入本轮私有目录的 network.txt。不要附加其他页面、启动记录或原始日志。以下命令只读本机文件。
 
@@ -88,7 +88,7 @@ python3 -B scripts/perf/trace.py < "$d/network.txt" > "$d/network-summary.json"
 ## 主聊提交配对
 
 ```bash
-node scripts/perf/send.cjs "$origin" 20 > "$d/send-final-paired.jsonl"
+node scripts/perf/send.cjs "$origin" 20 > "$d/send-cand9.jsonl"
 ```
 
-使用上文解出的基线和当前源码。加载实际输入控制器的提交方法、DraftTransfer、OnlineReader、NativeCommands 与内存 SQLite 归档。只为合成目标模拟成功的身份、目录、最近页、回执预检与单次写入。每次 API 调用独立等 30 或 200 毫秒，零延迟组丢回执。每版每组 20 次，交替顺序，每次连续调用两次发送。仅测控件状态赋值、提交登记回调、网关适配器调用与完成回调。该测试不经过 RCP 和 tc，不含设备渲染、真实输入法与模型。原始序列只存数值、类别和一次性随机号。出现异常须保留输出、退出码和失败原因。
+使用上文解出的基线和当前源码。加载实际输入控制器的提交方法、DraftTransfer、OnlineReader、NativeCommands 与内存 SQLite 归档。只为合成目标模拟成功的身份、目录、最近页、回执预检与单次写入。每次 API 调用独立等 30 或 200 毫秒，零延迟组丢回执。每版每组 20 次，交替顺序，每次连续调用两次发送。仅测控件状态赋值、提交登记回调、网关适配器调用与完成回调。该测试不经过 RCP 和 tc，不含设备渲染、真实输入法与模型。send-cand9.jsonl 的后缀须与 --evidence 一致，报告只汇总每组各 20 份且编号配对的数据。原始序列只存数值、类别和一次性随机号。出现异常须保留输出、退出码和失败原因。

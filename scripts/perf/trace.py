@@ -9,7 +9,7 @@ NUMBER = r'[0-9]{1,16}'
 ROUTES = ('recent|body|older|range|process|watch|auth|sessions|list|side-chat|delivery|send|'
           'message-management|updates|upload|download|preview|draft-upload|reply-request|interrupt-turn|asset|other')
 STAGES = ('begin|feedback|saved|verify|verified|claimed|dispatch|receipt|settled|unknown|blocked|'
-          'waiting|review|confirmed|submitted|preview|ready|closed|subscribeStart|firstBytes')
+          'waiting|review|confirmed|submitted|preview|ready|closed|textHit|subscribeStart|firstBytes')
 EVENT = re.compile(rf'OP (main|side|check|open|stream) ({STAGES}) op=({TOKEN}) at=({NUMBER})')
 REQUEST = re.compile(
     rf'(GET|POST) ({ROUTES}) ([0-9]{{1,3}}) ({NUMBER}) B ({NUMBER}) ms id=({TOKEN}) at=({NUMBER})'
