@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> 本文只记录旧版协议、凭据与隔离取舍。鸿蒙入口已由[个人私网](2026-12-13-private-only.md)取代。当前 HAP 的原生库和资源边界见[原生开发入口](../../../../docs/architecture/harmony-arkts-visual-handoff.md)。
+
 ## Problem
 
 鸿蒙只有直连网页壳，缺少 Android/iOS 使用的原生云账号、电脑配对与传输。直接在 ArkTS 复制协议会分化账号刷新、通知与 VNT 退避行为；把多账号 JSON 直接放入 Asset Store 又会超过其单条 secret 大小约束。
@@ -33,4 +35,4 @@ Rust 主机测试执行密文往返、刷新替换、错误密钥和篡改拒绝
 
 ## Consequences
 
-鸿蒙继承共享云协议及退避修复，但仍承担 N-API、密钥封装和 ARM64 构建维护。前台通知可独立于业务页面接收；Huawei Push Kit 后台提供端未接入，不能把前台订阅当锁屏推送。完整差异和本轮交付证据见[0603 Test 清单](../../../../docs/mobile-parity-test-0603.md)。
+鸿蒙继承共享云协议及退避修复，但仍承担 N-API、密钥封装和 ARM64 构建维护。前台通知可独立于业务页面接收；Huawei Push Kit 后台提供端未接入，不能把前台订阅当锁屏推送。私人分支的接入与裁剪范围见[双侧栏与独立侧聊](../feature/2026-12-14-assistant-dual-rail.md)。

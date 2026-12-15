@@ -1,45 +1,111 @@
-# Tailscale 固定 HTTPS 入口
-
-无需自建服务器或邀请码。网关复用电脑上已安装的官方 Tailscale 客户端，为现有工作台提供固定地址。电脑、网关与所用 Agent 客户端仍需保持运行；Tailscale 不会唤醒休眠的电脑。
-
-## 首次配置
-
-1. 安装 [Tailscale 官方客户端](https://tailscale.com/download)，登录自己的账号并开启连接。macOS 首次启动需在系统设置允许网络扩展；Windows/Linux 需要官方服务处于运行状态。需要 1.52 或更高版本。
-2. 在网关 **网络访问** 添加 **固定 HTTPS · Tailscale**。选择 **公网访问 · Funnel**，保存配置。
-3. 点击 **检测 Tailscale 并读取地址**，再保存自动填入的地址。无需手填域名或密码；Tailscale 登录凭据由官方客户端管理。
-4. 启动网关。如果提示授权，点击 **继续 Tailscale 授权**，在 Tailscale 官方页面启用 HTTPS / Funnel。需要相应网络管理权限；没有权限时联系自己的 Tailscale 网络管理员。
-5. 点击 **检测固定入口**，再从概览生成手机配对码。普通手机浏览器和手机 App 不必安装 Tailscale；沿用网关原有登录与扫码配对。
-6. 手机关闭 Wi-Fi，验证首次打开、聊天读写、文件下载和重新连接。电脑端检测通过不等于蜂窝网络可达。
-
-macOS 建议使用 Tailscale 官网的独立安装包（Standalone）；Funnel 的平台要求见[官方说明](https://tailscale.com/docs/features/tailscale-funnel)。
-
-Funnel 会把入口提供给公网，因此要求启用网关登录验证。不要关闭验证来解决连接问题。
+# 个人私网接入
 
 ## 私有访问
 
-选择 **私有组网 · Serve** 时，只有已连接同一 Tailscale 私有网络且获访问授权的设备可以进入。浏览器无需插件，但所在手机/电脑必须具备 Tailscale 网络连接。本版没有在手机 App 内嵌 Tailscale。
+Linux 复用已登录的系统 Tailscale 和 Serve。无需桌面应用或额外电脑节点。仅使用支持 Unix 套接字目标的 Serve。关闭 Funnel。能被 Tailscale 策略放行到这台电脑 HTTPS 443 的设备都可以控制工作台，包括文件与终端。共享私网须先收紧授权范围。撤销访问请移除节点或调整策略。
 
-## 地址和启停
+在仓库根目录运行以下命令。第一条适合前台测试，已有后台服务时跳过。
 
-- 地址为 `https://设备名.网络名.ts.net`，HTTPS 证书由 Tailscale 管理。保留设备身份和名称时，正常重启不会重新分配临时地址。
-- 删除设备、切换账号、改名后需要停止网关，重新检测并保存。原手机地址可能需要更新。
-- 入口随网关启动和停止；只退出控制面板并保留网关时，入口也保留。
-- 网关不退出 Tailscale，不执行 `serve reset`、`tailscale down` 或 `logout`。本项目创建的前台会话在连接进程退出时由 Tailscale 清理。
-- 默认使用 HTTPS 443。被其他 Tailscale 服务占用时不会覆盖，可以改为 8443 或 10000，再检测保存；这时访问地址包含端口。
-- 重启电脑后，Tailscale 需要恢复连接，网关也需要启动。网关的自动启动选项不会替代操作系统或 Tailscale 的登录设置。
+    python3 -B run.py --port 8787
+    sudo tailscale serve --bg --https=443 "unix:$PWD/.local/serve.sock"
+    tailscale serve status
 
-## 网络限制与排查
+手机填写 Serve 显示的 HTTPS 根地址。首次在浏览器批准内嵌 tsnet 节点。之后选择电脑直接进入工作台。连接失败时检查手机节点、私网策略、电脑休眠状态和转发目标。不要把 Serve 转回 8787，该端口只允许本机健康检查。
 
-Funnel 使用 Tailscale 公网服务，存在带宽限制，不保证国内蜂窝网络速度。固定域名解决地址变化问题，不能代替线路实测。Funnel 的内建 HTTPS 入口限定为 `.ts.net`，不直接支持自定义域名。
+## Linux 开机自启
 
-| 提示 | 处理 |
+在用户服务目录创建 bridge-private.service，替换项目绝对路径。Tailscale 由系统服务维护。Serve 的后台转发独立持久化。
+
+    [Unit]
+    Description=Bridge private gateway
+    StartLimitIntervalSec=0
+    [Service]
+    WorkingDirectory=/absolute/path/to/codex-mobile-bridge
+    ExecStart=/usr/bin/python3 -B run.py --port 8787
+    Restart=on-failure
+    RestartSec=10
+    UMask=0077
+    [Install]
+    WantedBy=default.target
+
+启用服务并验证状态。
+
+    systemctl --user daemon-reload
+    systemctl --user enable --now bridge-private.service
+    sudo loginctl enable-linger "$USER"
+    systemctl --user is-active bridge-private.service
+    curl --fail http://127.0.0.1:8787/api/health
+
+网关核验 Unix 对端是本机 root 身份的 tailscaled，拒绝 Funnel、非私网地址和错误来源。每次访问都要经过 Serve。会话 Cookie 绑定私网来源地址，写操作继续校验 Origin 和 CSRF。旧网关的账号登录和扫码接口已停用，旧配置文件不再用于登录。各业务客户端仍按原账号和会话归属核验。保留本机历史数据，不要上传 `.local/` 目录。
+
+### 可选的重启排队
+
+需要缩短重启时新连接的中断窗口时，可让用户级 systemd 持有 Unix 监听套接字。在同一用户服务目录创建 `bridge-private.socket`。路径必须与网关实际配置目录和 Serve 目标一致。
+
+    [Unit]
+    Description=Bridge private listener
+    [Socket]
+    ListenStream=/absolute/path/to/codex-mobile-bridge/.local/serve.sock
+    SocketMode=0600
+    DirectoryMode=0700
+    Accept=no
+    RemoveOnStop=yes
+    [Install]
+    WantedBy=sockets.target
+
+在同名 `bridge-private.service` 的 `[Unit]` 内加入以下依赖。
+
+    Requires=bridge-private.socket
+    After=bridge-private.socket
+
+仅在维护窗口迁移。先核对健康检查端口与套接字的占用进程、运行中的任务、配置目录权限和 Serve 转发目标。确认可中断后停止原服务，确保原监听已退出，再重新加载配置并启用 socket。不要让两个进程分别绑定同一路径。
+
+    systemctl --user daemon-reload
+    systemctl --user enable --now bridge-private.socket
+    systemctl --user start bridge-private.service
+    systemctl --user is-active bridge-private.socket bridge-private.service
+    curl --fail http://127.0.0.1:8787/api/health
+
+再从获准设备验证实际工作台。日常只重启 service，保留 socket。新连接可在队列和客户端超时范围内等待，已有连接仍需重建。仅停止 service 时新访问可再次启动它。完整停用要同时停止 socket 和 service，并按需禁用两者。回退到手动监听前还需移除上述依赖并重新加载配置。
+
+## 更新工作台与重启网关
+
+只更新鸿蒙 ArkUI 界面时，按[覆盖安装说明](../mobile/harmony/INSTALL.md)安装 HAP 即可。浏览器、Android 与 iOS 使用由电脑提供的 Web 工作台。[资源加载器](../bridge/api/assets.py)在进程启动时读取 `web/assets.json`。更改网关运行代码或 Web 资源清单时，在授权范围内核对影响后重启对应实例。
+
+**重启会清除临时侧聊并结束网关托管的终端。** 收起右栏只隐藏视图。重启前保存需要保留的内容，检查运行任务和未完成的写入。
+
+1. 用 `systemctl --user show bridge-private.service -p MainPID -p WorkingDirectory` 核对进程与工作目录。检查本机健康检查端口、Unix 套接字和 `tailscale serve status` 的转发目标是否属于同一工程。
+2. 在仓库根目录查询[重启影响](../bridge/app/service.py)。下列只读命令适用于默认数据目录，仅输出任务类别。查询失败时先排查原因。
+
+   ```sh
+   python3 -B - <<'PYTHON'
+   from pathlib import Path
+   from bridge.app.lifecycle import request_pairing
+   impact = request_pairing(Path('.local').resolve(), {'action': 'restart-impact'})
+   print(list(impact))
+   PYTHON
+   ```
+
+3. 有受影响的任务时，先等待完成或确认哪些内容可以中断。执行前再次核对实例和影响范围。以下命令适用于用户级 systemd 服务，已启用的 socket 保持运行。
+
+   ```sh
+   systemctl --user restart bridge-private.service
+   systemctl --user is-active bridge-private.service
+   curl --fail http://127.0.0.1:8787/api/health
+   tailscale serve status
+   ```
+
+4. 确认进程号与健康检查返回的实例标识已更新，Serve 仍转发到预期套接字，Funnel 仍关闭。随后在已授权设备重新加载工作台，核验新界面和最新消息。
+
+## 连接恢复与排查
+
+手机内嵌 tsnet 只连接所选电脑的 HTTPS 443。鸿蒙退后台时关闭代理和业务流，已就绪节点可随进程保留。回前台检查同一目标和路由，探测失败或进程被回收时重新建连。已核验的本机内容可继续阅读，写入要等在线身份和会话核验。发送、授权或停止时断线，请先查原会话与任务状态，避免重复提交。
+
+| 现象 | 先检查什么 |
 | --- | --- |
-| 未找到客户端 | 安装官方 Tailscale，重新检测；macOS 支持应用目录和 Homebrew，Windows 支持标准安装目录，Linux 支持 PATH/标准目录 |
-| 等待登录或网络权限 | 打开 Tailscale，完成登录和系统网络授权 |
-| 等待 HTTPS/Funnel 授权 | 点击继续授权，完成官方页面操作 |
-| 首次授权后公网找不到域名 | 公网 DNS 记录最多可能需要 10 分钟传播；电脑上的 MagicDNS 可先解析到私有地址，仍需用手机蜂窝网络核验公网访问 |
-| 端口被其他服务使用 | 选择其他支持的 HTTPS 端口，不需要重置已有 Tailscale 配置 |
-| 账号或设备地址变化 | 停止网关，检测当前账号，再保存 |
-| 入口启动但检测失败 | 检查 DNS、证书、Funnel 授权和公网线路；不要跳过 TLS 或关闭网关验证 |
+| 首次授权后仍连接不上 | 回到应用，确认手机节点已获批准，保存的地址与 Serve 显示的 HTTPS 根地址一致，设备策略允许访问该主机的 443 端口。 |
+| 电脑健康检查正常，手机打不开 | 本机健康检查只覆盖网关进程。用 `tailscale serve status` 核对 Unix 套接字目标，再检查电脑是否休眠、手机节点是否在线。 |
+| 切网后列表可见，聊天不更新 | 缓存内容不能证明在线。保持应用在前台，检查是否能刷新列表并读到最新消息。若仅某个会话异常，再检查原桌面客户端或业务 SSH 目标。 |
+| 同一设备有时快、有时慢 | 在手机实际访问时用电脑上的 `tailscale status` 查看对应节点，分别记录直连和 DERP 中继。节点离线或只有探测结果时，不能据此判断业务流量路径。 |
 
-[Serve 官方说明](https://tailscale.com/docs/features/tailscale-serve) · [Funnel 官方说明](https://tailscale.com/docs/features/tailscale-funnel)
+排查无需开启 Funnel、公开端口或关闭证书校验。分享诊断信息前请移除私网域名、设备地址、授权链接和聊天内容。具体超时与测试范围见[私网链路与验证记录](architecture/private-link.md)。

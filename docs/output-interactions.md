@@ -1,6 +1,6 @@
 # 回复中的审查与引用
 
-Web 和手机 App 共用回复渲染与编辑区。Codex 的桌面、CLI、SSH 和 WSL 接入，以及 Claude、DSH，均使用当前会话的账号与工作区范围。
+浏览器、Android 与 iOS 共用 Web 回复渲染和编辑区。鸿蒙的整轮复制与引用遵循[原生规则 A15](frontend-maintenance.md#主聊和侧聊)。Codex 的桌面、CLI、SSH 和 WSL 接入，以及 Claude、DSH，均使用当前会话的账号与工作区范围。
 
 ## 审查意见与后续操作
 
@@ -28,7 +28,7 @@ Mermaid 图表继续支持预览、源码复制和全屏缩放。
 
 # Reviews and quotes in replies
 
-The web client and mobile apps share reply rendering and the composer. Codex Desktop, CLI, SSH and WSL connections, Claude and DSH retain the current chat's account and workspace scope.
+The browser, Android and iOS clients share reply rendering and the composer. Codex Desktop, CLI, SSH and WSL connections, Claude and DSH retain the current chat's account and workspace scope.
 
 Complete `::code-comment{…}` directives appear as review cards with priority, title, explanation, file and line numbers. Code examples and incomplete directives remain readable source. Review source can be copied.
 

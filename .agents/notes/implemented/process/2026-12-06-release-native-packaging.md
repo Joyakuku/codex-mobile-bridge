@@ -32,4 +32,4 @@ Status: implemented
 
 安装包不再携带用于调试的原生信息，内部 ABI 也不作为动态接口暴露；代价是发布二进制的现场符号化能力降低。未来增加跨动态库入口必须明确调整导出白名单，不能恢复全量导出。桌面多平台产物仍由对应平台构建，远端产物在托管 runner 汇总验证。
 
-最终 Mach-O 审计保留 Apple strip 明确插入的 `N_OPT radr://5614542` 兼容标记，只豁免精确类型、名称和值，不将其误报为残留调试信息；其余调试节与符号继续检查。[Apple cctools源码](https://github.com/apple-oss-distributions/cctools/blob/main/misc/strip.c)解释该占位符避免间接符号使用索引0。发布候选的实测结果与待验收项见[本地候选清单](../../../../docs/preview3-release-candidate.md)。
+最终 Mach-O 审计保留 Apple strip 明确插入的 `N_OPT radr://5614542` 兼容标记，只豁免精确类型、名称和值，不将其误报为残留调试信息；其余调试节与符号继续检查。[Apple cctools源码](https://github.com/apple-oss-distributions/cctools/blob/main/misc/strip.c)解释该占位符避免间接符号使用索引0。现行发布流程见[桌面更新说明](../../../../docs/desktop-updates.md)。

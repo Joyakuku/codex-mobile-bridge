@@ -5,6 +5,10 @@ description: Use when a change is non-trivial by DSH standards (behavior, archit
 
 # Write Notes Like DeepSeek
 
+## 本仓库适用范围
+
+先查[项目规则](../../../AGENTS.md)和[现行文档](../../../docs/README.md)。笔记记录决策理由、替代关系与验证边界。旧版本步骤和历史授权只适用于当次工作。现行使用指南只在所属文档维护，笔记链接到它。校验从仓库根目录运行 `npm run verify-notes`。
+
 > 方法提炼自 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的工程实践。聊天里的 Agent 负责拆任务、排计划；本 Skill 只做一件事：为什么这样改、放弃了什么、怎么证明改对了，都留在一处，给下一个改这段代码的人用。
 
 ## 红线：先判要不要写，再谈怎么写
@@ -131,12 +135,9 @@ Status: <状态>
 - **方案被新决策完全取代** → 新 Note 接管并写入旧篇全部独特理由/备选/后果/验证缺口；入站链接改完后，能删则删，不能删（旧篇仍有独立杠杆）再 `archive-agent-note.ts`。指针写在新笔记里，不写进归档篇。
 - **免写场景**：见文首红线——快速返回清单里的，直接提交代码。
 
-**交互协议（向用户提问时）：**
+**需要用户决策时**
 
-1. **先分 facts 和 decisions**：环境里查得到的事实（代码、笔记树、rg）自己查完再问；只有真正要拍板的取舍才占用用户时间。
-2. **一轮全抛**：所有待拍板的问题编号列出，每题独立一行给推荐答案 `➡️ <推荐>`；用户按编号批量应答（"1 yes，2 第二个选项"），不挤牙膏、不来回试探。
-3. **收敛靠确认门，不靠题数上限**：落笔/动手前复述全部决定，用户确认达成共识后再执行——复述中被默认掉的任何一点，用户在确认时纠偏；没确认不动手。
-4. **开放决策超过五个是信号，不是配额**：说明这次改动太大——拆成多篇笔记，或先交 proposed 草稿走评审，别在一次对话里硬塞。
+先查源码、现行文档和决策笔记。已有明确授权和设计结论时直接执行。普通实现选择由开发者按项目约束处理，只对仍缺少授权或确实影响目标的决定集中提问。需要确认的操作等到明确回复后执行，其他独立工作可以继续。
 
 > 判定细则见 `references/when-to-write.md`，归档与删除见 `references/archiving.md`。
 
@@ -144,42 +145,23 @@ Status: <状态>
 
 - `## Consequences` 同时写**代价和收益**，不是只写"放弃了什么"。
 - 自由节（package 拓扑、wire 契约、schema 等）放在 `Decision` 与 `Alternatives` 之间，保持可检索的机制名与 `must / may / never` 时序强调。
-- 跨 Note 引用用相对 Markdown 链接 `[topic](../../implemented/architecture/2026-…-….md)`，不要裸数字，以便机械可校验。
+- 跨笔记引用使用相对 Markdown 链接，指向真实文件，便于自动校验。
 - 宿主若已有此惯例，可在核心入口留一行 `// Note: ... 见 .agents/notes/...`；不是门禁。决定被取代时，这些注释是要同步的代码清单。
 - 文风与去推导痕迹见 `references/prose-checklist.md`；简化机会见 `references/simplification-checklist.md`。
 - 写完后过一遍 `references/quality-gate.md` 的语义自检，只向用户报**缺口和写得好的地方**（≤5 行），缺口给具体修法。结构靠脚本，意思靠人点头。
 
 ## 6. 校验与运维命令
 
-在仓库根目录直接运行（已配置 npm script 时）：
+本仓库已配置 `npm run verify-notes`。在仓库根目录运行，依次校验笔记目录与链接、格式、归档封印。修改笔记后执行此检查。需要排查单项或执行归档时，直接使用本 Skill 的脚本。
 
 ```sh
-npm run verify-agent-note-tree     # 目录合法性、分类、文件名、笔记间相对链接
-npm run verify-agent-note-format   # 头块、状态、必备节、备选方案、implemented 禁用提案标题
-npm run verify-archived            # 归档封印：头部布局、manifest 哈希、只增不改（无 git 自动降级）
-npm run verify-notes               # 以上三线串跑（CI 用这个）
-npm run archive-agent-note -- <path> [--superseded-by <新笔记>]  # 一键归档；可选在新笔记插入互链 + 入站死链报告
-npm run check-anchors              # 软报告：若代码里有 // Note: 锚点，做双向体检；不当 CI 门
-npm run init-board                 # 生成 ~69KB 轻量看板 board.html（日常开发推荐）
-npm run bundle-board               # 打包内嵌全量数据的自包含 demo.html
-```
-
-脚本位于本 Skill 的 `scripts/`，从**宿主项目根目录**调用，默认检查当前目录下的 `.agents/notes/`。先根据已加载的 `SKILL.md` 路径确定 Skill 位置，不要假定宿主根目录存在 `scripts/`，也不要切换到 Skill 目录执行。安装不会自动配置宿主的 npm scripts。
-
-写完或改完任何笔记后必须运行验证：有 npm script 用 `npm run verify-notes`，没有就用下方 `npx tsx` 命令——不得以「未配置校验入口」为由跳过。
-
-项目级安装到 `.agents/skills/` 时，可直接执行：
-
-```sh
+npm run verify-notes
 npx tsx .agents/skills/write-notes-like-deepseek/scripts/verify-agent-note-tree.ts
 npx tsx .agents/skills/write-notes-like-deepseek/scripts/verify-agent-note-format.ts
 npx tsx .agents/skills/write-notes-like-deepseek/scripts/verify-archived-agent-notes.ts
-npx tsx .agents/skills/write-notes-like-deepseek/scripts/build-board.ts --init board.html "项目决策看板"
 ```
 
-安装到 `.claude/skills/` 或全局目录时，用实际 Skill 路径替换上述前缀。看板打包参数为 `--bundle <notes目录> <输出.html> "名字"`；参数与免疫规则见 `references/verification.md`。
-
-团队可将本 Skill 的 `templates/verify-notes.yml` 复制到宿主仓库 `.github/workflows/verify-notes.yml`，调整为实际安装路径，并将项目级 Skill 文件一起提交；模板在 Skill 目录内不会执行。可在 `CONTRIBUTING.md` / PR 模板加一句「重要改动必带一篇笔记」。
+归档前先查[归档规则](references/archiving.md)。辅助脚本参数见[校验说明](references/verification.md)。上游模板只供维护者参考。
 
 ## References
 

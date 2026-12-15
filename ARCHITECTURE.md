@@ -1,10 +1,12 @@
 # 实现说明
 
+本分支只部署 [Linux 私网网关](docs/tailscale.md)。文中的其他系统、桌面控制器和客户端协议说明兼容实现与各自的边界。Windows / macOS 平台代码不能替代 Linux 的 Serve 对端核验。
+
 代码目录、修改入口及平台边界见 [开发架构与修改导航](docs/architecture/README.md)。本文继续记录运行机制和安全约束。
 
 ## 目标与执行边界
 
-手机网页控制 Codex App 聊天，并可在已保存项目中新建空聊天。Codex 页面内的 WSL 接入支持直接创建及恢复原生线程；明确创建或继续时可用已安装 Codex 的原生 daemon start 启动共享服务。网关不替换已有执行器或聊天。APP 来源聊天的执行与审批操作绑定 `hostId + conversationId + ownerClientId`，由 App 中相应 owner 执行；CLI 来源直接使用所选主机和配置的原生 CLI。重命名是独立的元数据操作，使用所选主机的短期官方运行时调用 `thread/name/set`，不加载执行任务、不调用 `turn/start`，也不改变 provider、认证或审批策略。
+移动端和 Web 按实际能力操作 Codex App 聊天，并可在已保存项目中新建空聊天。Codex 页面内的 WSL 接入支持直接创建及恢复原生线程；明确创建或继续时可用已安装 Codex 的原生 daemon start 启动共享服务。网关不替换已有执行器或聊天。APP 来源聊天的执行与审批操作绑定 `hostId + conversationId + ownerClientId`，由 App 中相应 owner 执行；CLI 来源直接使用所选主机和配置的原生 CLI。重命名是独立的元数据操作，使用所选主机的短期官方运行时调用 `thread/name/set`，不加载执行任务、不调用 `turn/start`，也不改变 provider、认证或审批策略。
 
 默认继承已有会话的设置。显式选择模型时更新 `model`、`effort` 或速度档位。账号切换是独立的全局操作：仅桌面端添加凭据，双端选择已保存接入，退出官方桌面后替换本机认证及默认 provider，再启动核验。已有聊天的 provider 和审批策略不直接迁移；详情见 [账号与接入](docs/account-switching.md)。
 
@@ -90,7 +92,7 @@ Windows 使用 CPython 标准库 `_winapi` 的 overlapped I/O 读取原始字节
 
 桌面分页快照只含最近若干轮时，展示层按首个重合 turn ID 保留保存历史的前缀，再接上实时内容；完整快照仍具有最终权威，可正确反映回退或删除。此合并不改变原生 patch 基础，也不从保存历史推断新的待授权请求。
 
-局域网默认使用 SSE，Cloudflare Quick Tunnel 使用有登录校验的长轮询；SSE 连续失败后也会回退。切换聊天时用代次标识排除旧连接回包，浏览器草稿和 Skill 选择按主机与会话隔离。
+私网优先订阅变更，兼容旧网关的轮询回退。切换聊天时用代次标识排除旧连接回包，浏览器草稿和 Skill 选择按主机与会话隔离。
 
 ## 消息与审批
 
@@ -116,19 +118,19 @@ Windows 自动发现用户目录中的 App 运行时、常见安装目录、MSIX
 
 ## HTTP 与文件
 
-账号密码采用 PBKDF2-HMAC-SHA256，登录 Cookie 使用 HttpOnly、SameSite，HTTPS 入口加 Secure。Host 必须在允许列表；提供 Origin 的请求须与当前 Host 的协议和完整域名／端口对应，写操作还需 Origin 与 CSRF 令牌。不能仅因 Host 与 Origin 各自在允许列表，就接受二者交叉配对。
+设备绑定 Cookie 使用 HttpOnly、SameSite 和 Secure。Host 必须在允许列表；提供 Origin 的请求须与当前 Host 的协议和完整域名／端口对应，写操作还需 Origin 与 CSRF 令牌。不能仅因 Host 与 Origin 各自在允许列表，就接受二者交叉配对。
 
-HTTP 监听队列显式设为 128，以容纳 HTTPS 代理将首屏资源集中转发到本机时的连接突发；各监听器共享的 48 个活动连接上限保持不变。GET 不读取请求体，遇到分块编码或非零／无效长度时在响应后关闭连接，避免 Cloudflare 转发的空分块结束标记被当作下一条请求。无请求体的 GET 仍支持连接复用，写操作仍拒绝分块请求体。
+HTTP 监听队列显式设为 128，以容纳 HTTPS 代理将首屏资源集中转发到本机时的连接突发；各监听器共享的 48 个活动连接上限保持不变。GET 不读取请求体，遇到分块编码或非零／无效长度时在响应后关闭连接，避免空分块结束标记被当作下一条请求。无请求体的 GET 仍支持连接复用，写操作仍拒绝分块请求体。
 
 聊天内容、事件流、长轮询和附件接口均需要登录。文件访问仅允许当前聊天引用的本地工作目录或 visualizations 文件，并校验解析后的真实路径及大小。远端文件不映射到 本机文件系统。
 
 ## 模块
 
-桌面控制器通过白名单 Electron IPC 调用 `desktop.py` 的独立 JSON 工作进程；网关启停、更新和访问范围配置不监听网络。网络恢复布尔开关独立保存在 network-adaptation.json，通过本地控制通道及已登录且启用密码保护的 /api/network-adaptation 修改；写入沿用 Host、Origin、CSRF 校验，不提供网卡或域名范围修改。PushPlus 全局配置与测试允许通过手机 HTTP 操作，必须经过 Host、Origin、登录及写入 CSRF 校验，仅接受 PushPlus 字段，不返回 Token。该配置影响整个网关的关注聊天，不按登录设备隔离。打包版本执行随包提供的 PyInstaller 运行时，网关以独立后台进程运行，退出控制器不会停止网关。Windows 使用 NSIS 安装包或完整 ZIP 目录，避免临时自解压目录随控制器退出被删除而破坏后台运行时。
+桌面控制器通过白名单 Electron IPC 调用 `desktop.py` 的独立 JSON 工作进程；网关启停、更新和访问范围配置不监听网络。网络恢复布尔开关独立保存在 network-adaptation.json，通过本地控制通道及通过设备身份核验的 /api/network-adaptation 修改；写入沿用 Host、Origin、CSRF 校验，不提供网卡或域名范围修改。PushPlus 全局配置与测试允许通过手机 HTTP 操作，必须经过 Host、Origin、登录及写入 CSRF 校验，仅接受 PushPlus 字段，不返回 Token。该配置影响整个网关的关注聊天，不按登录设备隔离。打包版本执行随包提供的 PyInstaller 运行时，网关以独立后台进程运行，退出控制器不会停止网关。Windows 使用 NSIS 安装包或完整 ZIP 目录，避免临时自解压目录随控制器退出被删除而破坏后台运行时。
 
 Windows `desktop/shell/tray.cjs` 管理托盘状态、手机地址和两种退出动作；仅显式停止才调用网关的协作停止协议。主窗口关闭时隐藏，第二次启动恢复原窗口；退出前销毁托盘并允许窗口关闭。状态请求合并，菜单操作避免重复提交；停止失败保留控制器并显示错误。macOS 使用同一菜单提供菜单栏入口，关闭控制面板后仍可从菜单栏或 Dock 重新打开。登录自启动由用户在高级设置中启用：Windows/macOS 使用系统登录项，Linux 已安装的桌面包使用用户 XDG autostart；AppImage 注册原始文件路径，不注册临时挂载目录。Windows/macOS 登录启动隐藏控制面板，Linux 保持窗口可见。启用登录自启动同时启用网关自动启动；关闭登录项保留后者。
 
-网关停止使用带随机实例令牌的本地控制文件，由服务主动调用 `shutdown`，再关闭隧道、IPC 和 HTTP。`stop.py --config` 与启动配置对应，不依赖 Unix 信号或 Windows PID 强制终止。文件统一使用 UTF-8；Windows 权限继承目录 ACL。
+网关停止使用带随机实例令牌的本地控制文件，由服务主动调用 `shutdown`，再关闭 IPC 和 HTTP。`stop.py --config` 与启动配置对应，不依赖 Unix 信号或 Windows PID 强制终止。文件统一使用 UTF-8；Windows 权限继承目录 ACL。
 
 | 模块 | 职责 |
 | --- | --- |
@@ -141,37 +143,16 @@ Windows `desktop/shell/tray.cjs` 管理托盘状态、手机地址和两种退�
 | `bridge/features/sessions/model.py` | 历史和请求的规范化 |
 | `bridge/clients/codex/catalog.py` | 模型与 Skill 元数据 |
 | `bridge/features/sessions/create.py` | 创建并持久化空聊天，退出辅助运行时，交给桌面接管 |
-| `deploy/nas/` | NAS HTTPS 反代教程及可选 Docker 入口 |
 | `bridge/features/auth/auth.py` / `httpd.py` | 登录、同源校验、HTTP、SSE、轮询 |
 | `bridge/features/workspace/files.py` | 引用文件的范围校验与解析 |
-| `bridge/features/network/tunnel.py` | 临时 HTTPS 隧道生命周期 |
 | `web/` | 手机浏览器界面 |
 | `tests/` | 合成数据与模拟 App IPC 回归 |
 
-## 固定 HTTPS 入口
+## 私网入口与鸿蒙工作台
 
-桌面 `connections` 保存可独立启用的 Quick Tunnel、自有服务器 SSH 和 NAS 配置，局域网监听由 `lan` 控制。`lanInterfaces: null` 表示自动内网地址：只发布非虚拟网卡上的 RFC1918 地址，Parallels/WSL/Docker/VPN 等虚拟网卡和公网地址不会成为入口或通知；数组保存网卡身份，同一网卡 DHCP 地址变化后由网关运行时替换 listener 并同步通知，空数组只保留回环，未选网卡不会自动开放。`lanAddresses` 仅兼容旧配置。各监听器共享同一个认证、配对、通知和会话状态。`localAccess: false` 关闭本机网页入口，回环仅允许无会话信息的私有 `/api/health` 检查和保留 Host 的已授权 HTTPS 隧道；停机关闭全部监听器。地址和默认路由签名需连续 6 秒稳定才应用；旧 HTTP 网卡来源不会跨启动继续信任。临时 Quick Tunnel 在默认路由签名稳定变化后由监视器主动重建并先移除旧来源，公网域名会变化；重建期间旧地址不再返回，新地址就绪后补发通知。旧单入口配置在读取时转换，保存前不改写文件。`bridge/features/network/access.py` 验证地址，生成不含凭据的 Caddy/Nginx Compose 部署包；所有启用的固定 URL 自动加入允许源，第一个启用的固定 URL 优先用于通知链接（显式 clickBase 仍优先）。停用或删除配置时移除对应托管固定源，保留其他手动 HTTPS 源。
+Linux 使用系统 Tailscale Serve 转发至私有 Unix 套接字。网关核验本机对端、HTTPS 主机、私网来源及 Funnel 状态，然后建立设备绑定。TCP 健康检查不提供业务访问。保留 Origin、CSRF、文件及会话权限检查。开发会话的 SSH 不承担入口转发。见[私网决策](.agents/notes/implemented/architecture/2026-12-13-private-only.md)。
 
-`accessMode: external` 只保存用户自管穿透或同机 HTTPS 反代的 `publicUrl`，要求可信 HTTPS 根地址，可包含端口；上游由用户指向电脑网关的实际回环端口。该模式不管理 SSH、frpc 或反代进程，即使 `lan: false`、`localAccess: false` 仍保留受公开 Host 约束的回环上游。跨设备 NAS 继续使用 `nas`，要求启用 LAN 并填写端口匹配、非回环的 `proxyUpstream`。固定入口和扫码前的探测不发送凭据、不跟随重定向、不跳过证书验证；仅核对本次网关实例，不用 `instanceId` 迁移或授予登录凭据。
-
-`bridge/features/network/ssh_tunnel.py` 管理独立 OpenSSH 子进程，复用已有 SSH 目标和身份，以 `-R 127.0.0.1:服务器端口:127.0.0.1:电脑端口` 回程。启用 BatchMode、StrictHostKeyChecking、ExitOnForwardFailure 与保活，不复用 ControlMaster。失败后台退避重连，不阻塞 LAN 服务。各 SSH 配置独立保存状态与日志，状态关联当前网关 PID；服务器 GatewayPorts 应使用 no/clientspecified，不能强制公网绑定。
-
-`/api/auth` 返回非秘密的本次运行 instanceId。固定入口检测仅从本机管理进程请求本机与已保存 HTTPS 地址，核对实例一致，不携带登录凭据，不跟随重定向。配置包导出、剪贴板和入口检测仅经受保护的本机 Electron IPC 提供，手机 HTTP 不提供这些操作。
-
-临时 Cloudflare 握手在后台进行，避免等待外网隧道拖延 LAN 和其他入口的服务。关闭网关时停止各隧道。
-
-`web/shared/i18n.js` 是电脑与手机共享的简体中文 / English 文案表，无外部翻译服务。静态节点通过 data-i18n 标记，动态界面显式翻译；聊天正文、命令、用户输入及外部模型/Skill 描述不进入翻译流程。语言保存在各界面的 localStorage，切换不重载会话或提交表单。日志按源展示最新记录优先，保留多行错误记录的内部顺序。
-
-
-## 一次性扫码登录
-
-`bridge/features/auth/pairing.py` 为每个允许源保存一个有效的内存授权：32 字节随机值的 SHA-256 摘要、随机 ID、5 分钟过期时间与消费状态。刷新替换同源旧授权，消费在锁内完成，正确源且未过期的授权只生成一次标准 12 小时登录会话。网关重启不恢复授权和会话。失败兑换限速独立于密码登录。
-
-签发只走本机 stdio/Electron IPC 与 `GatewayControl` 的私有文件通道：每实例随机 `.pairing-*` 目录，独立请求/响应文件和控制令牌，响应读取后删除、服务正常退出时清理目录。Windows 继承本机目录 ACL；数据目录不能放在共享公共目录。HTTP 没有签发接口。桌面签发前检查地址属于当前显示入口，并从该入口读取 `/api/auth` 核对本机 instanceId；公网探测不携带凭据、不跟随重定向。
-
-Electron 主进程使用 qrcode 本地生成 PNG，渲染器接收图片、授权 ID 与有效期。每张地址卡片的折叠区域独立保留状态，收起撤销、刷新替换、轮询显示已使用/已过期；语言和常规状态刷新不重新签发。
-
-手机首次加载时捕获 `#pair=` 片段并立即通过 `history.replaceState` 清除，随后 `POST /api/pair` 换取 HttpOnly/SameSite Cookie 和 CSRF。兑换要求 HTTP Host 对应的完整 Origin 与授权源一致；HTTPS Cookie 使用 Secure。片段不会作为 HTTP 请求路径或查询串发送，接口也不记录请求体。手机失败时提供原有密码登录入口。二维码仅授予与普通登录相同的访问权限，不绕过 Codex 原生人工确认。
+鸿蒙工作台由 ArkUI 承载，原生服务通过所选电脑的私网通道访问网关。主聊、侧聊分别管理阅读、编辑和操作权限。仅特殊预览与终端按需使用局部 Web。退后台关闭代理监听和业务流，允许系统保留已就绪节点。回前台先探测再验身份。预览只供阅读，不授予在线操作权限。详见[原生开发入口](docs/architecture/harmony-arkts-visual-handoff.md)、[交互规范](docs/frontend-maintenance.md)及[私网生命周期](docs/architecture/private-link.md)。
 
 ## 桌面应用更新
 
@@ -183,7 +164,7 @@ Electron 主进程使用 qrcode 本地生成 PNG，渲染器接收图片、授�
 
 Android 优先直接检查本项目 GitHub Release，查询失败时可通过当前已登录网关查询版本。APK 下载由用户在「下载并安装」后选择手机直连或电脑下载再传送；取消选择不启动下载，下载失败不自动切换路径。下载卡片允许重新选择，暂停后的继续仍沿用原路径。交互取舍见 [下载方式选择记录](.agents/notes/implemented/feature/2026-10-12-android-update-download-choice.md)。`bridge/features/updates/mobile.py` 只接受固定仓库、版本对应的 APK、有效大小和 SHA-256。手机准备请求的版本、大小和摘要须与网关从官方源取得的记录一致；不接受手机指定外部 URL 或磁盘路径。
 
-`GET /api/mobile/update?current=<版本>` 查询版本；带登录和 CSRF 的 `POST /api/mobile/update/prepare` 接受 `{version,size,sha256}`，启动或复用一个后台下载；`GET /api/mobile/update/status/<id>` 返回进度；`GET /api/mobile/update/packages/<id>` 只传送已完成校验的缓存包，并支持 Range/ETag。所有入口要求密码保护的登录会话。共享中继与连接器只放行这些准确的方法和路径，共用同一网关缓存。
+`GET /api/mobile/update?current=<版本>` 查询版本；带登录和 CSRF 的 `POST /api/mobile/update/prepare` 接受 `{version,size,sha256}`，启动或复用一个后台下载；`GET /api/mobile/update/status/<id>` 返回进度；`GET /api/mobile/update/packages/<id>` 只传送已完成校验的缓存包，并支持 Range/ETag。这些入口沿用设备绑定、会话及写入校验。
 
 网关单次最多下载 512 MiB，只并行下载一个包，最多保留两个任务/缓存；闲置超过 24 小时的缓存按需清理。缓存只属于当前网关运行周期。手机取消准备仅停止等待，电脑任务仍可供已登录手机复用。手机和网关各自校验完整 APK；手机安装恢复复用私有已校验文件，不依赖网关持续在线。网关 Cookie 只发往选定网关，不跟随重定向或发送给 GitHub。详细取舍见 [决策记录](.agents/notes/implemented/feature/2026-10-12-gateway-assisted-android-update.md)。
 

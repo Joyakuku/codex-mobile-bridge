@@ -32,3 +32,5 @@ Status: implemented
 
 - [原生持久侧聊](2026-11-07-native-attached-side-chats.md)：部分取代其“新入口不再创建临时会话”决定，原生持久归属、共用界面和不隐式降级约束保留。
 - [共享运行时](../architecture/2026-11-08-codex-shared-runtime-data-deletion.md)：原生持久操作仍要求同一 writer；临时 fork 的独立 child 不替代该要求。
+
+鸿蒙端后续采用[双侧栏与独立侧聊](2026-12-14-assistant-dual-rail.md)，原生归属与生命周期约束继续有效。

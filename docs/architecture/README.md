@@ -1,18 +1,24 @@
 # 开发架构与修改导航
 
-从本页开始找代码。运行机制与协议细节见根目录 [ARCHITECTURE.md](../../ARCHITECTURE.md)；平台修改边界见 [platforms/README.md](../../bridge/platforms/README.md)。本项目按**功能、客户端、操作系统**分别组织，共享业务只保留一份。
+使用与部署见[文档索引](../README.md)。从本页开始找代码。运行机制与协议细节见根目录 [ARCHITECTURE.md](../../ARCHITECTURE.md)；平台修改边界见 [platforms/README.md](../../bridge/platforms/README.md)。本项目按**功能、客户端、操作系统**分别组织，共享业务只保留一份。
+
+本分支使用 [Linux Tailscale Serve](../tailscale.md)。排查连接时，按[私网链路](private-link.md)区分节点启动、拨号、身份核验、订阅和消息读取。其他系统的目录描述平台代码与兼容测试。Linux 以外的网关在具备等价的对端核验前拒绝启动。
+
+## 鸿蒙原生工作台
+
+修改页面先读[前端维护规范](../frontend-maintenance.md)，再按[原生开发入口](harmony-arkts-visual-handoff.md)定位 ArkTS 页面与服务。原生工作台和普通消息不依赖 Web 工作台。核对结果时看[能力与缺口](harmony-native-coverage.md)及[真机对照](harmony-visual-progress.md)。
 
 ## 先判断要改什么
 
 | 需求 | 首先查看 | 需要联动时再看 |
 | --- | --- | --- |
 | Windows 客户端安装路径、进程、启动和退出 | `bridge/platforms/windows/` | `bridge/clients/discovery.py`、`desktop_app.py`、`lifecycle.py` |
-| Codex 页内 APP / CLI / WSL 接入与 Magpie | `bridge/features/endpoints/`、`bridge/clients/manager.py`、`bridge/platforms/windows/wsl.py` | `web/features/clients/client-navigation.js`、[使用说明](../wsl-codex.md)、[验证记录](windows-wsl-validation.md) |
+| Codex 页内 APP / CLI / WSL 接入与 Magpie | `bridge/features/endpoints/`、`bridge/clients/manager.py`、`bridge/platforms/windows/wsl.py` | `web/features/clients/client-navigation.js`、[使用说明](../wsl-codex.md) |
 | macOS 屏保、辅助功能、Claude 原生助手 | `bridge/platforms/macos/claude.py`、`claude-helper.swift` | `bridge/clients/claude/setup.py` |
 | Ubuntu 安装发现、桌面启动和 IPC | `bridge/platforms/linux/`、`platforms/posix/` | [Linux 说明](../linux.md) |
 | 本机 Linux Codex 权限能力、侧边聊天权限确认 | `bridge/features/sessions/linux_permissions.py`、`linux_side_chat.py` | `bridge/clients/codex/catalog.py`、`web/features/chat/permissions.js` |
-| 某个客户端的消息、权限、模型、账号 | `bridge/clients/codex/`、`claude/`、`deepseek/` | `bridge/clients/manager.py`，对应 Web 功能模块 |
-| 登录、配对、可信手机 | `bridge/features/auth/` | `bridge/api/httpd.py`，`mobile/` 的原生持久化 |
+| 某个客户端的消息、权限、模型、账号 | `bridge/clients/` 下对应的客户端目录 | `bridge/clients/manager.py`，对应 Web 功能模块 |
+| 设备绑定与业务会话 | `bridge/features/auth/` | `bridge/api/httpd.py`，`mobile/` 的原生持久化 |
 | Codex 账号切换、API、额度、模型列表 | `bridge/features/accounts/` | `bridge/clients/desktop_app.py`，`web/features/accounts/` |
 | 本机 CLI 接入保存、选择与核验 | `bridge/features/accounts/cli_access.py`、`cli_sync.py` | `bridge/clients/claude/cli_session.py`，`web/features/accounts/cli-access.js` |
 | CLI 原生接入与 SSH 发现 | `bridge/clients/codex/app_server.py`、`cli_session.py`、`remote.py` | `features/sessions/store.py`、`app/service.py`；[接入边界](../codex-cli.md) |
@@ -20,21 +26,22 @@
 | 各接入的新建项目、目录浏览与登记 | `bridge/features/sessions/create.py`、`projects.py`、`bridge/clients/manager.py` | `web/shared/project-picker.js`、[新建项目聊天](../project-chats.md) |
 | 新建聊天的模型、思考强度与同账号缓存 | `bridge/features/sessions/creation_models.py`、`bridge/features/accounts/models.py` | `web/shared/creation-model-picker.js`；原生首条输入配置仍归各客户端适配器 |
 | 共用会话菜单、原生改名与项目、Bridge 显示分类 | `web/features/chat/session-menu.js`、`bridge/features/sessions/organization.py`、`display_metadata.py` | `app/service.py`、`features/endpoints/wsl.py`；`sessions/store.py` 读取原生项目归属 |
-| 文件、图片、上传下载、Git | `bridge/features/workspace/` | `web/features/workspace/`、`web/shared/image-viewer.js` |
+| [文件、图片、上传下载](file-actions-and-client-usage.md)、Git | `bridge/features/workspace/` | `web/features/workspace/`、`web/shared/image-viewer.js` |
 | 源码高亮、PDF/HTML 预览与全屏、目录返回 | `web/features/workspace/` | `bridge/api/html_preview.py`、`httpd.py`、原生手机导航；[模块约定](../../web/README.md#文件阅读模块) |
-| 聊天与 Markdown 文件中的 Mermaid 图表、源码和全屏 | `web/shared/mermaid-*.js`、`markdown.js` | `bridge/api/mermaid_render.py`、中继与 iOS 子页面导航；[模块约定](../../web/README.md#mermaid-preview) |
-| Codex 聊天内 visualize 交互图表 | `web/shared/visualize*`、`bridge/features/workspace/visualize.py` | `bridge/api/visualize.py`、`app/service.py`、中继及 Android/iOS 预览导航 |
+| 聊天与 Markdown 文件中的 Mermaid 图表、源码和全屏 | `web/shared/mermaid-*.js`、`markdown.js` | `bridge/api/mermaid_render.py`、iOS 子页面导航；[模块约定](../../web/README.md#mermaid-preview) |
+| Codex 聊天内 visualize 交互图表 | `web/shared/visualize*`、`bridge/features/workspace/visualize.py` | `bridge/api/visualize.py`、`app/service.py`、Android/iOS 预览导航 |
 | Claude 手动额度与成功查询快照 | `bridge/clients/claude/accounts.py` | `web/features/accounts/client-accounts.js`；[决定与边界](../../.agents/notes/implemented/bug-fix/2026-10-12-keychain-access-and-manual-quota.md) |
 | 终端会话与命令 | `bridge/features/terminals/manager.py` | `bridge/platforms/windows/terminal.py`、`posix/terminal.py` |
-| 通知、后台巡检、事件游标 | `bridge/features/notifications/` | `desktop/features/notifications/`，`mobile/android/`、`mobile/ios/`；[云通知与本地审批](../cloud-relay.md) |
-| 局域网、域名、SSH、Tailscale、中继连接 | `bridge/features/network/` | `desktop/features/connections/`，旧独立服务 `relay/`；[hosted/selfhost 加密云接入](../cloud-relay.md) |
+| 通知、后台巡检、事件游标 | `bridge/features/notifications/` | `desktop/features/notifications/`，`mobile/android/`、`mobile/ios/`；[私网连接与通知](../tailscale.md) |
+| 鸿蒙内嵌 Tailscale 与 Linux 私网自启 | `mobile/harmony/tsnet/`、`mobile/harmony/entry/src/main/ets/services/PrivateNetwork.ets` | `cpp/private_net.h`、`GatewayHttp.ets`、`scripts/prepare-harmony.py`、[架构记录](../../.agents/notes/implemented/architecture/2026-12-13-harmony-tsnet.md)、[部署](../tailscale.md#linux-开机自启) |
+| 私网设备认证 | `bridge/api/tailnet.py`、`bridge/api/httpd.py` | [部署](../tailscale.md) |
 | 网关更新或 Codex 更新 | `bridge/features/updates/` | `desktop/features/updates/`、签名与构建脚本 |
 | 共享聊天功能、应用切换 | `web/features/chat/`、`web/features/clients/` | `web/shell/` |
 | 窄屏、横屏、宽屏分屏 | `web/layouts/` | 工作台自身标签/草稿状态仍归 `web/features/workspace/` |
-| 浏览器与手机 App 的差别 | `web/hosts/` | `mobile/shared/web/` 共同注入脚本 |
+| 浏览器与 Android / iOS 宿主差异 | `web/hosts/` | `mobile/shared/web/` 共同注入脚本 |
 | Android 原生菜单、返回、下载、通知 | `mobile/android/` | 可选推送壳 `mobile/android-push/` |
 | iOS 原生菜单、导航、下载、通知 | `mobile/ios/` | Xcode 的 Sources/Resources 与 `WebScripts.swift` |
-| HarmonyOS 实验客户端、离线归档与历史传输 | `mobile/harmony/` | `scripts/prepare-harmony.py`、`mobile/shared/web/`；[能力与验证边界](../../mobile/harmony/README.md) |
+| 鸿蒙原生工作台、离线归档与历史传输 | `mobile/harmony/` | `scripts/prepare-harmony.py`、`scripts/build-mobile-harmony.py` · [能力与验证边界](../../mobile/harmony/README.md) |
 | 桌面网关页面与模块排布 | `desktop/shell/`、`desktop/features/` | `desktop/index.html`、`main.cjs`、`preload.cjs` |
 
 ## 目录与职责
@@ -45,26 +52,32 @@ bridge/
   app/                           启停、主服务与功能组装
   api/                           HTTP 路由、请求校验、固定静态资源路由
   features/                      共享业务规则
-    auth/ accounts/ sessions/ workspace/ terminals/
+    auth/ accounts/ clients/ endpoints/ sessions/
+    workspace/ terminals/
     notifications/ network/ updates/
   clients/                       客户端协议与数据格式
-    codex/ claude/ deepseek/
+    codex/ claude/ deepseek/ zcode/ antigravity/
     manager.py                   多客户端配置、读请求合并与写操作记录
     discovery.py                 合并安装、登录、能力与运行状态
     desktop_app.py / lifecycle.py 归属核验与安全启停协调
   platforms/                     与操作系统直接交互
     windows/ macos/ linux/ posix/
   resources.py                   源码/冻结运行时的资源定位
-web/                             Web 与手机共享聊天界面
+web/                             浏览器、Android、iOS 共享聊天界面
   shell/ features/ shared/        共享功能与页面组织
   hosts/                         browser / iOS / Android 宿主适配
   layouts/                       紧凑 / 中等 / 宽屏与容器分屏
 desktop/                         桌面网关外壳及功能页面
 mobile/
-  ios/ android/                  各平台原生壳、扫码、通知、下载
+  ios/ android/                  原生壳、私网授权、通知、下载
   shared/web/                    两端共用、随 App 打包的注入脚本
+  harmony/                       ArkTS / ArkUI 原生工作台、私网授权、归档与局部渲染
+  reference/harmony/             旧整页宿主，仅供对照，不参与鸿蒙构建
   android-push/                  Android 可选推送构建配置
-relay/                           独立中继服务及管理页面
+native/bridge-vnt/               旧 VNT 协议兼容代码
+deploy/                          旧版部署资源，仅供兼容性核对
+site/                            项目介绍与下载页面
+relay/                           保留现有协议和兼容性测试依赖，私网不部署独立服务
 scripts/                         测试、构建、验证和受控烟测入口
 tests/                           Python 与 Node 回归；browser/ 单列浏览器夹具
 ```
@@ -79,18 +92,20 @@ flowchart TD
   Desktop[桌面网关 IPC] --> App[app: 服务组装与生命周期]
   HTTP --> App
   App --> Features[features: 账号 / 会话 / 文件 / 通知等]
-  App --> Clients[clients: Codex / Claude / DeepSeek]
+  App --> Clients[clients: 客户端协议适配]
   Features --> Clients
   Clients --> Platforms[platforms: Windows / macOS / Linux / POSIX]
 ```
 
 ## 顺着一个请求阅读
 
-**Codex 会话发送：**`web/shell/app.js` 组织请求，`api/httpd.py` 验证登录与 CSRF，`app/service.py` 解析会话和原桌面 owner，`clients/codex/ipc.py` 发送受限协议消息，`clients/codex/transport.py` 选择本机的套接字或 Windows 命名管道。消息/审批规范化在 `features/sessions/model.py`，历史在 `store.py`，时间线在 `timeline.py`。
+鸿蒙从 `ConversationInput.ets` 和 `OnlineReader.ets` 等原生模块发起请求，使用 `GatewayHttp.ets` 访问同一私网网关。
+
+**Web 侧 Codex 会话发送**　`web/shell/app.js` 组织请求，`api/httpd.py` 验证登录与 CSRF，`app/service.py` 解析会话和原桌面 owner，`clients/codex/ipc.py` 发送受限协议消息，`clients/codex/transport.py` 选择本机的套接字或 Windows 命名管道。消息/审批规范化在 `features/sessions/model.py`，历史在 `store.py`，时间线在 `timeline.py`。
 
 **Claude/DSH 会话操作：**共享页面模块 `web/features/clients/desktop-sessions.js` 调用 HTTP，`clients/manager.py` 处理客户端启用状态、并发只读合并及写入记录，再调用对应 `adapter.py`。Claude 的 mailbox 与 `connector.js`、DSH 的 `host.mjs` 是实际连接协议边界。某种模型或权限差异应在其客户端适配器内处理。
 
-**新增 Agent 的共用边界：**消息展示、任务状态、附件预览和文件定位优先复用 `web/features/chat/`、`web/shared/` 与 `bridge/features/` 中的现有功能。ZCode Mac Test 接入也遵循这一边界，模型、Skill、提醒与账号事务见 [共享能力记录](../../.agents/notes/implemented/feature/2026-10-31-zcode-shared-capabilities.md)。适配器转换原生数据、报告已核验能力并执行原生操作；共享组件依据能力与规范化数据工作，不按 Agent 名称复制流程。已有共享任务状态入口是 `renderChatProgress`，规则见 [共用原生任务状态提示](../../.agents/notes/implemented/feature/2026-10-29-shared-chat-progress.md)。尚未核验的原生能力必须保留限制，不能由共享层推测实现。
+**新增 Agent 的共用边界**　共享业务和授权归网关。鸿蒙使用原生阅读与工作区组件。Web 端的消息展示、任务状态、附件预览和文件定位优先复用 `web/features/chat/`、`web/shared/` 与 `bridge/features/` 中的现有功能。ZCode Mac Test 接入也遵循这一边界，模型、Skill、提醒与账号事务见 [共享能力记录](../../.agents/notes/implemented/feature/2026-10-31-zcode-shared-capabilities.md)。适配器转换原生数据、报告已核验能力并执行原生操作；共享组件依据能力与规范化数据工作，不按 Agent 名称复制流程。已有共享任务状态入口是 `renderChatProgress`，规则见 [共用原生任务状态提示](../../.agents/notes/implemented/feature/2026-10-29-shared-chat-progress.md)。尚未核验的原生能力必须保留限制，不能由共享层推测实现。
 
 消息排队、旧版未确认记录恢复和各接入支持范围见 [消息管理](../message-management.md)。
 
@@ -98,7 +113,7 @@ flowchart TD
 
 **扫描与启停：**`clients/discovery.py` 调用选中系统的 `discovery.py` 并补充账号、接入和能力信息；`desktop_app.py`/`lifecycle.py` 保留任务及进程归属规则，平台 `desktop.py` 只执行原生查询或启动退出。展示刷新可以共用一次进程清单；关闭、恢复和账号切换必须重新核验。
 
-**客户端启停交互：**`web/features/clients/client-lifecycle.js` 统一 Web、手机和桌面网关的退出选择；客户端页面负责进度与结果展示。`clients/manager.py` 区分关闭接入、正常退出和明确确认的 Windows 强制退出。强制退出不作为正常退出失败后的自动回退，原生实现仍核验目标身份和当前桌面会话。
+**客户端启停交互：**`web/features/clients/client-lifecycle.js` 统一 Web、Android/iOS 和桌面控制器的退出选择；客户端页面负责进度与结果展示。`clients/manager.py` 区分关闭接入、正常退出和明确确认的 Windows 强制退出。强制退出不作为正常退出失败后的自动回退，原生实现仍核验目标身份和当前桌面会话。
 
 **Windows 原生入口：**`platforms/windows/discovery_ext.py` 读取注册安装信息；`session.py` 核验桌面可交互状态；`claude.py` 管理原生助手回执和 profile 发现，`claude-helper.cs` 操作指定窗口；`codex_quit.py` / `codex-quit-helper.cs` 与 `dsh_quit.py` 实现客户端正常退出；`force_exit.py` 负责显式强制退出的进程核验。连接重试、取消和任务规则仍在客户端层，不能移入原生助手。
 
@@ -117,13 +132,13 @@ flowchart TD
 1. 在上表定位业务目录；先阅读已有请求与状态流，优先复用组件。
 2. 若是客户端协议差异，修改对应客户端目录；若是系统调用差异，修改平台目录；HTTP 入口只负责校验与分派。
 3. 保留写入结果未知、不自动重放、任务保护、认证/CSRF、原会话 provider/cwd/owner 等规则。
-4. 更新对应测试和功能说明。改公开请求格式时，检查桌面、Web、Android/iOS 及中继消费者。
+4. 更新对应测试和功能说明。改公开请求格式时，检查桌面、Web、Android/iOS、鸿蒙及相关兼容测试。
 5. 运行范围匹配的测试，再按 [验证说明](../../tests/README.md) 做必要的共同回归。报告静态检查、模拟测试、真实平台测试和打包测试各自的结果。
 
 ## 资源与兼容性
 
 - 外部入口 `run.py`、`desktop.py`、HTTP URL、配置和数据格式保持不变。内部 Python import 已改为新目录，没有旧模块别名层；项目外自写脚本若直接导入旧内部模块，需要参考 [路径对照](path-map.json) 更新。
-- `web/assets.json` 映射单一文件或按声明顺序组合的 CSS 源文件；`bridge/api/assets.py` 的固定白名单决定可公开访问的 URL。新增映射不会自动开放任意文件。中继使用同一映射。
+- `web/assets.json` 映射单一文件或按声明顺序组合的 CSS 源文件；`bridge/api/assets.py` 的固定白名单决定可公开访问的 URL。新增映射不会自动开放任意文件。兼容性测试沿用同一映射。
 - `scripts/gateway-resources.json` 列出必须随网关分发的 SSH 源文件、连接脚本和许可；移动它们时同步清单。CA 证书仍按 TLS 模块的相邻位置分发。
 - 桌面页面直接引用一部分 Web 共享文件，需同时更新 `desktop/index.html` 和 `package.json` 资源清单；不要把磁盘路径改动误用为浏览器公开 URL 改动。
 - 客户端管理页面、顶部切换菜单和底部导航按接入实例 ID 复用，配置内创建的项目与聊天归该实例；详见[共享客户端外壳](../../.agents/notes/implemented/architecture/2026-11-02-shared-client-shell.md)。
@@ -131,21 +146,17 @@ flowchart TD
 - 本机 CLI 接入由网关管理。默认 Codex CLI 与 Desktop 共用原始 `CODEX_HOME`；独立 Codex 客户端复用同一 Bridge、账号管理与聊天组件，以入口 ID 隔离配置目录、账号和远程导航（详见[独立客户端管理](../../.agents/notes/implemented/feature/2026-11-02-independent-codex-management.md)），切换使用账号存储与原生配置核验；Claude Code API 凭据保存在网关私有目录，选择时更新原始 Claude 配置目录中的认证环境项，保留该目录的会话历史与其他设置。
 - 资源路径回归会在无本地 `bridge` 包的隔离 Python 中执行 SSH 源码定义；这不等于真实 SSH、冻结程序或原生助手已验证。
 
-## 本轮保留的边界
+## 模块依赖边界
 
-依赖方向由 `scripts/check-boundaries.py` 和 `tests/test_module_boundaries.py` 自动检查。平台禁止反向依赖；功能和客户端层不得新增应用/HTTP 依赖，provider 不得新增相互引用。既有 22 条边保存在 `dependency-exceptions.json`，每条带文件、符号和原因；新增违规或遗留无效例外都会失败。此门禁控制依赖增长，不代表既有耦合已消失。开发流程见 [CONTRIBUTING.md](../../CONTRIBUTING.md)。
+依赖方向由 `scripts/check-boundaries.py` 和 `tests/test_module_boundaries.py` 自动检查。平台禁止反向依赖；功能和客户端层不得新增应用/HTTP 依赖，provider 不得新增相互引用。既有例外保存在 `dependency-exceptions.json`，每条带文件、符号和原因；新增违规或遗留无效例外都会失败。此门禁控制依赖增长，不代表既有耦合已消失。开发流程见 [CONTRIBUTING.md](../../CONTRIBUTING.md)。
 
-这次整理已经拆出可独立维护的系统实现，重排了功能与客户端模块。`app/service.py`、`api/httpd.py` 和部分页面组织文件仍较大，保留既有业务入口有助于控制回归。后续应沿真实功能需求逐块抽取，避免单纯按行数切文件。
+调整 `app/service.py`、`api/httpd.py` 和页面组织文件时，按实际功能划分职责，保留稳定的业务入口，避免单纯按行数切文件。
 
 一次性命令执行的 `CommandJob` 仍在终端功能模块内保留系统分支，以保持 SSH 源码自包含；桌面 Electron 主进程内也保留窗口/系统菜单的现有分支。目录划分并不意味着所有 `sys.platform`/`process.platform` 判断已消失。移动端已合并共同注入脚本并分离原生资源加载职责；原生控制器仍保留既有导航和安全回调，避免为了目录分类扩大行为改动。
 
-初次整理的归档、可比结果与未验证范围见 [目录重组验证记录](refactor-verification.md)；后续 iOS/Android 与宽窄布局区分见 [界面分层验证记录](surface-verification.md)；Windows 分支整合见 [合并验证记录](windows-integration.md)。
+## Web 宿主与布局
 
-后续 Windows/Linux 实测分支的来源、修改边界和本地回归见 [平台验证分支整合记录](platform-validation-integration.md)。
-
-## 四种访问界面的修改边界
-
-“iOS/Android/浏览器”和“紧凑/中等/宽屏”是独立维度，不维护四份聊天业务代码。手机浏览器仍是浏览器宿主；平板和折叠屏中的 App 可以采用宽屏布局。页面尺寸改变时保留现有会话、草稿、标签、阅读位置和用户分屏选择。
+浏览器、iOS、Android 的宿主身份与窗口尺寸独立。手机浏览器仍是浏览器宿主。平板和折叠屏上的 Web 界面可采用宽屏布局。变更尺寸时保留会话、草稿、标签、阅读位置和分屏选择。鸿蒙原生页面自行管理布局和阅读状态。
 
 - 修改仅 iOS 的行为：从 `mobile/ios/AGENTS.md` 开始；Android 同理。
 - 修改两端共同的原生菜单让位或剪贴板脚本：从 `mobile/shared/AGENTS.md` 开始；源码只存一份，两端构建清单都引用它。

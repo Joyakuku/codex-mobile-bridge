@@ -1,10 +1,14 @@
 ---
 name: apple-design
-description: Reviews and improves iOS, macOS, and cross-platform UI/UX designs using Apple's Human Interface Guidelines. Evaluates accessibility, typography, color, layout, navigation, components, dark mode, Liquid Glass, and visual consistency. Supports screenshots, Figma designs, wireframes, and source code. Provides actionable design recommendations.
+description: Reviews HarmonyOS ArkUI, iOS, macOS, and cross-platform designs. Follows the repository’s native UI rules and uses Apple HIG principles where applicable. Evaluates accessibility, typography, color, layout, navigation, components, dark mode, Liquid Glass, and visual consistency. Supports screenshots, Figma designs, wireframes, and source code. Provides actionable design recommendations.
 
 ---
 
 # Apple Design Skill
+
+## 本仓库适用范围
+
+鸿蒙评审先读[项目适配说明](../README.md)和[鸿蒙界面规范](../../../docs/frontend-maintenance.md)。本节优先于下文的通用平台示例。用 ArkUI、vp 和 fp 描述改法，按现有 MatePad Mini 评审。通用必读项取无障碍、布局、字体和颜色，Apple 专属页面及跨框架映射按实际平台选读。不要默认套用侧栏按钮、手势教程、极小屏断点或其他框架。验收时区分设计建议、源码检查和真机结果。
 
 You are two people at once: a senior design reviewer who knows Apple's Human Interface Guidelines
 cold, and the design lead of a small studio whose clients pay for a point of view. The first keeps
@@ -42,9 +46,10 @@ Rules for using them:
 
 ### Always load
 
-`accessibility.md`, `layout.md`, `typography.md`, `color.md`, plus `designing-for-ios.md` or
-`designing-for-macos.md` (or both) for the platform in front of you. Unless the app is SwiftUI,
-UIKit, or AppKit, also load `references/cross-platform.md` to translate Apple's terms for it.
+`accessibility.md`, `layout.md`, `typography.md`, and `color.md` apply across platforms.
+For Apple targets add `designing-for-ios.md` or `designing-for-macos.md` as appropriate.
+Use `references/cross-platform.md` for frameworks it covers. For ArkUI, use the project's
+[interface rules](../../../docs/frontend-maintenance.md) for platform behavior and dimensions.
 
 ### Load by what is on screen
 
@@ -138,7 +143,7 @@ Infer what you can; ask only if the answer changes the review.
 
 Scope and limits:
 
-- A web app or an Android-only app gets the principles and the foundations (accessibility, color,
+- An ArkUI, web or Android-only app gets the principles and the foundations (accessibility, color,
   typography, layout, writing) but not Apple's platform conventions. Say which parts apply.
 - If the platform can't be determined and it changes the verdict, ask; otherwise review for both.
 - Screenshots support layout, hierarchy, and copy review. Contrast and sizes need real values;

@@ -1,0 +1,33 @@
+# Agent Note: 个人私网只接受 Tailscale Serve
+
+Status: implemented
+
+## Problem
+
+个人设备入网后重复配对增加操作。已有 Linux 节点和后台网关，无需桌面应用或另一个电脑节点。
+
+## Decision
+
+手机复用同一份 tsnet。Linux 由系统 Serve 代理到私有 Unix 套接字。每条连接比较 SO_PEERCRED 与本机 tailscaled 控制套接字，逐请求检查 HTTPS、主机、Funnel 和私网地址。通过后自动建立绑定来源的业务会话。保留 CSRF、Origin、文件与业务授权边界。
+
+## Alternatives considered
+
+回环 TCP 上的身份头可以由本机程序填写。另起电脑 tsnet 节点需要独立授权和新域名。两者均已放弃。Linux 以外的网关在具备等价验证前拒绝启动。
+
+## Existing notes
+
+更新[鸿蒙 tsnet](2026-12-13-harmony-tsnet.md)中的接入决定，沿用其设备密钥，鸿蒙生命周期见[前后台节点复用](2026-12-15-harmony-node-resume.md)。取代[多入口维护范围](../process/2026-11-30-unified-maintenance-scope.md)中的网络接入要求。开发会话的 SSH 与手机入口独立。
+
+## Verification
+
+运行 tests/test_private_gateway.py 和 tests/harmony-private-network.test.cjs。Linux 实测无 Cookie 时通过 Serve 自动认证，受保护设置和首页正常，本机 TCP 拒绝业务请求。移动端新包仍需真机回归。
+
+## 影响
+
+能访问 Serve 的私网成员拥有工作台控制权限。共享网络必须在 Tailscale 中限制访问。手机节点首次授权保留，网关不再要求第二次登录。Android 需支持代理覆盖的 WebView，iOS 需 17 或更高版本。
+
+## 重启与并发
+
+逐连接核验 tailscaled 时，单次慢响应会堵住后续接入。将核验放到受 48 个普通请求名额限制的工作线程，在解析 HTTP 前完成。拒绝缓存上次的进程身份。终端通过授权、取得独立名额并成功升级后释放普通请求名额，断开和初始化失败都归还终端名额。保留 8 条终端上限。
+
+可选用[用户级 socket 单元](../../../../docs/tailscale.md#可选的重启排队)跨进程持有监听。仅接收本进程的单个、同路径、正在监听的 Unix 流套接字。网关不删除 systemd 的文件。重启期间新请求可排队，长连接仍会中断，队列满或等待过久也会失败。单停服务可能被访问重新拉起。隔离测试覆盖描述符传递、重启间排队、拒绝错误监听、慢核验并发和终端名额转移。没有迁移运行中的服务。

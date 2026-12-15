@@ -1,8 +1,6 @@
-# Linux Desktop Support (Experimental)
+# Linux desktop support
 
-v1.3.0 adds experimental Linux integration and native x64/ARM64 packages.
-Native CI validates package installation, GUI startup and isolated gateway behavior.
-Compatibility with a particular Codex desktop version still requires real-device IPC testing.
+The private gateway runs on Linux with [Tailscale Serve and systemd](tailscale.md#linux-开机自启). The desktop controller is optional. Desktop IPC requires the corresponding client to be running. The package and IPC notes below cover different checks.
 
 ## Scope
 
@@ -47,7 +45,7 @@ launch scripts during discovery, and ignores non-executable files and standalone
 `codex` / `claude` CLI binaries. Claude's native Console auto-connection helper
 currently supports macOS and Windows only; Linux reports that limitation.
 
-## CLI access in v2.1.0
+## CLI access
 
 Use Codex CLI and Claude Code locally or through configured SSH hosts. Read saved history, resume closed sessions, create chats in known projects and send replies. Codex supports model/effort, Skills, permissions and Goal controls on compatible native runtimes. Claude Code supports models, permissions, Skills, file uploads, approvals and interrupt.
 
@@ -86,9 +84,8 @@ The build hook rejects missing or mismatched gateway metadata. Outputs go to
 `dist/desktop/Codex-Mobile-Bridge-<version>-Linux-<arch>.deb` and `.AppImage`.
 For x64, electron-builder uses `amd64` in .deb filenames and `x86_64` in
 AppImage filenames. Both ARM64 package formats use `arm64`.
-The existing release workflow collects both architectures and includes these
-files in `SHA256SUMS.txt`. Linux is deliberately excluded from the macOS/Windows
-signed in-app update manifest until a Linux update/recovery strategy is tested.
+The [release verifier](../scripts/release-assets.cjs) checks all four Linux
+packages against both `SHA256SUMS.txt` and the signed desktop update manifest.
 
 To test the local build without installing it over an existing package:
 
@@ -96,12 +93,7 @@ To test the local build without installing it over an existing package:
 ./start-linux.sh
 ```
 
-This opens the compiled desktop with separate preferences and login credentials
-in `.local/linux-preview`; its controller log is `desktop.log` in that directory.
-The directory persists across restarts. Set `CMB_DATA_DIR` to choose another
-location. Start/stop the HTTP gateway using the desktop controls. Its default
-port is 8787; change it in Network settings if another gateway uses that port.
-The original Codex/ChatGPT data remains at its existing location.
+This opens the compiled desktop with separate preferences in `.local/linux-preview`. The controller log is `desktop.log` in that directory. Set `CMB_DATA_DIR` to use another directory. A separate controller profile can still refer to the original Codex data. Check active processes and tasks before starting a gateway. The local TCP port provides health checks only.
 
 The terminal tests use zsh when installed and otherwise exercise Bash with an
 isolated startup file. A minimal Ubuntu desktop does not need zsh for testing.
@@ -131,17 +123,16 @@ directory, not under `/opt`. Closing the Linux control window leaves the
 gateway running. Reopen the App to manage it; click Stop before closing if you
 want the gateway stopped. Linux does not depend on a GNOME tray extension.
 
-In-app updates are disabled for Linux. Stop the gateway and exit the controller
-before installing a newer .deb or replacing the AppImage. Keep the user data
-directory. Do not use the macOS/Windows directory-swap updater for Linux.
+Packaged Linux builds can check for updates and download verified packages.
+The controller opens the system installer for a .deb or shows the downloaded
+AppImage in the file manager. Check active tasks and stop the affected gateway
+before replacing the running installation. Exit the controller, keep the user
+data directory and verify the version after installation. See the
+[update and recovery guide](desktop-updates.md) for the platform differences.
 
 ## Source Mode and Desktop IPC
 
-Source mode needs Python 3.9+ but not npm or Electron:
-
-```sh
-python3 run.py --lan --codex-bin /usr/lib/chatgpt/resources/codex
-```
+Follow the [private gateway instructions](tailscale.md) to start one instance. The local TCP port serves health checks only. Serve forwards private HTTPS traffic to the gateway’s Unix socket. This also applies inside a Linux VM.
 
 Run this in the logged-in desktop session. A headless SSH session may lack the
 display/session bus needed by `xdg-open`. The default Unix socket is
@@ -155,48 +146,8 @@ xdg-mime query default x-scheme-handler/codex
 /usr/lib/chatgpt/resources/codex --version
 ```
 
-Do not expose the desktop Unix socket over TCP. The HTTP gateway provides its
-own authentication; LAN and tunnel options do not disable login protection.
-
-## VMware and Phone Access
-
-`127.0.0.1` always means the device opening the URL, not the VM. Select a
-reachable VM interface in Network settings and save before starting the
-gateway. Keep authentication enabled.
-
-- Bridged networking can give the VM a LAN address reachable by the phone.
-- VMware NAT commonly gives the VM a private VMnet address reachable by the
-  host but not directly by other LAN devices. It may need explicitly configured
-  forwarding, bridged networking, or a tunnel.
-- The desktop can install the official `cloudflared-linux-amd64` or
-  `cloudflared-linux-arm64` binary. HTTPS source validation and SHA-256 checking
-  occur before execution; the binary stays in the gateway's private data area.
-- Check Ubuntu and host firewall rules for the chosen path. Do not disable
-  firewalls or expose ports automatically. A reachable interface address alone
-  does not prove that a phone can connect.
+Keep the desktop IPC socket local. Inspect the gateway service, Serve target and tailnet access policy separately.
 
 ## Validation
 
-The Linux jobs in `.github/workflows/desktop.yml` use independent native x64
-and ARM64 runners on Ubuntu 22.04. They build both runtimes, install the .deb,
-verify architecture/version metadata, launch the real packaged GUI under a
-session bus and Xvfb, and exercise authentication, notifications, QR login,
-TLS, language persistence, and closing/reopening the controller. The AppImage
-payload is extracted and launched separately; this does not verify a real
-desktop's FUSE mounting or Wayland behavior. Screenshots are retained as CI
-artifacts. These jobs passed on the Ubuntu integration branch; each release reruns the same gates.
-
-For a local installed package, use Node.js 24 in the source checkout:
-
-```sh
-node scripts/smoke-linux.cjs /usr/bin/codex-mobile-bridge
-```
-
-The smoke check uses a private temporary data directory and a nonexistent
-desktop socket, so it never opens or sends messages to real chats. It does not
-prove compatibility with a particular desktop App's internal IPC.
-
-Before promoting Linux support, validate actual IPC connection, read-only
-session listing, desktop links, and an explicitly approved test conversation
-on the Ubuntu VM and on ARM64. Also check native Wayland/XWayland, restart,
-package upgrades, and phone access using the chosen VMware networking mode.
+See the [test guide](../tests/README.md) for source and platform checks. Verify package metadata and GUI startup separately from IPC, read-only listing, and an explicitly authorized conversation. A headless test does not cover Wayland, native dialogs or a physical device reconnecting through Serve.

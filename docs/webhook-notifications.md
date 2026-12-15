@@ -1,6 +1,6 @@
 # Webhook 通知
 
-Webhook 将现有通知以 HTTP POST JSON 发到你配置的服务。无需安装额外插件；Mac、Windows、Linux 网关使用相同配置，Web、Android 与 iOS 可通过直连网关的“第三方通知 → Webhook”管理。电脑网关中的入口是“消息通知 → Webhook”。此功能从 v2.1.3 起提供。
+网关以 HTTP POST 向明确配置的接收服务发送 JSON。可通过 Web、Android 和 iOS 上的「第三方通知 → Webhook」或桌面控制器「消息通知 → Webhook」管理。通知属于出站请求，设备接入仍只用[个人私网](tailscale.md)。
 
 ## 配置与测试
 
@@ -76,7 +76,7 @@ Webhook 将现有通知以 HTTP POST JSON 发到你配置的服务。无需安�
 
 ## English
 
-**Available since v2.1.3:** configure **Push alerts → Webhook** on Web/mobile, or **Notifications → Webhook** in the desktop gateway. Settings are shared across macOS, Windows and Linux; Android/iOS use the gateway's Web interface. Shared-relay configuration permissions are unchanged.
+Configure **Push alerts → Webhook** in the browser, Android or iOS, or **Notifications → Webhook** in the desktop controller. The Linux gateway sends outbound notifications to configured destinations.
 
 Create and name each destination, then set its HTTPS endpoint, optional JSON string-to-string headers and JSON body template. You can add multiple bots of the same service; an existing single Webhook remains available as the default destination. Save before testing: a test uses saved settings only, and saving does not send anything. Enable each destination after confirming receipt; you can edit, test, disable or delete it independently. Existing global/per-chat, gateway-entry, security and account notification preferences remain in control.
 

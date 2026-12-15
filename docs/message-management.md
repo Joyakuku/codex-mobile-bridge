@@ -1,5 +1,13 @@
 # 消息管理 / Message management
 
+## 鸿蒙原生版
+
+在鸿蒙原生阅读页，支持的主聊和侧聊可从「消息管理」核对本机未确认记录。查不到回执时请先查看聊天记录。确认忽略只会清除所选的本机记录，网关中的同号消息和当前输入都会保留。若核对结果发生变化，请刷新后再处理。
+
+在线普通输入只在当前视图中编辑，不自动落盘或跨端同步。未知回执只核对，不自动重发。
+
+## 浏览器、Android 和 iOS
+
 在聊天的“更多 → 消息管理”中查看待发送队列和未确认记录。存在待处理记录时，输入区上方也会提供入口。Web、Android 和 iOS 使用同一页面。
 
 - **调整顺序**：拖动消息左侧手柄，或使用“上移 / 下移”。仅尚未发送、由网关持有的消息可以排序；顺序保存在网关，后续发送按此顺序执行。
@@ -19,6 +27,14 @@ Codex Desktop、本机 CLI、SSH CLI 和 WSL 的网关队列支持管理。Claud
 旧版 Android App 请在原电脑连接中选择“更多 → 刷新页面”，再打开会话；只切回前台可能仍在使用旧页面。它只核对该电脑、账号、接入及会话的记录，不会清空其他草稿，也不会自动发送。
 
 ## English
+
+### HarmonyOS
+
+In the HarmonyOS reader, open **Message management** in a supported main or side chat to check a local receipt. If no receipt is found, check the conversation first. Dismissing the local record preserves your current input and any gateway message with the same ID. Refresh if the receipt changes during confirmation.
+
+Ordinary online input stays in the current view. It is not synced or automatically saved. An unknown receipt never triggers an automatic resend.
+
+### Browser, Android and iOS
 
 Open **More → Message management** in a chat. A shortcut also appears above the composer when records need attention. Web, Android and iOS share this page.
 

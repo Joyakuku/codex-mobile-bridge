@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> 本篇记录旧宿主的取舍与数据边界。当前鸿蒙版使用[原生工作台](../architecture/2026-12-14-harmony-arkts-primary-and-gesture-sidebar.md)和[个人私网](../architecture/2026-12-13-private-only.md)。页面与操作以[现行规范](../../../../docs/frontend-maintenance.md)为准。
+
 ## 问题
 
 PR #248 提供鸿蒙工程，但其 Huawei 推送类型与后端不符，跨地址切换未沿现有绑定证明，并复制共享注入脚本。直接开放全部能力会产生不可验证的平台承诺。
@@ -31,3 +33,5 @@ PR #248 提供鸿蒙工程，但其 Huawei 推送类型与后端不符，跨地�
 Node 执行生产 URL 规则，覆盖允许地址、pair 格式、非根路径、编码绕过、跨 origin/设备前缀拒绝。Web src/loadUrl 和 UIContext 对话框使用官方文档核对。系统 Cookie 生命周期仍待真机验收。
 
 后续的[鸿蒙原生桥与分记录离线归档](2026-11-24-harmony-native-offline.md)在用户授权后扩展本篇的网页壳范围，保留独立实验身份，并记录 API 21 构建结果及真机验证缺口。
+
+原生页面的可用空间和文字约束见[鸿蒙小平板布局](2026-12-13-harmony-tablet-layout.md)。

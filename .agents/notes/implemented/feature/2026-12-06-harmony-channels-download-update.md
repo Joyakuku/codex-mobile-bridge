@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> 本篇记录旧宿主的取舍与数据边界。当前鸿蒙版使用[原生工作台](../architecture/2026-12-14-harmony-arkts-primary-and-gesture-sidebar.md)和[个人私网](../architecture/2026-12-13-private-only.md)。页面与操作以[现行规范](../../../../docs/frontend-maintenance.md)为准。
+
 ## Problem
 
 鸿蒙已有云连接和离线记录，仍缺 Android 的自部署信道聚合、普通附件暂停恢复和应用内更新。直接重载网页会丢失当前 DOM 与输入状态；未核验的网关目录不能授予跨地址登录；将 Android 安装 Intent 或特权 HAP 安装器照搬到普通鸿蒙应用不可行。
@@ -32,3 +34,5 @@ Status: implemented
 Node 测试执行生产服务、真实临时下载文件及既有 SQLite 档案；平台 I/O 使用替身。覆盖候选证明失败、外来 Cookie、禁用路线、并发上限、手动策略、过期回调、通知游标连续、续传/重启、文件变更、身份变化和升级确认。API 21 编译通过；实际 ArkWeb 弹窗/跨 origin 消息、Wi-Fi/5G、系统 Cookie、文件选择器与系统升级仍须签名设备验收。
 
 检索结果：[鸿蒙原生桥与离线归档](2026-11-24-harmony-native-offline.md) 部分重叠，本篇替代其未实现清单中的三项；[网关多信道](../architecture/2026-11-02-mobile-gateway-channels.md) 提供原有跨地址安全契约；[Android 网关协助更新](2026-10-12-gateway-assisted-android-update.md) 是不同分发后端，原结论保留；[完整历史传输](2026-11-23-history-transfer-from-22bce.md) 讨论其他任务格式，不改其实现。无需要废弃的同题提案。
+
+鸿蒙私人版后续采用 [Code Assistant](2026-12-13-code-assistant.md) 的独立品牌、对话启动和设置导航，停用旧更新入口。

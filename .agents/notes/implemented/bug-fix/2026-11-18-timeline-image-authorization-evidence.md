@@ -23,3 +23,5 @@ Timeline 在更新时把当前投影窗口内的原生 ImageView 路径保存在
 旧失败在真实隔离 socket 夹具中复现。定向 238 项通过，新增回归覆盖重复投影复用、过程详情、第一屏直接进入对话投影、路径隐藏及删除后拒绝旧 artifact。原生路径仅在内部索引保留，不扩大模型 Markdown 的文件范围，不激活桌面 owner。
 
 历史记录审计：[共用原生历史图片](../feature/2026-10-29-shared-native-history-images.md)部分重叠，继续保留原生来源、按需读取和删除后拒绝原则；本修复只涉及 Codex 分页文件引用，不替代其他客户端图片注册表。没有被完全吸收或失效的提案。
+
+鸿蒙原生阅读的正文引用与预览沿用上述边界，见[原生入口与阅读组件](../architecture/2026-12-14-harmony-arkts-primary-and-gesture-sidebar.md)。

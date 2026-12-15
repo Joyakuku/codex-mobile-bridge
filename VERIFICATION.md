@@ -1,3 +1,5 @@
+> 以下为各版本当时的验证记录，保留原测试条件和限制。当前部署见[个人私网](docs/tailscale.md)，鸿蒙现状见[原生验收矩阵](docs/architecture/harmony-native-coverage.md)。
+
 <a id="v217"></a>
 
 ## v2.1.7 发布验收 / Release verification
@@ -14,7 +16,7 @@
 | iOS | 正式标识与两个扩展均为 2.1.7/build40，unsigned IPA 与源码包构建通过。专用 iOS 18.2 模拟器完成覆盖升级/回退，偏好、WebView 认证/草稿和原生 Keychain 绑定记录保持。模拟器使用 Xcode 正常签名；验收脚本修正了将 Keychain 加密字段当作明文查询的误判。本轮不声明 iPhone 真机签名安装验收；用户仍须使用原签名身份覆盖安装 |
 | 数据与资源边界 | 测试仅使用隔离配置和合成绑定，不发送聊天消息、不调用模型，不替换日常账号、配置、手机绑定或草稿。Windows 设备上的临时文件、安装包及日志均在 F 盘。Ubuntu 只清理已核实不在运行的旧 Test 重复产物，保留源码、验收记录和最近回退副本 |
 
-PR #85/#86/#92/#95（@heiqiu47）、#88（@mc373906408 / waken）和 #96（@littltstream）的原始提交均保留于发布分支历史，整合修改独立提交。发布使用 merge 保留贡献者身份，不 squash。相关功能与 Issue 对应关系见 [发布说明](RELEASE_NOTES.md#v217)。[#77](https://github.com/try2love/codex-mobile-bridge/issues/77) 的原生归档限制和 [#103](https://github.com/try2love/codex-mobile-bridge/issues/103) 的原生路由限制继续跟踪，WSL 账号管理仍为实验性功能。
+PR #85/#86/#92/#95（@heiqiu47）、#88（@mc373906408 / waken）和 #96（@littltstream）的原始提交均保留于发布分支历史，整合修改独立提交。发布使用 merge 保留贡献者身份，不 squash。[#77](https://github.com/try2love/codex-mobile-bridge/issues/77) 的原生归档限制和 [#103](https://github.com/try2love/codex-mobile-bridge/issues/103) 的原生路由限制继续跟踪，WSL 账号管理仍为实验性功能。
 
 标签构建须再次通过；Release 保持草稿，直到全部 15 个桌面/移动/更新资产齐备、更新清单签名以及重新下载后的 SHA-256 校验通过才公开。最终标签工作流与资产见 [v2.1.7 发布页](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.1.7)。本轮本地证据在忽略目录 `.tmp/release-v217-20261030/`，不提交本机配置或凭据。
 
@@ -43,7 +45,7 @@ PR #85/#86/#92/#95（@heiqiu47）、#88（@mc373906408 / waken）和 #96（@litt
 
 **归档限制是公开的功能边界，而非已解决的缺陷。** Codex App 仍持有写入权的部分会话无法由 Bridge 释放；不会退出整个 App 或改写原生数据库。Claude 文件归档仅对已验证的平台、版本、原配置和无写入者条件开放，Windows 原生 CLI 与未验证版本不开放，Cowork 暂不支持。DSH 旧连接器需在任务停止后显式重启升级；共用同一原生连接器的正式版与 Test 需同步升级兼容版本。[Issue #77](https://github.com/try2love/codex-mobile-bridge/issues/77)继续打开。
 
-PR #73（原始提交 `2ecf0aab`，@lanchengjiu）和 PR #82（原始提交 `491a6f52`，@mc373906408 / waken）均使用 merge 保留作者提交及 GitHub 账号关联。发布说明见 [v2.1.6](RELEASE_NOTES.md#v216)。本轮详细日志、哈希和仅本地的安装/数据保护记录保存在忽略目录 `.tmp/release-v216-20261027/`，不提交凭据、会话或本地配置。
+PR #73（原始提交 `2ecf0aab`，@lanchengjiu）和 PR #82（原始提交 `491a6f52`，@mc373906408 / waken）均使用 merge 保留作者提交及 GitHub 账号关联。本轮详细日志、哈希和仅本地的安装/数据保护记录保存在忽略目录 `.tmp/release-v216-20261027/`，不提交凭据、会话或本地配置。
 
 ---
 
@@ -188,7 +190,7 @@ PR #73（原始提交 `2ecf0aab`，@lanchengjiu）和 PR #82（原始提交 `491
 | 手机长会话 | 用户在 Mac 8788 Test 原固定 HTTPS 入口，确认 A/B 两个长会话进入先显示最近内容、上翻读取旧记录且位置稳定、返回列表再进入复用均通过；无需发送消息或审批 |
 | 下载与更新身份 | 14 个分发资产（含已签名更新清单）与 SHA256SUMS 核对通过，共 15 个 Release 文件。桌面更新清单签名及三种自动更新 ZIP 的大小和 SHA-256 通过原公钥验证；GitHub 草稿资产摘要与本地对应。iOS 三个正式标识和 Android 原签名核对通过 |
 
-三平台 Test 安装、启动、原生分页与配置绑定保留证据见[历史与控制拆分](docs/architecture/history-control-separation.md#test-安装验收2026-10-24)。真实 A/B 会话位于 Mac，Windows/Ubuntu 的原生合成回归不冒充这两条会话的实际运行环境。历史首屏不等待完整控制快照，但 Desktop → 网关首次控制订阅仍可能传输全量；网络恢复默认关闭，受控换址测试不等同于真实 DHCP 租约切换。
+2026 年 10 月 24 日的三平台 Test 覆盖使用 `b299ac4`，核对了启动、原生分页与配置绑定保留。当前读取机制见[历史与控制拆分](docs/architecture/history-control-separation.md)。真实 A/B 会话位于 Mac，Windows/Ubuntu 的原生合成回归不冒充这两条会话的实际运行环境。历史首屏不等待完整控制快照，但 Desktop → 网关首次控制订阅仍可能传输全量；网络恢复默认关闭，受控换址测试不等同于真实 DHCP 租约切换。
 
 本机记录位于 `.tmp/release-v214-20261024/`。Windows 临时文件与验收产物仅放 F 盘，Windows/Ubuntu 重型操作串行；测试只使用隔离配置与本地认证夹具，不发送聊天消息或调用模型。保留现有正式版、原会话、账号、配置和手机绑定；结束后移除本轮重复 App 载荷，保留结果、哈希和日志。
 
@@ -639,7 +641,7 @@ Windows 最终包包含 `9f34ee0` 的状态读取修复及两项 Windows 专属�
 | 原生 CLI 与 SSH | Codex CLI 0.162.1 经临时 OpenSSH 通道完成原生 Goal 创建、暂停、修改、恢复、清除与断线恢复；权限状态和后续模型请求均反映所选权限，Goal 创建及重连后恢复也遵循新权限 | SSH 目标为本机隔离环境，未代替 Linux 远程实机；模型服务仅返回本地预设响应，无外部推理费用 |
 | 权限边界 | 本机及 SSH CLI 读取同一 daemon 的策略；不以乐观 UI 冒充保存成功；旧权限窗口在会话、连接方式或连接状态变化后关闭，服务端拒绝不匹配的运行时 | 保留原 provider、认证、cwd 和 owner；未知写入结果不重发；不修改用户原聊天 |
 | 网页 | 真实页面完成请求批准与完全访问切换和确认；中文、英文 390 px 无横向溢出，Goal 入口可用，中文按钮显示“完全访问” | 本轮共享 Web 与后端更新，未重编手机原生壳；手机设备手测留给用户 |
-| Claude Code 研究 | 2.1.287 在独立 HOME、假 Key 与回环假服务下完成冷恢复、流式多轮、模型切换、权限切换、中断和工具审批拒绝；被拒绝命令未执行 | 未接入生产界面；真实认证、正常项目配置继承及任意活跃终端接管未验证。详见 [可行性核查](docs/claude-code-feasibility.md) |
+| Claude Code 研究 | 2.1.287 在独立 HOME、假 Key 与回环假服务下完成冷恢复、流式多轮、模型切换、权限切换、中断和工具审批拒绝；被拒绝命令未执行 | 未接入生产界面；真实认证、正常项目配置继承及任意活跃终端接管未验证。现有能力见 [CLI 接入](docs/codex-cli.md) |
 | macOS 测试包与交付 | 本地 main `5c15d2b` 编译 arm64 Test App，嵌套签名、隔离真实启动和内置 worker 验收通过；8788 LAN 登录、原 CLI 保存历史与现有 Desktop owner、权限等能力及 6 项资源摘要通过 | 本地签名、未公证，构建版本仍为 2.0.3；保留测试绑定数据，正式 8787 的 PID 与实例均未改变 |
 
 本轮各项独立分支已合并到本地 main，没有推送 GitHub。浏览器验收空间、合成会话进程及临时 SSH 服务/密钥已关闭或清理。Windows/Linux 原生实机和外部 SSH 服务器尚未新增实测。
@@ -1364,78 +1366,3 @@ Windows 不允许当前用户创建符号链接时，仅符号链接逃逸测试
 - ego-browser 在 390×844 检查真实网页资源与隔离 HTTP/假桌面 IPC：v1.3 首页分组和归档复选框；三个发送方式和三个工作模式；主页快捷入口隐藏后仍可从设置打开；全局及单会话通知保存；计划意见使执行按钮禁用、修改按钮突出，并按修改路径发送；旧会话立即排到最近列表顶部。手机截图无横向溢出。
 - 临时测试 App 与其 18788 网关已停止；正式 8787 网关保持运行。新 arm64 临时包仅供下一轮验收，不推送、不合并、不替换正式安装。
 - 未向真实模型会话发送任务或向 PushPlus/Bark/ntfy 发送通知。真实 Goal 调度联动、真实旧会话体感、远端 SSH 与手机通知实收仍待用户验收。
-
-
-## Local connection setup preview — 2026-10-05
-
-Local implementation based on v1.3.3, not published. New configurations enable address notifications; saved opt-outs remain unchanged. Desktop builds include a locked, SHA-256-verified cloudflared binary for each target architecture. New profiles support SSH host/user/port, password/private-key/agent authentication, host-key confirmation, Ubuntu/Debian Caddy deployment, and remotely managed Cloudflare tunnels. Existing OpenSSH aliases remain supported.
-
-Validation:
-- Python suite: 417 tests run, 4 skipped; later affected-path regression: 54 tests passed.
-- Desktop suite: 131 tests passed.
-- Loopback Paramiko server: unknown-host rejection before password authentication, explicit trust, changed-key rejection before authentication, encrypted private-key authentication, actual bytes over loopback reverse forwarding, and shutdown.
-- Native-vault adapter: isolated mock checks for credential separation, errors without plaintext fallback, and secrets excluded from ordinary configuration. The user's real system credential store was not modified.
-- Named-tunnel runner: token absent from command arguments/status files, passed only in the child environment; provider output is not persisted. No real Cloudflare account or tunnel was used.
-- Real source and packaged Electron windows: clean-data defaults, bundled executable/version detection, SSH fields, fixed-domain form, Chinese/English rendering, private IPC, and isolated gateway start/stop. Screenshots inspected under `.tmp/`.
-- Final affected-path checks after export/vault adjustments: 41 Python tests and 44 desktop tests passed. Packaged Paramiko/cryptography completed an actual loopback SSH host-key exchange before authentication.
-- Apple Silicon package: native executable architecture, deep ad-hoc signature integrity, cloudflared execution, bundled HTTPS roots and rejection of untrusted certificates. No notarization claim.
-
-One-click deployment is implemented, with shell syntax checking and local tests of configuration guards/result semantics. It has not been exercised against a real Ubuntu/Debian server or a live DNS/certificate authority deployment. Windows, Linux and Intel Mac build paths were updated but not executed in this local run. End-to-end phone access, OS credential-store permission prompts and actual fixed Cloudflare reconnection require user-environment validation. No GitHub push, release or existing-install replacement was performed.
-
-## Local preview feedback fixes — 2026-10-06
-
-- Reproduced the reported SSH-password error with an enabled Cloudflare profile whose default `sshAuth` was `password`. Startup now checks SSH passwords only for server profiles. Regressions cover Cloudflare alone, disabled/deleted SSH profiles, and saved-password SSH preflight followed by mixed-profile startup.
-- Validation returns a field and connection ID over private IPC. The renderer switches tabs, opens enclosing details, scrolls and focuses the exact field. Short-lived results use a dismissible fixed toast with a 10-second progress bar; gateway status stays persistent. SSH preflight results remain in the relevant card alongside current tunnel status.
-- Saved connection and notification credentials remain masked, with a reveal button. They are read through an authorized private IPC call, excluded from ordinary snapshots, and unchanged displayed secrets are not resubmitted to a new notification destination. Session-only credentials survive renderer reload and clear actions empty the fields. New gateway login passwords remain in the current renderer session; legacy one-way password hashes cannot be recovered after restart. The existing initial-login file remains readable when present.
-- SSH key selection requests `showHiddenFiles` and defaults to the user's `.ssh` directory, per current Electron documentation. The native dialog options were verified through the real IPC handler with a stubbed dialog; no personal private key was read.
-- Verification: 57 affected Python tests passed; 131 desktop tests passed; real source Electron workflow verified focus, progress duration, manual dismissal, expiry, masked/revealed credential retention, renderer reload, clear actions and Cloudflare-only launch. Loopback SSH authentication used a synthetic password with a mocked native vault and preflight command output; no real server configuration was changed.
-- The rebuilt macOS arm64 preview passed actual packaged UI/IPC validation, retained-token and Cloudflare-only start/stop tests, bundled cloudflared version checks, architecture/signature checks and HTTPS trust checks. A no-op local connector was used for enabled-tunnel launch tests; these are not evidence of live Cloudflare connectivity.
-- Final DMG: 165,393,840 bytes. Local artifact: `dist/local-preview/Codex-Mobile-Bridge-1.3.3-macOS-arm64.dmg`. No GitHub push, publication, installation replacement, DNS change or real native-vault write. Real Cloudflare/phone access and remote deployment remain unverified.
-
-## Fixed-domain onboarding and runtime settings — 2026-10-06 (local)
-
-- The user confirmed their Cloudflare fixed tunnel is now accessible. This is user-reported live acceptance of that route, not a new end-to-end network test performed in this change.
-- Added a complete domain-to-phone guide in `docs/fixed-domain.md`, a six-step expandable App guide and a bilingual product-site Cloudflare route. The instructions cover registrar nameservers, Active status, the connector token, the local HTTP route, DNS creation and separate desktop/mobile-data verification.
-- Clarified that ordinary SSH users can maintain a high-port loopback reverse tunnel; root/sudo is required only for the existing system-level HTTPS installation. No changes were made to existing servers, SSH accounts, DNS or active tunnels.
-- Runtime settings now lead with startup/data controls and the bundled Cloudflare status. Custom paths, IPC overrides and installer/repair actions remain available in collapsed advanced sections. Removed the fixed-entry label that incorrectly implied every fixed domain needs server deployment.
-- Validation: 44 existing desktop tests passed; real Electron UI with an isolated data directory checked collapsed/reachable repair controls, six guide steps and English translations. Chinese runtime/guide screenshots inspected. The local product page was checked in ego-browser: the new route switches correctly, all six steps render, English translation is complete, and there is no horizontal overflow at the tested desktop viewport. No real token or remote server was used for these UI checks.
-- Built a separate macOS arm64 preview at `dist/domain-guide-preview/mac-arm64/Codex Mobile Bridge Preview.app`. Ad-hoc signature verification passed; packaged UI files match the updated source. An isolated packaged launch verified the guide, collapsed advanced controls and bundled cloudflared 2026.9.3 execution without starting a gateway. No GitHub push or website publication was performed.
-
-## Local SSH setup with manual administrator steps (2026-10-06)
-
-- Replaced automatic server installation with three stages: manual server preparation, SSH sign-in check, and connection plus fixed-entry verification. Removed sudo controls and the remote installation implementation; both desktop IPC and backend reject the former deployment action before opening an SSH connection.
-- SSH inspection authenticates and resolves DNS locally without executing remote commands. Successful sign-in explicitly leaves forwarding permissions and HTTPS access unverified. Existing saved SSH settings remain usable; obsolete per-connection sudo settings are discarded when saved.
-- Added `docs/server-ssh.md` and updated the App, product page, READMEs, and generated references. Server setup copy instructs the user to perform administrative commands manually; it no longer requests automated Agent deployment. Public examples use `try2love` and the explicitly illustrative domain.
-- Validation: 47 Python tests passed for connection setup, desktop settings and fixed entries; 44 desktop Node tests passed. Isolated loopback SSH tests exercised authentication and real byte forwarding. Tests cover removed-action rejection, sign-in without remote commands, configuration migration and manual export instructions.
-- Rebuilt the local macOS arm64 preview, verified its signature and packaged UI/source consistency, and launched it with isolated temporary data. Verified Chinese/English setup steps, absence of sudo/deploy controls, rejection by both packaged IPC and backend, and manual export text. Inspected the Chinese screenshot. No real server or public HTTPS deployment was tested in this change; the test App did not start a gateway.
-- No GitHub push or publication was performed.
-
-## Local login security and setup usability (2026-10-06)
-
-- Web sign-in now defaults to a seven-day remembered login using an HttpOnly cookie, without storing the plaintext password. Unchecking it uses a browser-session cookie; the existing standard server lifetime and QR lifetime remain available. Remembered expiry is absolute and does not slide on refresh.
-- Five consecutive failed passwords from the same canonical client IP cause a durable automatic block and revoke that IP's sessions. Counts survive restart; successful sign-in resets the count. Concurrent requests cannot hash more than five guesses before blocking. The web UI shows remaining attempts and blocked state; only private desktop device management can unblock/reset. Existing trusted-proxy address handling is retained and tested against direct header spoofing.
-- Security alerts use the existing enabled phone channels, with a default-on independent switch, delivery deduplication and retry. Notification tests use mocked senders; no real phone notification was sent during this verification.
-- Reproduced a saved disabled SSH profile's check button remaining disabled, with no pending edits or busy operation. Removed the enablement requirement for inspection in both renderer and backend, while keeping connection startup disabled. Added a clipboard-only, read-only server inspection prompt, including current non-secret settings and explicit no-sudo/no-mutation instructions.
-- Fixed the missing exact PushPlus English translation and changed dismissible desktop feedback/progress to five seconds. Added the product-page Cloudflare walkthrough link and local deep-link handling; the online site remains unpublished.
-- Tests: 97 targeted Python tests plus 29 existing HTTP/pairing regressions passed; 44 desktop Node tests passed. Real isolated desktop UI checks covered disabled-profile inspection, prompt copying (mocked clipboard), English PushPlus text, dismiss/expiry timing and the website target (mocked external opening).
-- Real isolated mobile-page and desktop-window checks passed for remaining counts, blocked reload, desktop unblock, seven-day cookie, restart persistence, unchecked session cookie and narrow-screen overflow. Repeated against the packaged gateway runtime. Screenshots inspected for the blocked phone view and desktop unblock controls. No real Codex chat, remote server, DNS setting or production gateway was changed.
-- Updated the local macOS arm64 preview; no commit, push, Release or website publication.
-
-
-## Local v2 preview integration of PRs #15 and #16 — 2026-10-07
-
-- Base: `29bb1c5` (`2.0.0-preview.1`), local branch `local/pr15-16-preview`. No version bump, commit, push, remote merge or publication.
-- PR #15 by `qybgh`, source `f1e9aa298e18c3a63f7791e3b99f657ed66f7390`: adapted controller handoff and packaged UI regression. Only a matching helper-ready token permits immediate `app.exit(0)`; a pending snapshot no longer blocks exit. The unconditional two-second exit was omitted. Missing/malformed/wrong-token readiness, slow readiness and helper failures have controller tests. The packaged test increments preview versions correctly, uses project-local temporary files, and defaults to a local gateway; real Quick Tunnel testing is opt-in with `--quick-tunnel`.
-- PR #16 by `702165405`, model discovery contribution from `5154bd2`: adopted `models/slug` responses and hidden-model filtering while preserving OpenAI `data/id` and array responses. Both formats produce the same public catalog. Web, Android and iOS share that gateway/catalog and web interface, so no native UI, mobile package, credential store, update source or notification behavior was changed.
-- The independent Compose client and its background session polling were not imported. APK self-installation and credential storage changes remain deferred because they require a separate cross-platform design and device acceptance. This is selective local integration, not a claim that all of PR #16 is merged. Preserve the upstream author attribution when creating the eventual commits/PR.
-- Before fixing, controller regressions reproduced stalled-snapshot and non-immediate-exit behavior; upstream `models/slug` tests failed. After fixing: updater suite 24 passed, one Windows-only skip; catalog suite 21 passed; native effective-config/loopback model discovery passed for both upstream formats without real credentials or inference.
-- Real packaged macOS arm64 UI update handoff passed with the gateway stopped and with the local gateway running: install button -> helper ready -> old controller self-exit -> bundle replacement -> new version acknowledgement; gateway running state was restored. Synthetic candidate version: `2.0.0-preview.2`. No real Cloudflare tunnel was started.
-- Java and Swift URL tests each passed 28 checks; both native release-selection suites passed. Shared UI/clipboard checks: 55 passed, one existing text-equality failure caused by clipboard-script indentation. Its test and both native sources are byte-identical to the base commit; all seven clipboard behavior checks passed. Android/iOS real-device interaction and Windows packaged handoff were not run locally.
-- Manual-test package: `dist/pr15-16-preview/mac-arm64/Codex Mobile Bridge PR Preview.app`, with separate bundle identity and project-local data under `.tmp/pr15-16-integration/user-data`. Existing phone apps can connect to this gateway without reinstalling. Detailed build/test logs and selective-integration artifacts remain under `.tmp/pr15-16-integration/` and are not committed.
-- Final manual-test bundle passed ad-hoc signature verification and packaged controller/model-parser source matching. The separate App was launched, its gateway reported running on port 8793, and the local health endpoint returned HTTP 200. Existing Android/iOS apps were not reinstalled; manual device acceptance remains pending.
-
-## v2.0.0-preview.2 release preparation — 2026-10-07
-
-- User accepted the targeted automated verification in place of manual regression and authorized publication. The integration commits credit qybgh and 702165405 with GitHub-linked co-author trailers; the release notes link both contributors and describe the partial scope of PR #16.
-- Desktop, Android and iOS release identifiers are synchronized to 2.0.0-preview.2; Android and iOS build numbers advance from 20 to 21. Native client behavior is unchanged.
-- Post-bump updater and native release-selection tests passed. Android APK signature verification and unsigned iOS Release compilation passed; final multi-platform builds and publication use the existing signed release workflow.

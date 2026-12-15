@@ -1,4 +1,6 @@
-# Preview 3 Windows 源码测试指引
+# Windows 桌面控制器隔离验证
+
+仅用于现有脚本和平台代码的隔离验证。个人版不在 Windows 上部署网关。部署条件见[私网说明](tailscale.md)。
 
 在 Windows x64 开发机上，`start-preview3-windows.cmd` 可从仓库内的 `dist/desktop/win-unpacked` 启动已构建的桌面 App。脚本为测试实例使用独立的 `.local/windows-preview3-user` 数据目录，并将启动回执写入 `.local/windows-preview3-launch`。该脚本依赖当前用户的 Explorer 会话；无法核验父进程、会话与目标程序时会报错。它不会构建或安装应用。
 
@@ -10,11 +12,11 @@ Windows Claude 的开启先尝试恢复已有签名连接，再按经核验的�
 
 网页和手机切换 Claude/DSH 时可先显示当前页面内存中的列表及详情，再刷新。缓存不授予发送、停止或审批权限；写操作、账号切换、停用与退出登录会作废相关读取。启动和退出的页面超时表示结果待确认，用户须刷新状态后再操作。
 
-源码层回归入口：
+在工程根目录执行源码检查。
 
 ```powershell
 python -B scripts/test-backend.py --source-only
 npm.cmd run test:desktop
 ```
 
-`--source-only` 跳过 Swift、C# 和 Electron 原生执行夹具。需要在专门的隔离 Windows 测试环境里验证原生助手、打包和锁屏行为；源码测试不代表这些结果。来源分支 `codex/preview3-windows` 曾报告所选 Windows 测试机上验证了 DSH 退出、Claude 后台提交与签名连接、Codex 原生退出及部分锁屏场景；这些记录属于来源分支，不能当作本次目录整合后的真机验收。具体版本与环境应在本次整合代码重新测试时记录。
+`--source-only` 跳过 Swift、C# 等原生执行夹具。原生助手、打包、窗口和锁屏行为需要在授权的 Windows 隔离环境另验。

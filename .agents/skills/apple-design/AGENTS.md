@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Operating manual for AI agents working in this repository, or using it from another project.
+本文件只指导本 Skill 的维护与评审。执行项目前先读[项目适配说明](../README.md)与 [SKILL.md](SKILL.md)。以下 Apple 平台必读项和输出示例按目标平台取用。鸿蒙遵守[前端维护规范](../../../docs/frontend-maintenance.md)，不把其他平台控件或尺寸当作实现要求。
 
 ## What this repository is
 
@@ -16,12 +16,10 @@ a generated lookup table, and the script that regenerates all of it.
    the index of every page by Apple's section. `references/hig-lookup.md` adds Apple's
    one-line summary of each page and the list of pages left out; open it to check what a page
    covers when its name is ambiguous.
-3. Load the always-load set (`accessibility.md`, `layout.md`, `typography.md`, `color.md`, plus
-   `designing-for-ios.md` or `designing-for-macos.md`, plus `references/cross-platform.md` unless
-   the app is SwiftUI, UIKit, or AppKit) and 3 to 6 more files for what is on screen. Never load
-   the whole directory.
+3. Apply the platform-specific reading rules in `SKILL.md`. For ArkUI, use the repository’s
+   native interface rules and review only the applicable HIG principles.
 4. Quote the guideline and cite it as `file.md › Heading`. Use the user's framework vocabulary
-   (Flutter, React Native, Tauri, Electron, SwiftUI, UIKit, AppKit).
+   (ArkUI, Flutter, React Native, Tauri, Electron, SwiftUI, UIKit, AppKit).
 5. Write the report in the `SKILL.md` format: Summary, Critical, Improvements, Craft notes,
    What works, Platform notes. Each finding has a What, a Why with a citation, and a Fix.
 
@@ -44,6 +42,8 @@ a generated lookup table, and the script that regenerates all of it.
 | `scripts/pull-hig.mjs` | Pull script, Node 18 or newer, no dependencies | Yes |
 
 ## Refreshing the references
+
+本节仅用于显式升级上游参考资料。日常评审和项目说明更新使用仓库已有副本。从本 Skill 目录运行下列维护命令。
 
 ```bash
 node scripts/pull-hig.mjs                 # pull from developer.apple.com into references/
@@ -78,7 +78,7 @@ the "Every page, by Apple's section" table in `SKILL.md`. A new "Designing for" 
 no platform metadata: if its `Platforms covered` line doesn't name a platform, add its slug to
 `DESIGNING_FOR_COVERAGE` in the script.
 
-## Checks before finishing any change
+## Checks for an authorized upstream reference refresh
 
 ```bash
 node --check scripts/pull-hig.mjs

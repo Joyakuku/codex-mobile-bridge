@@ -4,15 +4,15 @@
 
 ## 工作目录
 
-- 日常保留一个独立的主仓库，`main` 同步经验证的上游改动，并维护本分支已验收的本机、直连和云接入功能。短期分支用于具体任务；额外工作树仅在确有隔离需要时创建，完成后清理。
+- 主仓库保留完整历史。按任务指定的分支或标签核对上游变化，短期分支用于具体任务。额外工作树只在需要隔离时创建。
 - `.tmp/<任务名>/` 存可重建的本轮夹具、日志和产物；`.local/` 存私有运行数据、签名、工具和必要的恢复归档。两者不提交。
 - 旧路径仍被进程使用时保留它。清理前检查独有提交、未提交文件和活动进程；先验证恢复副本，再删除旧代码。
 - 保留完整 Git 历史。新主仓库不得借用即将清理的对象库；`git fsck --full` 应通过，`.git/objects/info/alternates` 不应指向旧工作区。
 
 ## 修改边界
 
-- 跨本机、直连和云接入的共用行为在共享模块维护，对受影响的入口一起验证。同步上游时核对各自的功能与约束，处理文本冲突后继续检查整个行为差异。见[统一维护范围](.agents/notes/implemented/process/2026-11-30-unified-maintenance-scope.md)。
-- 开始任务时读取 `.agents/skills/` 中适用的项目 Skill。非平凡行为、架构、跨文件契约、流程工具链、测试策略或数据格式改动，按 [Write Notes Like DeepSeek](.agents/skills/write-notes-like-deepseek/SKILL.md) 同步决策笔记；Apple 平台和跨平台界面设计工作按 [Apple Design](.agents/skills/apple-design/SKILL.md) 评审。
+- 本分支只维护[个人私网接入](docs/tailscale.md)。共享行为在归属模块实现，核对受影响的使用端和隔离测试。保留开发会话的 SSH。兼容代码、历史发布与测试夹具不构成恢复旧入口的依据。见[私网决策](.agents/notes/implemented/architecture/2026-12-13-private-only.md)。
+- 按[项目 Skill 清单](.agents/skills/README.md)使用适用的仓库版本。鸿蒙界面以[前端维护规范](docs/frontend-maintenance.md)为准，源码和实测分开记录。规范变更时核对中英文入口、AGENTS 和相关笔记，移除过时的操作步骤及链接。
 - 平台模块只处理系统操作，不导入上层业务、客户端、HTTP 或应用组装模块。
 - 客户端协议差异留在对应 provider 内；共享业务规则不要复制成三个平台版本。
 - [历史依赖例外](docs/architecture/dependency-exceptions.json) 精确到文件和符号，不是新代码的通用许可。新增例外必须有单独的设计与回归说明；移除旧依赖时同时删除例外。

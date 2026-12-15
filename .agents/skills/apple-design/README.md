@@ -1,5 +1,7 @@
 # Apple Design Skill
 
+本仓库使用[已固定的项目版本](../README.md)。鸿蒙按[原生规范](../../../docs/frontend-maintenance.md)评审，具体范围见 [SKILL.md](SKILL.md)。下文留存上游独立安装与使用说明。项目内无需重新安装，升级须保留本地适配。
+
 An AI design reviewer grounded in Apple's Human Interface Guidelines, packaged as an agent skill.
 It audits and improves mobile and desktop UI, including layouts for the two-display iPhone Duo,
 against 123 HIG pages pulled straight from developer.apple.com, translates Apple's vocabulary for

@@ -25,3 +25,5 @@ Status: implemented
 五种 Agent 合成会话覆盖首次打开、缓存重开、过程分页、长正文与分段复用；正文保持 notModified，文件操作保持可用。浏览器使用生产 HTTP 接口和实际 IndexedDB，操作合成项目文件。完整前端回归1887通过、1项平台跳过，132项后端定向检查通过。
 
 历史决策审计：[历史传输](../feature/2026-11-23-history-transfer-from-22bce.md)部分重叠，保留原展示和清理边界；[原生图片证据](2026-11-18-timeline-image-authorization-evidence.md)继续约束图片授权；[宿主机导航](../feature/2026-11-12-host-file-navigation.md)继续约束真实文件操作。没有完全吸收或失效的提案。
+
+鸿蒙原生阅读的正文引用与预览沿用上述边界，见[原生入口与阅读组件](../architecture/2026-12-14-harmony-arkts-primary-and-gesture-sidebar.md)。

@@ -1,6 +1,6 @@
 # Codex、Claude Desktop 与 DeepSeek Harness 接入
 
-v2.0.0 在同一个网关提供三个应用各自的会话列表、配置和工作台。既有账号、工作目录和任务仍由原客户端拥有；共享界面不代表三个应用具有完全相同的模型、权限和工具能力。
+本页说明各客户端的原生能力与桌面、Web 管理入口。手机通过[个人私网](tailscale.md)访问 Linux 网关。下文的 macOS 和 Windows 结果仅说明该平台客户端的兼容性。既有账号、工作目录和任务归原客户端，具体操作以当前接入提供的能力为准。
 
 ## 自动发现与启用
 
@@ -10,7 +10,7 @@ v2.0.0 在同一个网关提供三个应用各自的会话列表、配置和工�
 - **DeepSeek Harness**：复用桌面数据目录、账号、模型、项目和历史，安装并核验本地接入插件。插件需要更新且客户端仍在运行时，先结束任务，再按提示「重启并接入」。未完成登录/API 设置时，在 Harness 中完成后重新扫描。
 - **Claude Desktop**：接入 Code 和 Cowork，普通 Chat 不在范围内。macOS/Windows 提供原生初始化助手；macOS 首次使用可能需要给网关连接组件辅助功能权限，Claude 的开发者模式和目录信任仍由用户确认。Linux 可以发现安装，但自动连接暂不支持。
 
-只有配置就绪的客户端可以启用。单纯打开网关控制面板或扫描不会自动启动所有应用；启动网关后才按启用状态接入。Web/手机只显示已启用的客户端，只有一个应用时隐藏底部切换栏。创建会话归属当前应用，Claude Code/Cowork 分组可以折叠。
+只有配置就绪的客户端可以启用。单纯打开网关控制面板或扫描不会自动启动所有应用；启动网关后才按启用状态接入。Web、Android 和 iOS 只显示已启用的客户端，只有一个应用时隐藏底部切换栏。创建会话归属当前应用，Claude Code/Cowork 分组可以折叠。
 
 ## DSH 通用插件与自定义接入
 
@@ -20,11 +20,11 @@ v2.0.0 在同一个网关提供三个应用各自的会话列表、配置和工�
 
 每个网关同时绑定一个 DSH 档案。切换或解除绑定前，先仅停用 DSH 手机接入。绑定失效时不会回退到另一客户端；第三方的启动、退出、账号和 API 由原客户端管理，网关只读其账号状态与模型。插件沿用现有聊天、审批、通知与归档协议，保留原会话 ID、工作目录和权限。
 
-当前实机验证为 **macOS arm64、DSH Tauri v0.25.0、Harness 核心 0.2.1-rc.2**：真实插件管理器本地安装、绑定、重启恢复、聊天、原生权限审批、手机通知收件箱和本地 Webhook、活跃会话停止归档及原 ID 恢复。模型响应来自隔离的回环测试服务，未调用付费上游；本轮没有重新验证手机操作系统通知展示。其他第三方客户端只要提供所需核心服务即可尝试该通用包，但尚未实测的版本不列为已确认兼容。Issue #59 的 DSH Desktop 0.12.1 / Windows 环境不计入本轮实机结果。
+历史实机验证环境为 **macOS arm64、DSH Tauri v0.25.0、Harness 核心 0.2.1-rc.2**：真实插件管理器本地安装、绑定、重启恢复、聊天、原生权限审批、手机通知收件箱和本地 Webhook、活跃会话停止归档及原 ID 恢复。模型响应来自隔离的回环测试服务，未调用付费上游；本轮没有重新验证手机操作系统通知展示。其他第三方客户端只要提供所需核心服务即可尝试该通用包，但尚未实测的版本不列为已确认兼容。Issue #59 的 DSH Desktop 0.12.1 / Windows 环境不计入本轮实机结果。
 
 ## 连接恢复与退出
 
-Web、手机和桌面网关的应用管理提供状态、重新连接与启停。运行中、等待授权、排队和结果未确认的操作会限制退出/切换；操作前重新核验任务与进程，不使用展示缓存作为安全判断。
+Web、Android、iOS 和桌面控制器的应用管理提供状态、重新连接与启停。运行中、等待授权、排队和结果未确认的操作会限制退出/切换；操作前重新核验任务与进程，不使用展示缓存作为安全判断。
 
 退出选择区分 **仅停用手机接入**、**正常退出 App**、**强制退出 App**。强制退出需要额外确认，可能中断客户端内的任务，不能把它当作正常退出失败后的自动回退。程序身份不明时仍会拒绝，避免结束其他程序。退出 Claude 的确认会说明重新初始化可能需要解锁电脑。
 
@@ -36,7 +36,7 @@ Harness 升级保留原配置与备份，只有安装记录、插件来源、端
 
 ## 账号、额度与模型
 
-在桌面 **客户端与接入 → 管理** 保存、重命名、编辑和删除各应用支持的接入；Web/手机只查看与切换已保存配置。删除档案只删除网关保存的副本，不等于退出原客户端账号。
+在桌面 **客户端与接入 → 管理** 保存、重命名、编辑和删除各应用支持的接入；Web、Android 和 iOS 只查看与切换已保存配置。删除档案只删除网关保存的副本，不等于退出原客户端账号。
 
 | 应用 | 可管理内容 | 边界 |
 | --- | --- | --- |
@@ -60,7 +60,7 @@ Claude Desktop Code 与 DSH 在原生接口可用且回复有可核验的原生�
 
 内部协议可能随上游版本变化。安装发现、模拟协议、源码回归、打包冒烟与真实账号/模型运行是不同验证范围；Linux 网关仍为实验性，不能将原生包成功启动理解为所有客户端都已支持。
 
-Claude 连接器和部分 Harness 插件参考 MIT 项目 [2389859005/coding-mobile](https://github.com/2389859005/coding-mobile/tree/7a8f003dcb88bb28c6a043b7c8531e337c6b8c9b)，归属及许可保留在 `bridge/clients/LICENSE.coding-mobile`。实现及历史验证见[架构导航](architecture/README.md)、[平台整合记录](architecture/platform-validation-integration.md)。
+Claude 连接器和部分 Harness 插件参考 MIT 项目 [2389859005/coding-mobile](https://github.com/2389859005/coding-mobile/tree/7a8f003dcb88bb28c6a043b7c8531e337c6b8c9b)，归属及许可保留在 `bridge/clients/LICENSE.coding-mobile`。实现位置见[架构导航](architecture/README.md)。
 
 ## 可选：Harness 官方 Web 转发
 
@@ -72,15 +72,15 @@ Claude 连接器和部分 Harness 插件参考 MIT 项目 [2389859005/coding-mob
 2. 在桌面网关 App 的 **Harness 官方 Web** 页点击 **扫描本机 Harness**，或选择程序。支持独立可执行程序和 npm 包中的 `@deepseek-ai/dsh/lib/bin.js`。JavaScript 入口需要 Node.js；Windows 的 `.cmd` / `.bat` 不直接执行。
 3. 选择工作目录和 Harness 数据目录并保存。默认数据目录是网关数据目录下的 `harness-home`，与既有 Harness 配置分开。请勿让两个运行中的 Harness 共用这个目录。
 4. 启动网关，再点击 **启动 Harness**。首次启动可能需要更长时间。模型提供商及凭据在官方 Web 界面中设置。
-5. 手机登录原来的网关地址，点击聊天列表下方 **Harness 官方 Web ↗**。也可以访问 `网关地址/harness/`；未登录时先登录，再进入 Harness。桌面页的 **打开 Harness** 使用相同入口。
+5. 在获准的私网设备上用浏览器访问原网关的 `/harness/`。仅当控制器、网关和 Harness 均提供对应能力时使用。
 6. 返回 Codex 网关可使用浏览器返回，或重新打开网关首页。停止 Harness 不停止 Codex 网关；停止网关会一并停止它启动的 Harness，运行中的 Harness 任务会中断。重新启动网关后需手动启动 Harness。
 
 Harness 程序、目录配置和进程启停只在桌面控制器中提供。Web 入口不提供网关层的安装、配置或启动接口；官方 Harness 界面自身的设置功能仍然保留。
 
 ### 网络和访问
 
-- 复用已有局域网、HTTPS 隧道或反向代理入口，无需额外公开 Harness 端口。
-- 自建反向代理需要允许 `/harness/` 下的 WebSocket Upgrade，并设置足够的上传大小和连接超时；仅打开 HTML 页面不代表实时交互已连通。
+- 只通过原网关的 Serve HTTPS 入口访问，不公开 Harness 端口。
+- 另行核对 `/harness/` 下的 WebSocket 实时连接、上传限额和超时。
 - 所有 Harness 页面、资源、HTTP API 和 WebSocket 都要求有效的网关登录。写请求和 WebSocket 必须来自当前入口的精确同源地址。
 - Harness 的启动令牌和登录 Cookie 只保存在网关进程内。浏览器不接收它们，网关 Cookie 也不会转发给 Harness。
 - 注销、撤销登录、封禁设备 IP 或停止 Harness 后，已有 WebSocket 会断开。
@@ -108,13 +108,5 @@ npm run test:desktop
 
 上游协议参考：[Web 包](https://github.com/deepseek-ai/deepseek-harness/tree/5badb15009ae1756c3afe0ae0cef1faafc290ccc/packages/bundle/web-app)、[公开部署说明](https://github.com/deepseek-ai/deepseek-harness/blob/5badb15009ae1756c3afe0ae0cef1faafc290ccc/docs/user/guide/public-deployments.md)。仓库版本的 `--public-url` 尚未出现在上述 npm 版本中，因此本实现使用共同支持的 `--profile web --no-open --port` 与官方前端的相对路径。
 
-
-## DSH 自带的 Mobile 连接
-
-Android / iOS 的电脑连接页增加 **DSH Mobile**。粘贴客户端 Mobile 功能生成的完整链接，或扫码后选择 DSH Mobile；确认目标后，App 打开该客户端原有的手机界面，保留路径、查询参数及片段。链接中的认证信息保存在设备加密存储中，电脑列表只显示地址来源，不显示认证参数。
-
-这类连接独立于 Bridge 网关连接，不调用 Bridge 专属账号、通知、探测和下载 API，也不注入 Bridge 聊天脚本。通知及网页主题由原 DSH Mobile 页面支持的能力决定；需要 Bridge 通知和统一聊天界面时，使用通用插件路线。原 Bridge 的主题、返回键和通知来源开关保持原行为。
-
-Android 9 及以上使用独立进程的 WebView 数据目录；Android 8 保留原 Bridge 功能，DSH Mobile 经确认后在系统浏览器中打开。iOS 使用独立临时网站数据存储，关闭后不保留网页 Cookie；重新打开时使用加密保存的原 Mobile 链接。如果客户端发的是一次性链接，需要在客户端重新生成。移除连接不修改原客户端账号或聊天。
 
 通用插件安装、配对、核心范围与更新规则参见 [插件说明](../bridge/clients/deepseek/plugin/README.md)。官方一键接入入口保留；导出的 ZIP 和 npm 格式 `.tgz` 均可用于本地安装，不代表已发布插件市场。

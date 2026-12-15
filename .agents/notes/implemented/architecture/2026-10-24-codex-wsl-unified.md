@@ -37,7 +37,7 @@ WSL 写操作和 `close()` 共用重入门锁。停用等待已接受的文件�
 
 定向 Node 测试覆盖统一导航、旧 WSL 链接、跨环境深链接竞态、四类筛选、新建项目响应隔离和账号作用域。Python 测试用真实 HTTP Handler 等待上传体，在停用后再到达文件字节，旧实现能复现落盘，修复后拒绝写入；另覆盖关闭先行和写入先行的顺序、原生/WSL 独立启用与分页分类。完整源码及合成浏览器回归的最终结果记录在隔离分支 `.tmp/wsl-unified/`。本机验证不代表 Windows/WSL 真机、移动 WebView、冻结包或升级验收。
 
-v2.1.4 基线整合后的全集为 Python 2269 项（82 跳过）及 Node 928 项（1 跳过），其余通过；浏览器在 390/1280 px 各执行 82 项 Codex/WSL/SSH 断言，共享创建弹窗另检查 320px 英文及 Claude/DSH。新增回归以真实 `_profile` 与缓存 Bridge 路径复现账号/SSH 切换问题，并验证 2001 轮 WSL 历史可完整按需读取。原生 Windows/WSL 与移动 WebView 尚需使用本轮包另行验收，详见 [验证记录](../../../../docs/architecture/windows-wsl-validation.md)。
+v2.1.4 基线整合后的全集为 Python 2269 项（82 跳过）及 Node 928 项（1 跳过），其余通过；浏览器在 390/1280 px 各执行 82 项 Codex/WSL/SSH 断言，共享创建弹窗另检查 320px 英文及 Claude/DSH。新增回归以真实 `_profile` 与缓存 Bridge 路径复现账号/SSH 切换问题，并验证 2001 轮 WSL 历史可完整按需读取。原生 Windows/WSL 与移动 WebView 尚需使用本轮包另行验收。适用范围见 [WSL 说明](../../../../docs/wsl-codex.md)。
 
 ## CLI 功能与 Claude WSL
 

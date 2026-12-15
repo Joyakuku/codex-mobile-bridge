@@ -12,6 +12,12 @@ Status: implemented
 
 `npm run verify-notes` 使用仓库内 Write Notes 脚本检查笔记目录、格式和归档封印。独立的 GitHub Actions 工作流在 PR 与 `main` 推送时运行该命令，归档校验读取本次变化前的基线。PR 模板要求说明适用的项目 Skill，并为非平凡决定链接笔记。
 
+### 项目规则与上游资料
+
+[项目 Skill 清单](../../../skills/README.md)记录两个上游基线和适用范围。项目适配保留在 Skill 入口，更新时审阅差异。鸿蒙[前端维护规范](../../../../docs/frontend-maintenance.md)负责界面要求，[原生开发入口](../../../../docs/architecture/harmony-arkts-visual-handoff.md)定位代码，[验收矩阵](../../../../docs/architecture/harmony-native-coverage.md)区分已验与缺口。实际网络入口按[私网决定](../architecture/2026-12-13-private-only.md)维护。历史任务中的设备授权、阶段顺序与未验结论不能作为本次操作依据。
+
+把同一套规则全文写进根说明、Skill、任务书和多个实施方案，容易留下互相冲突的操作方式。入口保留简短指引和相对链接，功能规则在所属文档更新，过时的指南和已吸收的提案直接删除。仍有独立价值的决策说明标明替代关系，封存记录保持原样。这需要同步检查相对路径和标题锚点，笔记结构校验不能覆盖所有文档链接。
+
 ## 当场审计
 
 按“项目级 Skill、团队 Skill、Agent 开发规范、笔记校验”检索活跃的 `process`、`architecture`、`proposed` 与 `rejected` 笔记。现有 PR 范围校验和维护范围笔记分别规定产品测试选择与代码维护范围，不涉及共享 Skill 分发；归档笔记保持不变。
@@ -24,7 +30,7 @@ Status: implemented
 
 ## Testing
 
-`npm run verify-notes` 通过：329 篇笔记的目录、相对链接和格式检查通过，归档封印检查通过（当前无归档笔记）。Ruby YAML 解析确认工作流包含 `verify` 任务并运行该命令；`git diff --check` 通过。Skill 按记录的上游提交安装，Apple Design 副本保留上游 MIT 许可证。
+`npm run verify-notes` 通过：329 篇笔记的目录、相对链接和格式检查通过，归档封印检查通过（首次接入时无归档笔记）。Ruby YAML 解析确认工作流包含 `verify` 任务并运行该命令；`git diff --check` 通过。Skill 按记录的上游提交安装，Apple Design 副本保留上游 MIT 许可证。
 
 ## Consequences
 
