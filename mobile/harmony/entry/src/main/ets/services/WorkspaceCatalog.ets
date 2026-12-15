@@ -15,6 +15,19 @@ export class DirectoryItem {
   count: number = 0;
   pinned: boolean = false;
   unread: boolean = false;
+  running: number = 0;
+  awaiting: number = 0;
+  activity(row: ArchiveObject, connected: boolean): void {
+    const live = connected && row['connected'] !== false && row['readOnly'] !== true;
+    this.awaiting = live && (row['awaitingResponse'] === true ||
+      (Array.isArray(row['requests']) && (row['requests'] as ArchiveObject[]).length > 0)) ? 1 : 0;
+    this.running = live && !this.awaiting && (row['status'] === 'active' ||
+      (row['turnStatus'] === 'inProgress' && row['status'] !== 'idle')) ? 1 : 0;
+  }
+  signature(): string {
+    return JSON.stringify([this.key, this.title, this.expanded, this.count, this.subtitle, this.pinned, this.unread,
+      this.rename, this.fork, this.time, this.path, this.project, this.running, this.awaiting]);
+  }
   rename: boolean = false;
   fork: boolean = false;
   time: number = 0;
@@ -58,6 +71,21 @@ export class WorkspaceCatalog {
     });
     return key;
   }
+  ids(): string[] {
+    return Array.from(this.sessions.keys()).map((key: string) => new SessionTarget(key).id);
+  }
+  clearActivity(): void {
+    this.sessions.forEach((item: DirectoryItem) => { item.running = 0; item.awaiting = 0; });
+  }
+  updateActivity(host: string, ids: string[], rows: ArchiveObject[]): void {
+    const allowed = new Set<string>(ids);
+    for (const id of ids) { this.sessions.get(JSON.stringify(['codex', host, id]))?.activity({}, false); }
+    for (const row of rows) {
+      if (row && row['host'] === host && allowed.has(label(row, 'id'))) {
+        this.sessions.get(JSON.stringify(['codex', host, row['id']]))?.activity(row, row['connected'] === true);
+      }
+    }
+  }
   replace(data: DirectorySnapshot): void {
     const groups = new Map<string, WorkspaceGroup>(), names = new Map<string, number>();
     const paths = new Map<string, number>(), sources = new Set<string>();
@@ -90,6 +118,11 @@ export class WorkspaceCatalog {
       const item = new DirectoryItem(session, label(row, 'title') || label(row, 'name') || '未命名对话', false);
       const time = Number(row['recency'] || row['updatedAt'] || row['lastUserInputAt'] || 0);
       item.time = Number.isFinite(time) && time > 0 && time < 8.64e15 ? (time < 1e12 ? time * 1000 : time) : 0;
+      if (!codex) { item.activity(row, data.connected); }
+      else {
+        const previous = this.sessions.get(session);
+        if (previous && data.connected && row['connected'] !== false && row['readOnly'] !== true) { item.running = previous.running; item.awaiting = previous.awaiting; }
+      }
       item.pinned = row['bridgePinned'] === true;
       const access = row['access'] as ArchiveObject;
       item.rename = access?.['canConfigure'] === true;
@@ -128,6 +161,10 @@ export class WorkspaceCatalog {
       if (!items.length) { continue; }
       header.count = items.length;
       header.expanded = !!query || pinned || !!source || !this.closed.has(header.key);
+      header.running = 0; header.awaiting = 0;
+      if (!header.expanded) {
+        for (const item of items) { header.running += item.running; header.awaiting += item.awaiting; }
+      }
       result.push(header);
       if (header.expanded) { result.push(...items); }
     }

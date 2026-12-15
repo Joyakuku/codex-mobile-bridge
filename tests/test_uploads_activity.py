@@ -2,6 +2,7 @@ import base64
 import copy
 import http.client
 import json
+import tempfile
 import time
 import unittest
 import uuid
@@ -10,12 +11,30 @@ import hashlib
 from unittest.mock import patch
 
 import test_bridge as support
+from bridge.features.workspace.files import artifact_descriptors
 from bridge.features.workspace.uploads import Uploads, MAX_FILE
 from bridge.clients.codex.ipc import IPCError
 from bridge.clients.codex.remote import upload_file
 
 THREAD = support.THREAD
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR7kAAAAASUVORK5CYII=')
+
+
+class ArtifactDescriptors(unittest.TestCase):
+    def test_only_project_markdown_gets_a_verified_relative_base(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name) / 'project'
+            (root / 'docs').mkdir(parents=True)
+            artifacts = {}
+            for key, path in [('doc', root / 'docs' / 'note.MD'), ('other', root.parent / 'other.md'),
+                              ('alias', root / 'actual.md'), ('plain', root / 'file.txt')]:
+                path.touch()
+                artifacts[key] = dict(name='alias.md' if key == 'alias' else path.name,
+                                      path=path, reference=key, references=[key], image=False)
+            rows = artifact_descriptors(artifacts, root)
+            self.assertEqual([r.get('projectPath') for r in rows], ['docs/note.MD', None, None, None])
+            self.assertFalse(any('path' in r for r in rows))
+            self.assertFalse(any('projectPath' in r for r in artifact_descriptors(artifacts, None)))
 
 
 class UploadActivityTests(unittest.TestCase):
@@ -192,9 +211,14 @@ class UploadActivityTests(unittest.TestCase):
             self.fixture.revision += 1;self.fixture.snapshot()
             with session.condition: self.assertTrue(session.condition.wait_for(lambda: session.state['threadRuntimeStatus']['type']=='active', timeout=2))
             self.assertEqual(self.bridge.activity([THREAD])[0]['status'], 'active')
-            self.bridge._disconnected()
-            with patch.object(self.bridge, '_attach'):
-                self.assertEqual(self.bridge.activity([THREAD])[0]['status'], 'unknown')
+            self.assertFalse(self.bridge.activity([THREAD])[0]['awaitingResponse'])
+            with patch.object(session, 'pending_requests', return_value=[{'id': 'approval'}]):
+                self.assertTrue(self.bridge.activity([THREAD])[0]['awaitingResponse'])
+                self.bridge._disconnected()
+                with patch.object(self.bridge, '_attach'):
+                    stale = self.bridge.activity([THREAD])[0]
+                    self.assertEqual(stale['status'], 'unknown')
+                    self.assertFalse(stale['awaitingResponse'])
 
     def test_opening_activity_only_session_still_loads_saved_prefix(self):
         self.fixture.state['turnsPagination'] = {'hasLoadedOldest': False}

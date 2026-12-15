@@ -445,3 +445,15 @@ test('goal and compact only use the pinned root and never the delivery endpoint'
   assert.match(f.posts()[0].path,/\/composer-action\?host=local$/);
   assert.equal(f.posts()[0].body.objective,'完成目标');
 });
+
+for(const temporary of [true,false])test('A11 accepted side send clears only the submitted draft, temporary='+temporary,async t=>{
+  const f=await fixture(t);
+  if(temporary)Object.assign(f.side,{temporary:true,draftAccount:'temporary:'+f.child});
+  const editor=f.sideEditor();await editor.open('','');editor.fields.text='side draft';
+  f.respond=({body})=>({id:body.id,status:'accepted'});
+  assert.equal(await editor.submit('send'),'confirmed');
+  assert.equal(await editor.submit('send'),'blocked');
+  await editor.release();
+  const next=f.sideEditor();await next.open('','');assert.equal(next.fields.text,'');await next.release();
+  assert.equal(f.posts().length,1);
+});

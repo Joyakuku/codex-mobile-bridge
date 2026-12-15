@@ -216,9 +216,13 @@ export struct ConversationInput {
   }
   private completed(message: string): void {
     if (!this.active) { return; }
-    this.toast(message); this.reset(); this.refresh();
+    this.toast(message); this.reset();
+    // Release the old editor before refresh callbacks can mount another
+    // model on the same ArkUI component with its previous selection.
+    this.openingDraft = true;
+    this.refresh();
     const ticket = this.generation;
-    setTimeout(() => { if (ticket === this.generation) { this.update(); } }, 0);
+    setTimeout(() => { if (ticket === this.generation && this.active) { this.openingDraft = false; this.update(); } }, 0);
   }
   newChat: (() => void) | null = null;
   private async composerAction(version: string, action: string, objective: string): Promise<string> {

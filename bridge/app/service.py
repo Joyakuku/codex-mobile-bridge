@@ -40,7 +40,7 @@ from bridge.clients.codex.native_queue import read_native_queue
 from bridge.features.sessions.model import apply_patches, attachment_prompt, computer_use_approval, context_usage, items_array, normalize_state, normalize_request, ordered_turns, pending_requests, async_requests, async_question_answers, request_id, resumable_turn, user_display_text, merge_saved_message_times, prepend_saved_process
 from bridge.features.sessions.store import SessionStore, StoreUnavailable, persisted_submission_ids
 from bridge.features.sessions.model import condensed_completion, restore_indexed_process
-from bridge.features.workspace.files import artifact_paths, referenced_model_images, host_file_links, visualization_files, visualization_paths
+from bridge.features.workspace.files import artifact_descriptors, artifact_paths, referenced_model_images, host_file_links, visualization_files, visualization_paths
 from bridge.features.workspace.visualize import identifier as visualization_id, read_source as read_visualization
 from bridge.features.workspace.visualize_payload import read_request as visualization_read_request
 from bridge.features.workspace.workspace import operate as workspace_operation
@@ -3297,6 +3297,7 @@ class Bridge:
                 last = next((t for t in reversed(turns) if t.get('turnId')), {})
                 rows.append({'id': session.id, 'host': self.host, 'recency': recencies.get(session.id, 0), 'connected': session.connected,
                              'status': state.get('threadRuntimeStatus', {}).get('type') if session.connected else 'unknown',
+                             'awaitingResponse': bool(session.connected and session.pending_requests()),
                              'turnId': last.get('turnId'), 'turnStatus': last.get('status')})
         return rows
 
@@ -4772,7 +4773,7 @@ class Bridge:
         with session.condition:
             source = session.state if session.connected else session.history_state or session.state
             artifacts = artifact_paths(source or {}, self.store.home) if self.local else {}
-        view["files"] = [{"id": k, "name": v["name"], "reference": v["reference"], "references": v["references"], "image": v["image"]} for k, v in artifacts.items()]
+        view['files'] = artifact_descriptors(artifacts, (source or {}).get('cwd'))
         view['files'] = visualization_files(source or {}, host_file_links(source or {}, view['files']))
         self._overlay_native_goal(session, thread_id, view)
         self._submission_meta(session, view)
@@ -5453,7 +5454,7 @@ class Bridge:
             {'items': media_items},
         ]}
         artifacts = artifact_paths(file_state, self.store.home) if self.local else {}
-        result['files'] = [{'id': k, 'name': v['name'], 'reference': v['reference'], 'references': v['references'], 'image': v['image']} for k, v in artifacts.items()]
+        result['files'] = artifact_descriptors(artifacts, cwd)
         result['files'] = visualization_files(file_state, host_file_links(file_state, result['files']))
         if not detail and sync_mode != 'process':
             self._submission_meta(session, result['meta'])

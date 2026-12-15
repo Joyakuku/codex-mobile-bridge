@@ -89,6 +89,10 @@
       "value": "#737579"
     },
     {
+      "name": "waiting",
+      "value": "#985900"
+    },
+    {
       "name": "response_prompt",
       "value": "#5E6064"
     }

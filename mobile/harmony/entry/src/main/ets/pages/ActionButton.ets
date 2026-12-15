@@ -1,8 +1,10 @@
+import { reducedMotion } from './MessageArrival';
 import { TypeScale, PageMetrics } from './TypeScale';
 
 // Allow the label to determine height, including system font scaling.
 @Component
 export struct ActionButton {
+  @State private pressed: boolean = false;
   @Prop label: string;
   @Prop symbol: Resource | null = null;
   @Prop focusKey: string = '';
@@ -37,6 +39,13 @@ export struct ActionButton {
     .constraintSize({ minHeight: 48, minWidth: 48, maxWidth: '100%' })
     .id(this.focusKey || 'assistant-action-' + this.getUniqueId())
     .enabled(this.available).accessibilityText(this.label)
+      .scale({ x: this.pressed ? 0.97 : 1, y: this.pressed ? 0.97 : 1 })
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Move || reducedMotion()) { return; }
+        this.getUIContext().animateTo({ duration: 100, curve: Curve.EaseOut }, () => {
+          this.pressed = event.type === TouchType.Down;
+        });
+      })
     .onClick(() => { this.action(); })
   }
 }
@@ -45,6 +54,7 @@ export struct ActionButton {
 // Icon-only actions always expose their full name to keyboards and screen readers.
 @Component
 export struct ReadingAction {
+  @State private pressed: boolean = false;
   @Prop label: string;
   @Prop icon: Resource;
   @Prop available: boolean = true;
@@ -66,6 +76,13 @@ export struct ReadingAction {
       .padding({ left: PageMetrics.pair, right: PageMetrics.pair, top: PageMetrics.pair, bottom: PageMetrics.pair })
       .constraintSize({ minHeight: 48, minWidth: 48, maxWidth: '100%' })
       .enabled(this.available).accessibilityText(this.label)
+      .scale({ x: this.pressed ? 0.97 : 1, y: this.pressed ? 0.97 : 1 })
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Move || reducedMotion()) { return; }
+        this.getUIContext().animateTo({ duration: 100, curve: Curve.EaseOut }, () => {
+          this.pressed = event.type === TouchType.Down;
+        });
+      })
       .onClick(() => { if (this.available) { this.action(); } })
   }
 }

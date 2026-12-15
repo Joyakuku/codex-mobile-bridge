@@ -1,3 +1,5 @@
+import { common } from '@kit.AbilityKit';
+import { DirectoryFeed } from '../services/DirectoryFeed';
 import { SessionMenu } from './SessionMenu';
 import { SessionWindow } from '../services/SessionWindow';
 import { ReadingRow } from '../services/ArchiveReader';
@@ -37,9 +39,15 @@ class DirectorySource implements IDataSource {
   unregisterDataChangeListener(listener: DataChangeListener): void {
     this.listeners = this.listeners.filter((item: DataChangeListener) => item !== listener);
   }
+  private signatures: string[] = [];
   replace(items: DirectoryItem[]): void {
-    this.items = items;
-    this.listeners.forEach((listener: DataChangeListener) => listener.onDataReloaded());
+    const before = this.items, old = this.signatures;
+    this.items = items; this.signatures = items.map((item: DirectoryItem) => item.signature());
+    const reset = before.length !== items.length || before.some((item: DirectoryItem, i: number) => item.key !== items[i].key);
+    this.listeners.forEach((listener: DataChangeListener) => {
+      if (reset) { listener.onDataReloaded(); return; }
+      for (let i = 0; i < items.length; i++) { if (old[i] !== this.signatures[i]) { listener.onDataChange(i); } }
+    });
   }
 }
 
@@ -226,7 +234,7 @@ export struct WorkspacePage {
   records: () => void = () => {};
   licenses: () => string = () => '';
   permission: () => boolean | null = () => null;
-  @State settings: boolean = false;
+  @State @Watch('syncRail') settings: boolean = false;
   @State section: string = '';
   @State content: string = '';
   private childBack: () => void = () => {};
@@ -236,10 +244,10 @@ export struct WorkspacePage {
   private scroll: Scroller = new Scroller();
   private searchTimer: number = -1;
   private attempt: string = '';
-  @State widthVp: number = 0;
-  @State heightVp: number = 0;
-  @State panelOpen: boolean = false;
-  @State drawer: boolean = false;
+  @State @Watch('syncRail') widthVp: number = 0;
+  @State @Watch('syncRail') heightVp: number = 0;
+  @State @Watch('syncRail') panelOpen: boolean = false;
+  @State @Watch('syncRail') drawer: boolean = false;
   private focusTimer: number = -1;
   private focus(id: string): void {
     clearTimeout(this.focusTimer);
@@ -249,7 +257,7 @@ export struct WorkspacePage {
       try { this.getUIContext().getFocusController().requestFocus(id); } catch { /* A transition detached the target. */ }
     }, 0);
   }
-  @State private dockSessions: boolean = false;
+  @State @Watch('syncRail') private dockSessions: boolean = false;
   @State private moving: number = 0;
   @State private fraction: number = 0;
   private railAnimator: AnimatorResult | null = null;
@@ -467,12 +475,37 @@ export struct WorkspacePage {
   @State proof: ReaderSnapshot | null = null;
   @State details: DirectoryItem | null = null;
   @State originalTitle: string = '';
-  @State transferring: boolean = false;
+  @State @Watch('syncRail') transferring: boolean = false;
   private entry: string = '';
   private host: string = '';
   private requestedOffset: number = 0;
 
+  private foreground: boolean = false;
+  private unbindRail: () => void = () => {};
+  private feed: DirectoryFeed | null = null;
+  private railActive = (active: boolean): void => { this.foreground = active; this.syncRail(); };
+  private syncRail(): void {
+    if (!this.foreground || !this.sessionsVisible() || this.settings || this.transferring || this.readingOnly ||
+        !this.online || this.directoryBusy || !this.catalog.entry) {
+      this.feed?.stop(); this.feed = null; return;
+    }
+    if (!this.feed) {
+      this.model.clearActivity(); this.filter();
+      this.feed = new DirectoryFeed(this.model, () => this.filter(), (fresh: DirectorySnapshot) => {
+        // Keep the local icon preferences and the long-press target intact.
+        fresh.excluded = this.catalog.excluded; fresh.clients = fresh.filterIcons();
+        this.model.replace(fresh); fresh.sessions = []; this.catalog = fresh;
+        if (this.selection && this.model.contains(this.selection)) { this.selectedItem = this.model.detail(this.selection); }
+        this.filter(); this.syncRail();
+      }, () => this.reject());
+    }
+    this.feed.open(this.online, this.catalog);
+  }
   aboutToAppear(): void {
+    this.foreground = true;
+    const hub = (this.getUIContext().getHostContext() as common.UIAbilityContext).eventHub;
+    hub.on('bridge-foreground', this.railActive);
+    this.unbindRail = () => hub.off('bridge-foreground', this.railActive);
     this.registerBack(() => this.back());
     if (!this.initialSession && this.localPage && this.startupPreview()) { this.startupPage = this.localPage; }
     if (!this.awaitingConnection) { this.openDirectory(); }
@@ -493,6 +526,8 @@ export struct WorkspacePage {
     this.load(entry, host, 0, true);
   }
   aboutToDisappear(): void {
+    this.railActive(false);
+    this.unbindRail();
     this.closeMenu(); this.unreadRevision++; SessionWindow.current?.close();
     this.clearPreview();
     this.clearMotion(); this.directoryEpoch++; this.directoryReader?.cancel(); this.directoryReader = null;
@@ -554,6 +589,7 @@ export struct WorkspacePage {
     if (this.transferring || !this.online || this.paneLocked()) { return; }
     // Directory queries have their own lifetime. Refreshing a group or
     // looking at another source cannot cancel a live page or its tools.
+    this.feed?.stop(); this.feed = null;
     const revision = ++this.directoryEpoch;
     const initialRead = opening && this.firstLoad;
     // A displayed local conversation owns the reading position. Directory
@@ -611,6 +647,7 @@ export struct WorkspacePage {
       mark?.(revision !== this.directoryEpoch ? '目录取消' : ready ? '目录数据就绪' : '目录读取失败');
       if (revision === this.directoryEpoch) {
         this.directoryReader = null; this.directoryBusy = false;
+        if (ready) { this.syncRail(); } else { this.model.clearActivity(); this.filter(); }
         if (initialRead) {
           this.discardLaunch();
           if (!ready) { this.previewOffline = !!this.startupPage && this.startupPreview(); }
@@ -749,6 +786,20 @@ export struct WorkspacePage {
             Image($r('app.media.rail_pin')).width(16).height(16).margin({ top: 4 })
               .fillColor($r('app.color.subtle')).accessibilityLevel('no')
           }
+          if (item.running) {
+            Row({ space: 3 }) {
+              if (deviceInfo.sdkApiVersion >= 23 && accessibility.isAnimationReduceEnabledSync()) {
+                Circle().width(10).height(10).fill(Color.Transparent).stroke($r('app.color.accent')).strokeWidth(2)
+              } else {
+                LoadingProgress().width(15).height(15).color($r('app.color.accent'))
+              }
+              if (item.group) { Text(String(item.running)).fontSize(TypeScale.caption).fontColor($r('app.color.accent')) }
+            }.height(24).accessibilityLevel('no')
+          }
+          if (item.awaiting) {
+            Text(item.group ? '! ' + item.awaiting : '!').fontSize(TypeScale.note).fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.waiting')).lineHeight(TypeScale.compactLine).accessibilityLevel('no')
+          }
           if (item.unread) {
             Circle().width(8).height(8).fill($r('app.color.accent')).margin({ top: 8 }).accessibilityLevel('no')
           }
@@ -775,7 +826,8 @@ export struct WorkspacePage {
       .padding({ top: PageMetrics.pair, bottom: PageMetrics.pair, left: item.group || item.pinned ? 8 : 32, right: 8 })
       .backgroundColor(item.key === this.selection ? $r('app.color.selection') : Color.Transparent)
       .enabled(!this.transferring && !this.directoryBusy)
-      .accessibilityText(item.title + (item.unread ? '，未读' : '') + (item.key === this.selection ? '，已选' : '') + (item.pinned ? '，已置顶' : '') + (item.group ? (item.expanded ? '，已展开' : '，已折叠') : ''))
+      .accessibilityText(item.title + (item.running ? '，运行中' + (item.group ? item.running : '') : '') +
+        (item.awaiting ? '，待回应' + (item.group ? item.awaiting : '') : '') + (item.unread ? '，未读' : '') + (item.key === this.selection ? '，已选' : '') + (item.pinned ? '，已置顶' : '') + (item.group ? (item.expanded ? '，已展开' : '，已折叠') : ''))
       .onClick(() => {
         if (!item.group) { this.chooseSession(item.key); }
         else if (!this.search.trim() && !this.pinned && !this.source) { this.model.toggle(item.key); this.filter(); }
@@ -905,7 +957,7 @@ export struct WorkspacePage {
         LazyForEach(this.list, (item: DirectoryItem) => {
           ListItem() { this.row(item) }
             .padding({ top: item.group ? PageMetrics.pair : 2 })
-        }, (item: DirectoryItem) => JSON.stringify([item.key, item.title, item.expanded, item.count, item.subtitle, item.pinned, item.unread, item.rename, item.fork, item.time, item.path, item.project]))
+        }, (item: DirectoryItem) => item.signature())
         if (this.catalog.more) {
           ListItem() {
             ActionButton({ label: '载入更多会话', secondary: true, available: !this.directoryBusy,

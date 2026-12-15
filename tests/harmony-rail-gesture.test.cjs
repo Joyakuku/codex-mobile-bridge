@@ -15,7 +15,7 @@ const program = [
   online.slice(online.indexOf('function value('), online.indexOf('const pageRows')),
   tools.slice(tools.indexOf('export class ProjectLayout')),
   read('services/RailGesture'), read('services/WorkspaceCatalog'),
-  workspace.split('  @Builder')[0].replace('@Component','').replace('export struct WorkspacePage','class WorkspacePage').replaceAll("@Watch('connectionChanged') ",'')
+  workspace.split('  @Builder')[0].replace('@Component','').replace('export struct WorkspacePage','class WorkspacePage').replace(/@Watch[(]'(?:connectionChanged|syncRail)'[)] /g,'')
     .replace(/@(State|Prop) /g, '') + '}'
 ].join('\n').replace(/^import .*;$/gm, '').replaceAll('export ', '');
 const { RailGesture, ProjectLayout, DirectorySnapshot, WorkspacePage } = vm.runInNewContext(
@@ -29,6 +29,7 @@ const proof = id => ({ page: { session: key(id) }, verifiedSession: key(id), dir
 function fixture() {
   const page = new WorkspacePage(), animations = [], selected = [], reads = [], focus = [], lifecycle = [];
   page.getUIContext = () => ({
+    getHostContext: () => ({ eventHub: { on() {}, off() {} } }),
     getFocusController: () => ({ requestFocus: id => focus.push(id) }),
     createAnimator: options => {
       const animation = { options, play() {}, cancel() { this.cancelled = true; } };

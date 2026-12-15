@@ -190,7 +190,7 @@ test('A07 A15 confirmed completed groups and cut visible replies fold without gr
 
 test('A07 user movement coalesces a pending refresh and ignores programmatic positioning', () => {
   const page = read('pages/ReadingPage');
-  const methods = page.slice(page.indexOf('  private movement:'), page.indexOf('  private stack:'));
+  const methods = page.slice(page.indexOf('  private movement:'), page.indexOf('  private stack:')).replaceAll('@State ', '');
   const ScrollSource = { SCROLLER: 1, SCROLLER_ANIMATION: 2, EDGE_EFFECT: 3, DRAG: 4, FLING: 5 };
   const Page = vm.runInNewContext(stripTypeScriptTypes('class Page {\n' + methods + '}') + '\nPage', { ScrollSource, clearTimeout, setTimeout });
   const instance = new Page();

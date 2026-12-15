@@ -204,6 +204,12 @@ export struct SideComposer {
       const answer = await model.submit(mode);
       if (!this.active) { return; }
       if (answer === 'blocked') { this.notice = '未能核实发送条件，输入已保留'; this.refresh(); return; }
+      // The parent can re-open a draft within the same UI frame. Discard
+      // this input's presentation only after the matching receipt was settled.
+      if (answer === 'confirmed' && model === this.model) {
+        this.text = ''; this.quotes = []; this.files = []; this.expanded = -1;
+        this.quoteVersion++; this.restore = true;
+      }
       this.done(answer === 'confirmed' ? (mode === 'queue' ? '已排队' : mode === 'steer' ? '已补充' : '已发送') :
         answer === 'review' ? '未发出，请核对原侧聊' : '发送结果待确认，请在原侧聊的消息管理中核对');
     } finally { if (this.active) { this.busy = false; } }

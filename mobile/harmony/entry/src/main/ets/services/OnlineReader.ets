@@ -167,6 +167,7 @@ function completeCatalog(data: ArchiveObject, codex: boolean): boolean {
 }
 
 export class DirectorySnapshot {
+  connected: boolean = false;
   authorized: ArchiveObject[] = [];
   excluded: string[] = [];
   filterIcons(): ArchiveObject[] {
@@ -249,6 +250,12 @@ export function bindReadingFiles(page: ReadingPage, wire: ArchiveObject, version
       if (project.split('/').pop() !== name) { continue; }
       try { new ProjectRequest('preview', project).parameters(); } catch { continue; }
     } else if (file['scope'] !== undefined || !/^[a-f0-9]{64}$/.test(id)) { continue; }
+    if (!project && directory && /\.md$/i.test(name) && file['image'] === false) {
+      const base = value(file, 'projectPath');
+      if (base && base.split('/').pop() === name) {
+        try { new ProjectRequest('preview', base).parameters(); project = base; } catch { /* No link base. */ }
+      }
+    }
     const aliases = file['references'] as string[];
     if (aliases !== undefined && (!Array.isArray(aliases) || aliases.length > 512)) { continue; }
     const references = [value(file, 'reference')].concat(aliases || []);
@@ -627,6 +634,7 @@ export class OnlineReader {
     });
   }
   cancel(): void {
+    this.catalogStream?.cancel(); this.catalogStream = null;
     this.pendingCatalog?.();
     this.generation++; this.http.cancel(); this.checkingParent?.cancel(); this.checkingParent = null;
   }
@@ -858,6 +866,44 @@ export class OnlineReader {
   }
   // The host listing returns the first offset + 101 rows, never a disjoint page.
   // Keep one validated prefix. A refresh replaces it, including removals.
+  // The stream and the activity snapshots share one validated binding. A
+  // cancelled directory must never cancel the open conversation's reader.
+  async watchDirectory(entry: string, specs: ArchiveObject[], consume: (data: ArrayBuffer) => void,
+    ready: (read: (hosts: ArchiveObject) => Promise<ArchiveObject[]>) => void): Promise<number> {
+    const ticket = this.generation, cookie = DeviceBinding.cookies(this.base);
+    const current = (): boolean => ticket === this.generation && this.selected() && !this.side &&
+      this.account.status === 'valid' && !!cookie && DeviceBinding.cookies(this.base) === cookie;
+    const identity = new ReaderSnapshot();
+    let csrf = '';
+    const get = async (path: string): Promise<ArchiveObject> => {
+      if (!current()) { throw new Error('已取消'); }
+      const data = await this.http.json(this.base, path, cookie) as ArchiveObject;
+      if (path === '/api/auth' && data['online'] !== false) { csrf = value(data, 'csrf'); }
+      return data;
+    };
+    const enabled = await this.authenticate(cookie, get, identity);
+    if (!current() || !enabled?.includes(entry) || !/^[a-zA-Z0-9_-]{32,128}$/.test(csrf)) {
+      return identity.identityRejected ? 401 : 403;
+    }
+    const headers: Record<string, string> = { 'X-CSRF-Token': csrf };
+    ready(async (hosts: ArchiveObject): Promise<ArchiveObject[]> => {
+      if (!current()) { throw new Error('已取消'); }
+      const data = await this.http.json(this.base, '/api/activity', cookie,
+        JSON.stringify({ 'hosts': hosts } as ArchiveObject), headers) as ArchiveObject;
+      if (!Array.isArray(data['sessions']) || !current() || !await this.bound() || !current()) { throw new Error('连接已变化'); }
+      return data['sessions'] as ArchiveObject[];
+    });
+    const stream = new GatewayHttp(1800000);
+    this.catalogStream = stream;
+    try {
+      const response = await stream.request(this.base, '/api/updates', cookie, 1048576, (data: ArrayBuffer) => {
+        if (!current()) { throw new Error('已取消'); }
+        consume(data);
+      }, JSON.stringify({ 'specs': specs } as ArchiveObject), headers);
+      return response.status;
+    } finally { if (this.catalogStream === stream) { this.catalogStream = null; } }
+  }
+  private catalogStream: GatewayHttp | null = null;
   async directory(entry: string = '', host: string = '', offset: number = 0,
     hidden?: () => Promise<string[]>, mark?: (stage: string) => void): Promise<DirectorySnapshot | null> {
     this.cancel();
@@ -960,6 +1006,7 @@ export class OnlineReader {
         const codex = instance || entry === 'codex';
         if (!completeCatalog(data, codex)) { return result; }
         const rows = data['sessions'] as ArchiveObject[];
+        result.connected = data['connected'] !== false && data['readOnly'] !== true;
         result.more = codex && rows.length > offset + 100 && offset < 9900;
         result.sessions = codex ? rows.slice(0, offset + 100) : rows;
         result.entry = entry; result.host = source; result.offset = offset;

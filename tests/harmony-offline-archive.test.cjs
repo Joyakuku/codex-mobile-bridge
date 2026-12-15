@@ -1090,10 +1090,11 @@ test('A04 unsupported online content permits explicit workspace handoff only for
 function directoryPage(f,reader){
  const src=fs.readFileSync('mobile/harmony/entry/src/main/ets/pages/WorkspacePage.ets','utf8')
   .split('  @Builder')[0].replace(/^import .*;\r?\n/gm,'').replace('@Component','')
-  .replace('export struct WorkspacePage','class WorkspacePage').replaceAll("@Watch('connectionChanged') ",'').replace(/@(State|Prop) /g,'')+'}';
+  .replace('export struct WorkspacePage','class WorkspacePage').replace(/@Watch[(]'(?:connectionChanged|syncRail)'[)] /g,'').replace(/@(State|Prop) /g,'')+'}';
  Object.assign(f.context,{clearTimeout,setTimeout,Scroller:class{},SessionWindow:{current:null}});
  vm.runInContext(stripTypeScriptTypes(src)+'\nglobalThis.NativeWorkspace=WorkspacePage;',f.context);
  const page=new f.context.NativeWorkspace();page.online=reader;
+ page.getUIContext=()=>({getHostContext:()=>({eventHub:{on(){},off(){}}})});
  return page;
 }
 test('A03 A13 native controller keeps search behind settings and drops the previous list on a failed source switch',async()=>{
@@ -1627,6 +1628,8 @@ print(json.dumps(pages))
      page.following=()=>false;
     }
     if(n===5){
+     assert.equal(first.turnStatus,'completed');
+     assert.equal(first.completed,true);
      assert.equal(answers[0].answer,'One\n\nTwo');
      assert.deepEqual(Array.from(page.source.items,r=>r.role),['user','turnSummary','assistant','assistant']);
      assert.equal(page.route.anchorKey,page.source.getData(1).key);

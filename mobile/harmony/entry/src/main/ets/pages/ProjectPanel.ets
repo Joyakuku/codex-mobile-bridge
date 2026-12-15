@@ -13,6 +13,7 @@ import { PicturePreview } from '../services/PicturePreview';
 import { LengthMetrics } from '@kit.ArkUI';
 import { OnlineReader, ReaderSnapshot } from '../services/OnlineReader';
 import { projectDestination, ProjectDownload, ProjectBookmark, ProjectRequest, ProjectView, ProjectItem } from '../services/ProjectTools';
+import { DocumentLines, ReadingDocument } from './ReadingDocument';
 import { ReadingPicture } from './ReadingPicture';
 import { ReadingMessage } from './ReadingMessage';
 import { ReadingRow } from '../services/ArchiveReader';
@@ -188,6 +189,8 @@ export struct ProjectPanel {
   @State next: ProjectRequest | null = null;
   @State canBack: boolean = false;
   @State code: boolean = false;
+  private documentBack: () => boolean = () => false;
+  @State document: DocumentLines | null = null;
   @State picture: image.PixelMap | null = null;
   private releasePicture(): void {
     const previous = this.picture;
@@ -243,6 +246,7 @@ export struct ProjectPanel {
     if (this.gitMenu) { this.gitMenu = false; return; }
     if (this.uploadOpen || this.picking) { this.stopUpload(); return; }
     if (this.filters) { this.filters = false; return; }
+    if (this.document && this.documentBack()) { return; }
     if (this.trail.length) { this.load(this.trail.pop()!); return; }
     if (this.route.action === 'files' && this.route.path) {
       this.directory(this.route.path.split('/').slice(0, -1).join('/')); return;
@@ -493,6 +497,7 @@ export struct ProjectPanel {
     this.stopGit(); this.gitChoices = []; this.gitVersion = '';
     this.stopUpload(); this.stopPreparing(); this.releasePicture();
     clearTimeout(this.restoreTimer);
+    this.document = null;
     this.reader?.cancel(); this.pending = request; this.loading = true;
     this.source.replace([]); this.first = 0; this.code = false; this.heading = request.path;
     this.search = request.search; this.pathInput = request.path; this.route = request; this.filters = false;
@@ -516,6 +521,10 @@ export struct ProjectPanel {
       }
       if (request.action.startsWith('git-')) { this.prepareGit(request, response.data); }
       this.heading = result.heading; this.note = result.note; this.code = !!result.source;
+      if (request.action === 'preview' && /\.md$/i.test(request.path) && response.data['kind'] === 'text') {
+        this.document = new DocumentLines(result.source, 0, request.path.split('/').pop() || '', request.path);
+        return;
+      }
       this.previous = result.previous; this.next = result.next; this.source.replace(result.items);
       const first = Math.min(result.items.length - 1 + (result.previous ? 1 : 0), request.first);
       if (first >= 0) {
@@ -869,7 +878,11 @@ export struct ProjectPanel {
   }
   @Builder
   private contents() {
-      if (this.picture) {
+      if (this.document) {
+        ReadingDocument({ content: this.document, reader: () => this.reader?.projectReader() || null,
+          access: () => this.presented && !this.loading && this.active === 'files' ? this.proof : null,
+          register: (back: () => boolean) => { this.documentBack = back; } }).width('100%').layoutWeight(1)
+      } else if (this.picture) {
         ReadingPicture({ picture: this.picture, label: '项目图片 ' + this.heading })
           .width('100%').layoutWeight(1)
       } else {

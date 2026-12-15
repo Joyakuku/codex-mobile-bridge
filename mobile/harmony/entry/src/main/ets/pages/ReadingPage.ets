@@ -1,4 +1,4 @@
-import { MessageArrival } from './MessageArrival';
+import { MessageArrival, ActivityPulse, reducedMotion } from './MessageArrival';
 import { DocumentLines, ReadingDocument } from './ReadingDocument';
 import { SurfaceMessage } from './VisualFrame';
 import { QueuePanel } from './QueuePanel';
@@ -53,20 +53,23 @@ class ReadingSource implements IDataSource {
     for (const item of this.items) { previous.set(item.key, item); }
     const next = rows.map((row: ReadingRow) => {
       const old = previous.get(row.key);
-      if (old && this.rendered.get(row.key) === this.stateOf(row) && old.version === row.version && old.answer === row.answer && old.role === row.role &&
-          old.turn === row.turn && old.text === row.text && old.kind === row.kind && old.status === row.status &&
+      if (old && (old !== row || this.rendered.get(row.key) === this.stateOf(row)) && old.version === row.version && old.answer === row.answer && old.role === row.role &&
+          old.turn === row.turn && (row.role === 'user' || old.turnStatus === row.turnStatus) && old.text === row.text && old.kind === row.kind && old.status === row.status &&
           old.timingOnly === row.timingOnly && old.turnOpen === row.turnOpen && old.completionKnown === row.completionKnown && old.turnError === row.turnError &&
           old.turnStartedAt === row.turnStartedAt && old.turnCompletedAt === row.turnCompletedAt &&
           old.activityType === row.activityType && old.toolName === row.toolName &&
-          JSON.stringify(old.commandActions) === JSON.stringify(row.commandActions) &&
+          ((!old.commandActions.length && !row.commandActions.length) || JSON.stringify(old.commandActions) === JSON.stringify(row.commandActions)) &&
           old.ended === row.ended && old.laterQuestion === row.laterQuestion && old.alert === row.alert && old.count === row.count &&
           old.messageTime === row.messageTime && old.reasoningCount === row.reasoningCount && old.response === row.response &&
           (row.role !== 'assistant' || old.completed === row.completed) && old.phase === row.phase && old.truncated === row.truncated &&
           ((!row.files.length && !old.sections?.length) || keepFiles) && old.sameFiles(row) &&
-          JSON.stringify(old.attachments) === JSON.stringify(row.attachments) &&
-          JSON.stringify(old.attachmentRefs) === JSON.stringify(row.attachmentRefs)) {
+          ((!old.attachments.length && !row.attachments.length) || JSON.stringify(old.attachments) === JSON.stringify(row.attachments)) &&
+          ((!old.attachmentRefs.length && !row.attachmentRefs.length) || JSON.stringify(old.attachmentRefs) === JSON.stringify(row.attachmentRefs))) {
         // A global watch stamp advances for unrelated messages. Keep the
         // visual row but use only the newly confirmed descriptors on tap.
+        // Completing an assistant turn changes the question's metadata, not
+        // the user's bubble. Keep the row and its selection, with fresh flags.
+        if (row.role === 'user') { old.turnStatus = row.turnStatus; old.completed = row.completed; }
         if (old.files[0]?.version !== row.files[0]?.version) { old.files = row.files; }
         return old;
       }
@@ -77,9 +80,14 @@ class ReadingSource implements IDataSource {
       return row;
     });
     const before = this.items;
-    const changed = next.map((row: ReadingRow, index: number) =>
-      before[index] !== row || this.rendered.get(row.key) !== this.stateOf(row));
-    this.rememberState(next);
+    const changed: boolean[] = [];
+    const states = new Map<string, string>();
+    for (let i = 0; i < next.length; i++) {
+      const row = next[i], state = this.stateOf(row);
+      changed.push(before[i] !== row || this.rendered.get(row.key) !== state);
+      states.set(row.key, state);
+    }
+    this.rendered = states;
     // Completion can replace the previous tail with a disclosure. Start the
     // fade only after the last shared key, never when replaying a whole page.
     let tail = next.length - 1;
@@ -90,6 +98,12 @@ class ReadingSource implements IDataSource {
         if (!previous.has(item.key) && ['assistant', 'user'].includes(item.role) && !!item.text.trim()) {
           this.arrivals.add(item.renderId);
         }
+      }
+    }
+    if (animate && keepFiles && (tail >= 0 || !before.length)) {
+      const latest = next[next.length - 1];
+      if (latest?.role === 'assistant' && previous.get(latest.key) !== latest) {
+        latest.startReveal(previous.get(latest.key));
       }
     }
     this.items = next;
@@ -657,6 +671,7 @@ export struct NativeReadingPage {
   @State imageFailure: boolean = false;
   @State filePath: string = '';
   @State fileNote: string = '';
+  private documentBack: () => boolean = () => false;
   @State document: DocumentLines | null = null;
   private imageRevision: number = 0;
   private imageReader: OnlineReader | null = null;
@@ -783,6 +798,17 @@ export struct NativeReadingPage {
   @State newer: boolean = false;
   @State canPrepend: boolean = false;
   private movement: number = 0;
+  @State private awayFromEnd: boolean = false;
+  private returnToEnd(): void {
+    if (!this.presented || this.checking || this.paging || this.finding || this.scrolling) { return; }
+    if (this.historyOpen || this.notice) { this.refreshRecent(true); return; }
+    this.endRoute = this.route; this.awayFromEnd = false;
+    const last = this.source.totalCount() - 1;
+    if (last < 0 || this.approvals.length || reducedMotion()) { this.followBottom(); return; }
+    // ArkUI cancels the native scroll animation on touch. No timed second
+    // jump can reclaim the list after the user starts dragging.
+    this.scroll.scrollToIndex(last, true, ScrollAlign.END);
+  }
   private scrolling: boolean = false;
   private towardEnd: boolean = false;
   private reachedEnd: boolean = false;
@@ -804,13 +830,19 @@ export struct NativeReadingPage {
       if (this.reachedEnd && !this.finding && !(this.historyOpen && this.newer)) { this.endRoute = this.route; }
     }
     this.scrolling = false;
+    if (this.attached && this.canPrepend && !this.finding && !this.historyOpen) {
+      try {
+        this.awayFromEnd = !this.scroll.isAtEnd();
+        if (!manual && this.endRoute === this.route && !this.awayFromEnd) { this.syncQuestion(); }
+      } catch { this.awayFromEnd = false; }
+    }
     if (manual && this.attached && this.towardEnd && !this.endRoute && !this.finding && !this.historyOpen) {
       // isAtEnd can lag the last fling callback by a layout pass.
       const route = this.route, movement = this.movement;
       this.settleEndTimer = setTimeout(() => {
         if (!this.attached || this.scrolling || route !== this.route || movement !== this.movement || this.endRoute) { return; }
         this.trackEnd();
-        if (this.following()) { this.syncQuestion(); this.followBottom(); }
+        if (this.following()) { this.awayFromEnd = false; this.syncQuestion(); this.followBottom(); }
       }, 32);
     }
     if (manual && this.endRoute && this.endRoute === this.route && this.attached) {
@@ -1098,7 +1130,8 @@ export struct NativeReadingPage {
       const sameReader = proof.draftAccount === result.draftAccount && proof.draftGateway === result.draftGateway &&
         proof.binding === result.binding && proof.directory === result.directory && proof.sideParent === result.sideParent &&
         proof.verifiedSession === result.verifiedSession && proof.page?.session === page.session;
-      if (sameReader && !this.interrupted && !this.historyOpen) { this.source.retainProcesses(rows); }
+      const continuous = sameReader && !this.interrupted && !this.historyOpen;
+      if (continuous) { this.source.retainProcesses(rows); }
       this.historyOpen = false; this.notice = ''; this.proof = result; this.timeline = timeline;
       this.turnRevision++;
       this.route = route; this.endRoute = pinned || jump ? route : null; this.more = page.next; this.newer = false; this.setReadingTitle(page);
@@ -1111,7 +1144,7 @@ export struct NativeReadingPage {
       const synced = readingClock(page.synced);
       this.detail = this.sideReady || this.composeReady ? '' : synced ? '只读 · ' + synced : '只读';
       this.source.update(rows, sameReader,
-        pinned && !jump && this.presented && !this.questionVersion && !this.imageName && !this.queueOpen && !this.previewBlock);
+        continuous && pinned && !jump && !explicit && this.presented && !this.questionVersion && !this.imageName && !this.queueOpen && !this.previewBlock);
       this.observeActivity(result);
       if (!this.side && !result.liveLabel && proof.sourceVersion !== result.sourceVersion) { this.cachePage(result, rows); }
       if (this.previewRow && (!this.source.contains(this.previewRow) || proof.draftAccount !== result.draftAccount ||
@@ -1125,7 +1158,7 @@ export struct NativeReadingPage {
         return;
       }
       if (jump || pinned) {
-        this.followBottom();
+        this.awayFromEnd = false; this.followBottom();
       } else if (folded || anchor !== this.first || anchor < 0) { this.restore(this.revision); }
     } catch {
       if (this.attached && generation === this.liveGeneration) { this.setComposer(null); this.activity = ''; this.detail = ''; this.notice = '暂时无法更新'; }
@@ -1183,7 +1216,7 @@ export struct NativeReadingPage {
   private previewRow: ReadingRow | null = null;
   private presentationChanged(): void {
     if (!this.presented) { this.turnDiff = false; this.queryFocusPending = false; this.closeBlock(); this.closePicture(); }
-    else if (this.following()) { this.syncQuestion(); this.followBottom(); }
+    else if (this.following()) { this.awayFromEnd = false; this.syncQuestion(); this.followBottom(); }
   }
   private closeBlock(): void { this.previewBlock = null; this.previewRow = null; }
   private showBlock(row: ReadingRow, block: ReadingBlock): void {
@@ -1235,7 +1268,7 @@ export struct NativeReadingPage {
       if (!result) { this.fileNote = reader.referenceIssue || '暂时无法预览文件，请确认文件仍在且可以访问。'; return; }
       const project = result.project;
       if (!result.bytes && !project?.imageData) {
-        this.document = new DocumentLines(result.text, readingLine(span.reference)); return;
+        this.document = new DocumentLines(result.text, readingLine(span.reference), file.name, !proof.sideParent ? file.project : ''); return;
       }
       const picture = result.bytes ? await PicturePreview.decode(result.bytes, current, result.mime) :
         await PicturePreview.project(project!.imageData, project!.imageSize, project!.imageMime, current);
@@ -1306,7 +1339,7 @@ export struct NativeReadingPage {
     if (this.previewRow) { this.closeBlock(); return; }
     if (this.queueOpen) { this.queueBack(); return; }
     if (this.copying) { this.cancelCopy(); return; }
-    if (this.imageName) { this.closePicture(); return; }
+    if (this.imageName) { if (!this.documentBack()) { this.closePicture(); } return; }
     if (this.finding) { this.endFind(false); return; }
     if (this.inputBack()) { return; }
     if (this.snapshot) {
@@ -1462,7 +1495,7 @@ export struct NativeReadingPage {
     const revision = ++this.revision;
     this.online?.cancel(); this.snapshot = false; this.checking = false;
     this.previousStep = ''; this.proof = null; this.localReturn = null; this.parents = [];
-    clearTimeout(this.restoreTimer); this.first = 0;
+    clearTimeout(this.restoreTimer); this.first = 0; this.awayFromEnd = false;
     this.timeline = null; this.newer = false; this.paging = false; this.canPrepend = route.mode === 'recent';
     this.loading = true; this.failed = false; this.more = ''; this.detail = ''; this.empty = false;
     this.source.load([]); this.sessions = []; this.route = route; this.catalog = route.mode === 'list';
@@ -1534,6 +1567,10 @@ export struct NativeReadingPage {
                   .layoutWeight(1).fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_WORD)
               }
               if (!this.readingOnly && !this.initialPage && this.canPrepend && !this.failed && !this.loading) {
+                if (this.awayFromEnd && !this.notice && !this.historyOpen && !this.empty) {
+                  ReadingAction({ label: '回到底部', icon: $r('sys.symbol.arrow_down'),
+                    available: !this.paging && !this.checking, action: () => this.returnToEnd() })
+                }
                 if (this.more) {
                   ReadingAction({ label: this.paging ? '正在读取' : '载入更早的消息',
                     icon: $r('sys.symbol.arrow_counterclockwise_clock'), available: !this.paging && !this.checking,
@@ -1628,7 +1665,10 @@ export struct NativeReadingPage {
                       Text(item.text).fontSize(TypeScale.body).fontColor($r('app.color.subtle'))
                         .constraintSize({ minHeight: PageMetrics.touch }).margin({ top: PageMetrics.pair })
                     } else {
-                      TurnDisclosure({ item: item, toggle: () => this.toggleTurn(item) })
+                      TurnDisclosure({ item: item, toggle: () => {
+                        this.getUIContext().animateTo({ duration: reducedMotion() ? 0 : 200, curve: Curve.EaseOut },
+                          () => this.toggleTurn(item));
+                      } })
                     }
                   } else if (item.role === 'event' && item.changes.length) {
                     ReadingFileSummary({ item: item })
@@ -1705,7 +1745,9 @@ export struct NativeReadingPage {
           if (this.activity && this.canPrepend && !this.historyOpen && !this.finding && !((this.approvals.length || this.questionCount) && this.activity === '等待你的确认')) {
             ListItem() {
               Row({ space: PageMetrics.pair }) {
-                if (this.activity === '思考中') {
+                if (this.activity === '思考中' && this.presented) {
+                  ActivityPulse()
+                } else if (this.activity === '正在执行工具' && this.presented && !reducedMotion()) {
                   LoadingProgress().width(TypeScale.inlineIcon).height(TypeScale.inlineIcon)
                     .color($r('app.color.accent')).accessibilityLevel('no')
                 } else {
@@ -1721,6 +1763,7 @@ export struct NativeReadingPage {
         }.width('100%').layoutWeight(1).cachedCount(3)
           .onAppear(() => this.listReady())
           .onReachEnd(() => {
+            this.awayFromEnd = false;
             if (this.scrolling && this.towardEnd) { this.reachedEnd = true; }
           })
           .onAreaChange((oldArea, area) => {
@@ -1863,7 +1906,7 @@ export struct NativeReadingPage {
       if (this.imageName) {
         Column({ space: PageMetrics.pair }) {
           Row({ space: PageMetrics.pair }) {
-            ActionButton({ label: '返回', quiet: true, action: () => this.closePicture() })
+            ActionButton({ label: '返回', quiet: true, action: () => { if (!this.documentBack()) { this.closePicture(); } } })
             Scroll() {
               Text(this.imageName).fontSize(TypeScale.note).lineHeight(TypeScale.noteLine)
                 .width('100%').fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_WORD)
@@ -1882,7 +1925,10 @@ export struct NativeReadingPage {
             Divider().color($r('app.color.separator'))
           }
           if (this.document) {
-            ReadingDocument({ content: this.document, codeSize: this.codeSize }).width('100%').layoutWeight(1)
+            ReadingDocument({ content: this.document, codeSize: this.codeSize, bodySize: this.bodySize, leading: this.leading,
+              reader: () => this.online?.projectReader() || null,
+              access: () => this.imageRow ? this.referenceAccess(this.imageRow) : null,
+              register: (back: () => boolean) => { this.documentBack = back; } }).width('100%').layoutWeight(1)
           } else if (this.fileNote) {
             Scroll() {
               Text(this.fileNote).fontSize(TypeScale.body).lineHeight(TypeScale.bodyLine)
@@ -1924,7 +1970,9 @@ export struct NativeReadingPage {
   }
   @Builder
   private message(item: ReadingRow) {
-    ReadingMessage({ protectSelection: () => this.protectSelection(), match: this.finding && this.activeResult === item.key ? this.phrase.trim() : '',
+    ReadingMessage({ canReveal: () => this.presented && this.following() && !this.interrupted && !this.imageName &&
+        !this.previewBlock && !this.queueOpen && !this.questionVersion && this.source.contains(item),
+      protectSelection: () => this.protectSelection(), match: this.finding && this.activeResult === item.key ? this.phrase.trim() : '',
       item: item, bodySize: this.bodySize, codeSize: this.codeSize, leading: this.leading,
       choices: this.disclosures, session: this.route.session, online: this.snapshot,
       inputOpen: this.inputOpen, outputOpen: this.outputOpen, codeWrap: this.codeWrap,

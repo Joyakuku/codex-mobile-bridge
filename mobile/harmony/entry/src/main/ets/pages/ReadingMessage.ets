@@ -1,3 +1,4 @@
+import { reducedMotion } from './MessageArrival';
 import { codeParts, CodePart, languageName } from '../services/ReadingCode';
 import { ReadingThumbnail } from './ReadingThumbnail';
 import { OnlineReader, ReaderSnapshot } from '../services/OnlineReader';
@@ -105,7 +106,7 @@ export struct ReadingMessage {
       .wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
       .onTextSelectionChange((start, end) => this.selection(block.visible, start, end))
       .padding({ left: block.kind === 'quote' ? PageMetrics.control : 0 })
-      .borderWidth({ left: block.kind === 'quote' ? 2 : 0 }).borderColor($r('app.color.separator'))
+      .borderWidth({ left: block.kind === 'quote' ? 3 : 0 }).borderColor($r('app.color.accent'))
   }
   private tableWidth(units: number): number {
     const ui = this.getUIContext();
@@ -144,7 +145,8 @@ export struct ReadingMessage {
                 .fontColor($r('app.color.ink')).copyOption(CopyOptions.LocalDevice)
                 .onTextSelectionChange((start, end) => this.selection(cell.visible, start, end))
             }, (_cell: ReadingBlock, column: number) => String(column))
-          }.alignItems(VerticalAlign.Top).backgroundColor(rowIndex ? Color.Transparent : $r('app.color.panel'))
+          }.alignItems(VerticalAlign.Top).backgroundColor(rowIndex === 0 ? $r('app.color.panel') :
+            rowIndex % 2 ? Color.Transparent : $r('app.color.code_surface'))
             .borderWidth({ bottom: 1 }).borderColor($r('app.color.separator'))
         }, (_row: ReadingBlock[], rowIndex: number) => String(rowIndex))
       }.alignItems(HorizontalAlign.Start)
@@ -170,9 +172,20 @@ export struct ReadingMessage {
     if (this.selecting) { this.protectSelection(); }
     this.selected = this.selecting && this.allowQuote && this.item.role === 'assistant' ? text.slice(start, end) : '';
   }
-  private blocks: ReadingBlock[] = [];
+  preset: ReadingBlock | null = null;
+  canReveal: () => boolean = () => false;
+  @State private blocks: ReadingBlock[] = [];
+  private playback: number = -1;
+  private advance(): void {
+    if (this.selecting || !this.canReveal() || reducedMotion()) { this.item.reveal = -1; }
+    this.blocks = this.item.revealFrame();
+    if (this.item.reveal >= 0) { this.playback = setTimeout(() => this.advance(), 36); }
+  }
+  aboutToDisappear(): void { clearTimeout(this.playback); this.item.reveal = -1; }
   aboutToAppear(): void {
-    if (!this.item.response) { this.blocks = this.item.presentation(); }
+    if (this.preset) { this.blocks = [this.preset]; }
+    else if (this.item.reveal >= 0 && this.item.revealUntil >= Date.now()) { this.advance(); }
+    else if (!this.item.response) { this.item.reveal = -1; this.blocks = this.item.presentation(); }
     if (this.item.split && this.choices) {
       this.inputChoice = this.choices.part(this.session, this.online, this.item, 'input');
       this.outputChoice = this.choices.part(this.session, this.online, this.item, 'output');
@@ -317,7 +330,8 @@ export struct ReadingMessage {
                 }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
                   .onTouch((event: TouchEvent) => { if (event.type === TouchType.Down) { event.stopPropagation(); } })
               }.width('100%').padding({ left: PageMetrics.control, right: PageMetrics.control, bottom: PageMetrics.control })
-                .backgroundColor($r('app.color.code_surface')).borderRadius(PageMetrics.bubble)
+                .backgroundColor($r('app.color.code_surface')).borderRadius(PageMetrics.corner)
+                .border({ width: 0.5, color: $r('app.color.separator') })
             } else if (block.kind === 'table') {
               this.table(block)
             } else if (block.kind === 'rule') {
@@ -341,7 +355,7 @@ export struct ReadingMessage {
             } else {
               this.prose(block)
             }
-          }, (_block: ReadingBlock, index: number) => String(index))
+          }, (block: ReadingBlock, index: number) => String(index) + ':' + block.text.length)
         }
         ForEach(this.inlineStep ? [] : this.item.attachments, (name: string, index: number) => {
           if (this.previewOnly) {
@@ -400,7 +414,7 @@ export struct ReadingMessage {
           top: this.item.role === 'user' ? PageMetrics.control : 0, bottom: this.item.role === 'user' ? PageMetrics.control : 0 })
         .borderRadius(this.item.response ? PageMetrics.inset : PageMetrics.bubble)
         .backgroundColor(this.item.role === 'user' ? $r('app.color.user_message') : Color.Transparent)
-        .margin({ top: this.inlineStep ? 0 : PageMetrics.pair,
+        .margin({ top: this.preset?.kind === 'heading' ? PageMetrics.control : this.inlineStep ? 0 : PageMetrics.pair,
           bottom: this.inlineStep || this.item.role === 'user' ? 0 : (this.item.answer || this.item.previewActions) ? PageMetrics.group : PageMetrics.small })
         .onTouch((event: TouchEvent) => {
           if (event.type === TouchType.Down && (this.selecting || this.inlineStep)) { event.stopPropagation(); }

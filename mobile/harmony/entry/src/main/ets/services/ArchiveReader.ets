@@ -456,6 +456,45 @@ export class ReadingRow {
   messageTime: string = '';
   // Local presentation identity only. Never persisted or used for a request.
   renderId: number = 0;
+  // Display cursor only. The wire body and answer remain authoritative.
+  reveal: number = -1;
+  revealUntil: number = 0;
+  startReveal(previous?: ReadingRow): void {
+    if (this.role !== 'assistant' || this.truncated || this.turnError || this.response ||
+        this.turn === 'history' || !this.turn || this.text.startsWith('<proposed_plan>') ||
+        !['inProgress', 'completed'].includes(this.turnStatus)) { return; }
+    if (previous && (previous.completed || previous.turn !== this.turn || previous.phase !== this.phase ||
+        !this.text.startsWith(previous.text) || previous.role !== this.role)) { return; }
+    const at = previous ? (previous.reveal >= 0 ? previous.reveal : previous.text.length) : 0;
+    if (this.text.length - at < 7) { return; }
+    this.reveal = at;
+    this.revealUntil = Date.now() + 450;
+  }
+  revealFrame(): ReadingBlock[] {
+    const blocks = this.presentation();
+    const last = blocks[blocks.length - 1];
+    // Only the unformatted tail is animated. Tables, closed links, math,
+    // code, and ambiguous Markdown are committed in a single layout.
+    if (this.reveal < 0 || !last || last.kind !== 'text' || last.spans.length ||
+        !this.text.endsWith(last.text) || /[\x60$|*~\[\]<>\\]/.test(last.text) || last.text.length > 8192) {
+      this.reveal = -1; return blocks;
+    }
+    const start = this.text.length - last.text.length;
+    const from = Math.max(this.reveal, start);
+    const remaining = this.text.length - from;
+    const step = Math.max(6, Math.ceil(remaining / (this.completed ? 4 : 9)));
+    let end = from + step;
+    const phrase = this.text.slice(end, end + 7).search(/[\s，。！？、,.!?]/);
+    if (phrase >= 0) { end += phrase + 1; }
+    // Avoid splitting a grapheme, including joined and regional emoji.
+    while (end < this.text.length && (/[\ud800-\udfff\u0300-\u036f\u200d\ufe00-\ufe0f\u20e3]/.test(this.text[end]) ||
+        this.text[end - 1] === '\u200d')) { end++; }
+    if (end >= this.text.length - 2) { this.reveal = -1; return blocks; }
+    this.reveal = end;
+    const visible = blocks.slice(0, -1);
+    visible.push(new ReadingBlock('text', this.text.slice(start, end)));
+    return visible;
+  }
   // A gateway process cursor may cover both public progress messages and
   // tools. Keep its paging identity separate from the visual subdivisions.
   turnOpen: boolean = false;

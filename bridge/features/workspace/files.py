@@ -343,6 +343,23 @@ def host_file_links(state, files=()):
     return [*files, *result.values()]
 
 
+def artifact_descriptors(artifacts, cwd):
+    """Expose only a verified relative base for links in project Markdown."""
+    result = []
+    for identifier, item in artifacts.items():
+        row = {key: item[key] for key in ('name', 'reference', 'references', 'image')}
+        row['id'] = identifier
+        if cwd and item['name'].lower().endswith('.md') and not item['image']:
+            try:
+                relative = workspace_relative_path(item['path'], cwd)
+            except (OSError, RuntimeError, ValueError):
+                relative = None
+            if relative and relative.split('/')[-1] == item['name']:
+                row['projectPath'] = relative
+        result.append(row)
+    return result
+
+
 def artifact_paths(state, codex_home):
     roots = [Path(codex_home) / 'visualizations'] if codex_home else []
     if state.get('cwd'):
