@@ -76,6 +76,7 @@ export struct SideComposer {
     this.activity();
   }
   @State busy: boolean = false;
+  claimed: (model: SideTransfer, preview: string, count: number) => void = () => {};
   @State submitStatus: string = '';
   @State unsaved: boolean = false;
   @State expanded: number = -1;
@@ -203,7 +204,9 @@ export struct SideComposer {
       if (!await model.save()) { this.unsaved = true; this.notice = '尚未保存，请保留正文并核对原侧聊'; return; }
       this.unsaved = false;
       if (!this.active || !this.visible()) { return; }
-      const answer = await model.submit(mode);
+      const answer = await model.submit(mode, (preview, count) => {
+        if (this.active && this.visible() && model === this.model) { this.claimed(model, preview, count); }
+      });
       if (!this.active || model !== this.model) { return; }
       if (answer === 'blocked') { this.notice = '未能核实发送条件，输入已保留'; this.refresh(); return; }
       // The parent can re-open a draft within the same UI frame. Discard

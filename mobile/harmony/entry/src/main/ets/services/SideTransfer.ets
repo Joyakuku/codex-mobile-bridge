@@ -257,7 +257,7 @@ export class SideTransfer {
     this.saving = this.flush();
     try { return await this.saving; } finally { this.saving = null; }
   }
-  async submit(mode: string): Promise<string> {
+  async submit(mode: string, claimed?: (preview: string, count: number) => void): Promise<string> {
     if (this.closed || this.submitting || this.attempted || this.checking() || !this.modes.includes(mode)) { return 'blocked'; }
     this.submitting = true;
     try {
@@ -271,6 +271,9 @@ export class SideTransfer {
       const payload: ArchiveObject = { 'id': id, 'mode': mode, 'text': body, 'skills': [],
         'workMode': mode === 'steer' ? null : 'default', 'uiLocale': 'zh-CN',
         'attachments': files.map((file: DraftFile) => file.id) };
+      const notify = (): void => {
+        try { claimed?.(body.slice(0, 160), files.length); } catch { /* Presentation cannot affect the ledger. */ }
+      };
       const pending: ArchiveObject = { 'id': id, 'token': token, 'source': 'v2',
         'text': original.temporary ? '临时侧聊 · 待确认' : body };
       const result = await this.commands(() => true).send(original, payload, async (): Promise<boolean> => {
@@ -282,6 +285,7 @@ export class SideTransfer {
           return true;
         });
         this.attempted = claimed;
+        if (claimed) { notify(); }
         return claimed;
       }, async (status: string): Promise<boolean> => {
         return this.ledger.change((data: ArchiveObject): boolean => {

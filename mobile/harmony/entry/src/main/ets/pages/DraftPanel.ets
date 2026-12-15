@@ -256,6 +256,7 @@ export struct DraftPanel {
   private search: string = '';
   private skillRequest: number = 0;
   @State names: Map<string, string> = new Map<string, string>();
+  prefilled: boolean = false;
   register: (save: () => Promise<boolean>, quote: (text: string, key: string) => void, flush: () => Promise<boolean>) => void = () => {};
   private controller: TextAreaController = new TextAreaController();
   private version: number = 0;
@@ -285,6 +286,7 @@ export struct DraftPanel {
   aboutToAppear(): void {
     this.active = true;
     this.sync();
+    if (this.inline && this.prefilled) { this.changed(); }
     this.registerBack(() => {
       if (this.commandBusy) { return true; }
       if (this.commandSheet || this.permissionOpen || this.toolsOpen || this.modelOpen || this.modeOpen || this.skillsOpen) { this.closeSheet(); return true; }

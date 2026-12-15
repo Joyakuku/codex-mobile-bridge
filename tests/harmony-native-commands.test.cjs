@@ -468,3 +468,37 @@ test('P0 ordinary submit verifies one current writer before receipt, CSRF and on
   assert.equal(f.calls.length,2);
   assert.equal(f.posts().length,1);
 });
+
+test('A08 A09 typed follow-up is scoped to a claimed send and survives accepted or lost replies', async t=>{
+ const source=readFileSync('mobile/harmony/entry/src/main/ets/pages/ConversationInput.ets','utf8');
+ const methods=source.slice(source.indexOf('  private showPending('),source.indexOf("  @State error:"));
+ for(const child of [false,true])for(const lost of [false,true]){
+  const f=await fixture(t), proof=child?f.side:f.proof;
+  vm.runInContext(stripTypeScriptTypes('class Follow {'+methods+'} globalThis.Follow=Follow;'),f.context);
+  const panel=Object.assign(new f.context.Follow(),{current:()=>proof,active:true,workspaceCurrent:()=>true,following:''});
+  const transfer=child?f.sideEditor():(await f.open()).transfer;
+  if(child)await transfer.open('','');
+  const editor=child?transfer:transfer.input();
+  editor.fields.text='first';
+  if(child)await transfer.save();else await editor.store();
+  let claimed=0;
+  f.respond=async({body})=>{
+   if(!body)return {deliveryVersion:1,account:proof.draftAccount,status:'notFound',ready:true};
+   assert.equal(claimed,1);assert.equal(panel.pendingPreview,'first');
+   panel.following='第二条📚';
+   assert.equal(body.text,'first');
+   if(lost)throw Error('lost receipt');
+   return {id:body.id,status:'accepted'};
+  };
+  const status=await transfer.submit('send',(preview,count)=>{claimed++;panel.showPending(proof,preview,count);});
+  assert.equal(status,lost?'unknown':child?'confirmed':'submitted');
+  assert.equal(f.posts().length,1);
+  const next={fields:{text:'older',quotes:[],select(a,b){assert.equal(a,b);}},files:[]};
+  assert.equal(panel.takeFollowing(proof,next),false);assert.equal(next.fields.text,'older');
+  next.fields.text='';
+  assert(panel.takeFollowing(proof,next));assert.equal(next.fields.text,'第二条📚');
+  panel.following='private';panel.followingOwner=proof;
+  next.fields.text='';assert(!panel.takeFollowing({...proof,draftAccount:digest('f')},next));assert.equal(next.fields.text,'');
+  await transfer.release();
+ }
+});

@@ -274,7 +274,7 @@ export class DraftTransfer {
       return await commands.composerAction(proof, action, objective);
     } finally { this.submitting = false; }
   }
-  async submit(mode: string): Promise<string> {
+  async submit(mode: string, claimed?: (preview: string, count: number) => void): Promise<string> {
     const model = this.editor, proof = this.opened;
     const commands = this.commands, queued = mode === 'pending' || mode === 'check';
     if (!commands || !model || !proof || !this.active() || this.submitting || (!queued && !model.allows(mode))) {
@@ -326,6 +326,10 @@ export class DraftTransfer {
         if (!this.active() || !model.allows(mode) || model.files !== files || model.plan !== plan ||
             JSON.stringify(model.skillIds) !== JSON.stringify(ids) || JSON.stringify(model.fields.value()) !== fields) { return false; }
         attempted = await model.claim(id, body, revision, false);
+        if (attempted) {
+          try { claimed?.((body['text'] as string).slice(0, 160), files.length); }
+          catch { /* Presentation cannot affect the ledger. */ }
+        }
         return attempted;
       }, (status: string) => model.settle(id, status));
       if (!attempted && (result === 'blocked' || result === 'waiting')) { return result; }

@@ -1,3 +1,4 @@
+import { sameWriter } from '../services/NativeCommands';
 import { common } from '@kit.AbilityKit';
 import { DraftTransfer } from '../services/DraftTransfer';
 import { ModelCatalog, NativeDraft, PermissionCatalog } from '../services/NativeDraft';
@@ -48,6 +49,31 @@ export struct ConversationInput {
   @State choosingReference: boolean = false;
   @State fileProgress: string = '';
   @State submitStatus: string = '';
+  @State pendingPreview: string = '';
+  @State following: string = '';
+  private followingOwner: ReaderSnapshot | null = null;
+  private prefilled: boolean = false;
+  private showPending(proof: ReaderSnapshot | null, preview: string, count: number): void {
+    const live = this.current();
+    if (!this.active || !proof || !live || !this.workspaceCurrent() || !sameWriter(proof, live)) { return; }
+    if (this.followingOwner && !sameWriter(this.followingOwner, live)) { this.following = ''; }
+    this.followingOwner = proof;
+    this.pendingPreview = preview.replace(/[\ud800-\udbff]$/, '') + (count ? ' · 附件 ' + count : '') || '正在提交';
+  }
+  private takeFollowing(proof: ReaderSnapshot, editor: NativeDraft | SideTransfer): boolean {
+    const live = this.current();
+    if (!this.followingOwner || !this.following) { return false; }
+    if (!live || !sameWriter(this.followingOwner, proof) || !sameWriter(proof, live)) {
+      this.followingOwner = null; this.following = ''; return false;
+    }
+    // Never overwrite an existing draft, its attachments or a conflicting edit.
+    if (editor.fields.text || editor.fields.quotes.length || editor.files.length ||
+        (editor instanceof NativeDraft && (editor.skillIds.length || editor.extras()))) { return false; }
+    editor.fields.text = this.following;
+    editor.fields.select(this.following.length, this.following.length);
+    this.followingOwner = null; this.following = '';
+    return true;
+  }
   @State error: string = '';
   private referenceReader: OnlineReader | null = null;
   private referenceBack: () => void = () => {};
@@ -70,7 +96,9 @@ export struct ConversationInput {
   private toast(message: string): void {
     if (this.active && message) { this.getUIContext().getPromptAction().showToast({ message, duration: 2200 }); }
   }
-  private reset(): void {
+  private reset(preserveFollowing: boolean = false): void {
+    this.pendingPreview = ''; this.prefilled = false;
+    if (!preserveFollowing || !this.following) { this.following = ''; this.followingOwner = null; }
     this.generation++; this.hideReferences(); this.fileProgress = ''; this.submitStatus = '';
     this.transferDraft?.release(); this.sideEditor?.release();
     this.transferDraft = null; this.editingDraft = null; this.sideEditor = null; this.openingDraft = false;
@@ -79,6 +107,13 @@ export struct ConversationInput {
   }
   private update(): void {
     const proof = this.current();
+    if (proof && this.followingOwner && !sameWriter(this.followingOwner, proof) &&
+        (proof.verifiedSession !== this.followingOwner.verifiedSession || proof.binding !== this.followingOwner.binding ||
+         proof.directory !== this.followingOwner.directory || proof.draftGateway !== this.followingOwner.draftGateway ||
+         proof.draftAccount !== this.followingOwner.draftAccount || proof.parentAccount !== this.followingOwner.parentAccount ||
+         proof.sideParent !== this.followingOwner.sideParent || proof.temporary !== this.followingOwner.temporary || proof.denied)) {
+      this.following = ''; this.followingOwner = null; this.pendingPreview = '';
+    }
     if (!this.active || this.openingDraft) { return; }
     if (!proof) { this.hideReferences(); return; }
     if (this.error === '无法打开输入框') { this.error = ''; }
@@ -100,6 +135,7 @@ export struct ConversationInput {
         const side = await this.openSide(proof);
         if (ticket !== this.generation) { side?.release(); return; }
         if (!side) { throw new Error('侧聊已变化'); }
+        this.takeFollowing(proof, side);
         this.sideEditor = side;
       } else {
         this.editorAttempt = this.metrics?.begin('打开编辑器') || '';
@@ -107,7 +143,9 @@ export struct ConversationInput {
         if (ticket !== this.generation) { session?.release(); return; }
         if (!session) { throw new Error('会话已变化'); }
         this.transferDraft = session;
-        this.editingDraft = session.input();
+        const model = session.input();
+        this.prefilled = !!model && this.takeFollowing(proof, model);
+        this.editingDraft = model;
         this.metrics?.mark('编辑权已核对', this.editorAttempt);
       }
     } catch (error) {
@@ -217,7 +255,7 @@ export struct ConversationInput {
   }
   private completed(message: string): void {
     if (!this.active) { return; }
-    this.toast(message); this.reset();
+    this.toast(message); this.reset(true);
     // Release the old editor before refresh callbacks can mount another
     // model on the same ArkUI component with its previous selection.
     this.openingDraft = true;
@@ -246,7 +284,10 @@ export struct ConversationInput {
       mode === 'steer' ? '正在提交补充' : '发送中，等待电脑确认';
     try {
       if (!await this.flushEditor() || session !== this.transferDraft || !this.workspaceCurrent()) { return; }
-      const status = await session.submit(mode);
+      const proof = this.current();
+      const status = await session.submit(mode, (preview, count) => {
+        if (session === this.transferDraft) { this.showPending(proof, preview, count); }
+      });
       if (session !== this.transferDraft) { return; }
       if (status === 'blocked' || status === 'waiting') {
         this.toast(status === 'waiting' ? '会话暂时无法接收新消息。输入已保留，请稍后再发' :
@@ -298,12 +339,31 @@ export struct ConversationInput {
         Text(this.submitStatus).width('100%').fontSize(TypeScale.note).fontColor($r('app.color.ink'))
           .accessibilityText(this.submitStatus)
       }
+      if (this.pendingPreview) {
+        Text((this.side ? '侧聊发送中，等待电脑确认 · ' : '') + this.pendingPreview).width('100%').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontColor($r('app.color.ink')).fontSize(TypeScale.note).padding(PageMetrics.control)
+          .backgroundColor($r('app.color.composer')).borderRadius(PageMetrics.inset)
+      }
+      if (this.pendingPreview || (this.following && !this.openingDraft)) {
+        if (!this.pendingPreview) {
+          Text('下一条尚未合并，请先核对原稿。可在这里复制文字。')
+            .fontSize(TypeScale.note).fontColor($r('app.color.ink'))
+        }
+        TextArea({ text: this.following, placeholder: '撰写下一条' }).width('100%').maxLength(100000)
+          .constraintSize({ minHeight: PageMetrics.touch, maxHeight: PageMetrics.editorLimit })
+          .fontSize(TypeScale.body).fontColor($r('app.color.ink')).backgroundColor($r('app.color.composer'))
+          .accessibilityText('撰写下一条，等待确认期间不会发送').enterKeyType(EnterKeyType.NEW_LINE)
+          .onChange((text: string) => {
+            const live = this.current();
+            if (this.active && this.followingOwner && live && sameWriter(this.followingOwner, live)) { this.following = text; }
+          })
+      }
       if (this.fileProgress) {
         Text(this.fileProgress).width('100%').fontSize(TypeScale.note).fontColor($r('app.color.subtle'))
       }
       if (this.editingDraft) {
         Scroll() {
-          DraftPanel({ model: this.editingDraft, inline: true, writing: this.writing, newChat: this.newChat,
+          DraftPanel({ model: this.editingDraft, inline: true, prefilled: this.prefilled, writing: this.writing, newChat: this.newChat,
             canManage: this.canManage, canStop: this.canStop, manage: this.manage, stop: this.stop,
             measureSend: (model, visible) => { this.measureEditor(model, visible); },
             chooseProject: () => { this.chooseReference(); }, upload: (id: string) => { this.draftUpload(id); },
@@ -315,11 +375,17 @@ export struct ConversationInput {
             submit: (mode: string) => { this.submitEditor(mode); },
             register: (_save, quote, flush) => { this.quote = quote; this.flushEditor = flush; } })
         }.width('100%').constraintSize({ maxHeight: '48%' }).enabled(this.ready && !this.openingDraft)
+          .visibility(this.pendingPreview ? Visibility.None : Visibility.Visible)
       } else if (this.sideEditor) {
         SideComposer({ model: this.sideEditor, visible: this.workspaceCurrent, writing: this.writing,
           canManage: this.canManage, canStop: this.canStop, manage: this.manage, stop: this.stop,
           done: (message: string) => this.completed(message), refresh: this.refresh,
+          claimed: (model, preview, count) => {
+            const proof = this.current();
+            if (this.sideEditor === model && proof && model.refresh(proof)) { this.showPending(proof, preview, count); }
+          },
           registerInput: (update, quote, back) => { this.filesChanged = update; this.quote = quote; this.back = back; } }).enabled(this.ready && !this.openingDraft)
+          .visibility(this.pendingPreview ? Visibility.None : Visibility.Visible)
       }
     }.width('100%').constraintSize({ maxHeight: '48%' })
       .onTouch((event: TouchEvent) => { if (event.type === TouchType.Down) { event.stopPropagation(); } })
