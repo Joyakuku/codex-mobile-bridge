@@ -3758,7 +3758,7 @@ test('A08 A14 native side editor uses the scoped native draft, retains files and
    editor.fields.text='A';const first=editor.save();editor.fields.text='B';const second=editor.save();
    assert(await first&&await second);assert.equal((await draft()).fields.text,'B');
    await Promise.all([form.finish('send'),form.finish('send')]);
-   assert.deepEqual(finished,['已发送']);assert.equal(holder.checks,4);
+   assert.deepEqual(finished,['已发送']);assert.equal(holder.checks,3); // One live parent proof per intent.
    assert.equal(calls.length,1);assert.equal(calls[0].text,'> '+quote.replaceAll('\n','\n> ')+'\n\nB');
    assert.deepEqual(calls[0].attachments,[editor.files[0].id]);assert.equal(await draft(),null);assert.equal(await editor.submit('send'),'blocked');
    form.aboutToDisappear();await editor.release();await editor.release();const next=make();await next.open('','');assert.equal(next.fields.text,'');await next.release();
