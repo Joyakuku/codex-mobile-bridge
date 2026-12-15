@@ -1199,9 +1199,26 @@ export class OnlineReader {
       'syncedAt': synced, 'rows': projected, 'turns': [], 'before': next, 'next': next ? '>' + next : '' } as ArchiveObject);
     result.message = ''; return result;
   }
+  // Keep this separate from the mutable snapshot. The reader can display
+  // a bounded suffix while details arrive, but never use it as a proof.
+  private previewBody(page: ReadingPage, show: (page: ReadingPage) => void): void {
+    const rows: ArchiveObject[] = [];
+    let length = 0, partial = false;
+    for (let i = page.rows.length - 1; i >= 0 && rows.length < 10; i--) {
+      const row = page.rows[i];
+      if (!['assistant', 'user', 'error'].includes(row.role) || row.response || !row.text.trim() ||
+          length + row.text.length > 24000) { break; }
+      length += row.text.length;
+      partial = partial || row.truncated;
+      rows.unshift({ 'key': row.key, 'role': row.role, 'text': row.text, 'truncated': row.truncated, 'order': i } as ArchiveObject);
+    }
+    if (!partial) { return; }
+    show(new ReadingPage(new ReadingRoute('recent', page.session), { 'id': page.session, 'title': page.title,
+      'syncedAt': page.synced, 'rows': rows, 'turns': [] } as ArchiveObject));
+  }
   async recent(session: string, offset: number = 0, preview?: StartupPreview,
-    forSend: boolean = false): Promise<ReaderSnapshot | null> {
-    return this.readVerified(new ReadingRoute('recent', session), null, false, offset, null, preview, -1, forSend);
+    forSend: boolean = false, showBody?: (page: ReadingPage) => void): Promise<ReaderSnapshot | null> {
+    return this.readVerified(new ReadingRoute('recent', session), null, false, offset, null, preview, -1, forSend, showBody);
   }
   // Return only the CSRF value for this immediate operation. It never enters
   // a snapshot, archive, script or log.
@@ -1917,7 +1934,8 @@ export class OnlineReader {
     return this.readVerified(route, parent, startup, offset, prior, preview);
   }
   private async readVerified(route: ReadingRoute, parent: ReaderSnapshot | null, startup: boolean,
-    offset: number, prior: ReaderSnapshot | null, preview?: StartupPreview, fileIndex: number = -1, forSend: boolean = false): Promise<ReaderSnapshot | null> {
+    offset: number, prior: ReaderSnapshot | null, preview?: StartupPreview, fileIndex: number = -1, forSend: boolean = false,
+    showBody?: (page: ReadingPage) => void): Promise<ReaderSnapshot | null> {
     const session = route.session;
     this.cancel();
     const ticket = this.generation, result = new ReaderSnapshot();
@@ -2064,6 +2082,14 @@ export class OnlineReader {
       const snapshot = this.page(route, target, wire, result, parent?.page?.synced || Date.now());
       const meta = (wire['session'] || wire['meta']) as ArchiveObject;
       if (!forSend && snapshot.page && !snapshot.denied && (route.mode === 'recent' || route.mode === 'process')) {
+        if (showBody && !this.side && !startup && !parent && !prior && route.mode === 'recent' && !route.cursor &&
+            !wire['temporary'] && !wire['attachedParent'] && !wire['pending'] && !wire['reset'] && wire['readable'] !== false &&
+            meta && this.allows(target, meta) && !meta['temporary'] && !meta['attachedParent'] && !meta['loadingHistory'] &&
+            (!result.directory || !value(meta, 'cwd') || result.directory === value(meta, 'cwd')) &&
+            snapshot.page.rows.some((row: ReadingRow) => row.truncated)) {
+          this.previewBody(snapshot.page, showBody);
+          if (!current()) { return null; }
+        }
         const wide = wire['bodyWindow'] === 65536;
         snapshot.bodyWindow = wide ? 65536 : 0;
         let fetched = false;

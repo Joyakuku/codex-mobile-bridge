@@ -91,10 +91,11 @@ export struct WorkspacePage {
   startupPreview: () => boolean = () => false;
   @State private startupPage: ReadingPage | null = null;
   private startupRead: StartupReading | null = null;
+  @State private bodyPreview: ReadingPage | null = null;
   @State private previewOffline: boolean = false;
   private clearPreview(): void {
     this.previewOffline = false;
-    this.startupRead?.cancel(); this.startupRead = null; this.startupPage = null;
+    this.bodyPreview = null; this.startupRead?.cancel(); this.startupRead = null; this.startupPage = null;
   }
   private previewCurrent(key: string, revision: number): boolean {
     return revision === this.generation && this.selection === key && !this.initialSession && this.loading &&
@@ -687,11 +688,16 @@ export struct WorkspacePage {
         preview.allow = (): boolean => this.startupRead === preview && current();
         preview.display = this.values;
         preview.show = (page: ReadingPage) => {
-          if (!preview.allow() || page.session !== key || this.startupPage) { return; }
+          if (!preview.allow() || page.session !== key || this.startupPage || this.bodyPreview) { return; }
           this.startupPage = page;
         };
       }
-      const response = await this.online!.recent(key, this.catalog.offset, this.startupRead || undefined);
+      const response = await this.online!.recent(key, this.catalog.offset, this.startupRead || undefined, false,
+        (page: ReadingPage) => {
+          if (revision !== this.generation || !this.loading || this.selection !== key || page.session !== key ||
+              this.proof || this.startupPage || this.awaitingConnection || !this.model.contains(key)) { return; }
+          this.bodyPreview = page;
+        });
       if (revision !== this.generation || this.selection !== key) { return; }
       if (!response || response.denied) {
         if (response?.identityRejected) { this.reject(); } else { this.error = '无法确认当前会话，请重新选择'; }
@@ -1198,6 +1204,8 @@ export struct WorkspacePage {
   }
   private readerKey(): string {
     if (this.proof?.page) { return this.selection; }
+    if (this.loading && this.bodyPreview?.session === this.selection && !this.settings && !this.details &&
+        !this.sessionsVisible() && !this.awaitingConnection) { return this.selection; }
     if (!this.startupPage || this.settings || this.details || this.sessionsVisible() || !this.startupPreview()) { return ''; }
     return this.awaitingConnection || this.previewOffline || (this.directoryBusy && !this.selection) ||
       (this.loading && this.startupPage.session === this.selection) ? this.startupPage.session : '';
@@ -1213,12 +1221,12 @@ export struct WorkspacePage {
           Column() {
             if (this.readerKey()) {
               ForEach([this.readerKey()], (key: string) => {
-                NativeReadingPage({ initialPage: this.startupPage, readingOnly: this.readingOnly,
+                NativeReadingPage({ initialPage: this.bodyPreview || this.startupPage, readingOnly: this.readingOnly,
                   verified: !!this.proof?.page, verifiedProof: () => this.verifiedReader(key),
                   verifiedOnline: () => this.verifiedReader(key) ? this.online : null,
                   verifiedAttempt: () => this.attempt, canCreate: () => this.mayCreate(),
                   connectionNote: this.awaitingConnection ? (this.launchOffline ? '离线 · 显示本机记录' : '正在连接') :
-                    (this.previewOffline ? '同步暂不可用 · 显示本机记录' : '正在同步'),
+                    (this.previewOffline ? '同步暂不可用 · 显示本机记录' : this.bodyPreview ? '正在读取完整正文' : '正在同步'),
                   connectionAction: this.awaitingConnection ? (this.launchOffline ? '重新连接' : '取消连接') :
                     (this.previewOffline ? '重试' : ''),
                   connectionTap: () => {

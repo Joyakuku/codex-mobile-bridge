@@ -6391,3 +6391,46 @@ test('A07 a body tap consumes the pending hint, repeated taps during the same ma
   }finally{page.aboutToDisappear();}
  }finally{f.close();}
 });
+
+test('A07 a slow detail leaves a detached text preview before the first body response, with no interactive grants',async()=>{
+ const f=await fixture();
+ try{
+  const {reader,target,wire,read,catalog}=directoryFixture(f),page=directoryPage(f,reader);
+  const key='a'.repeat(24)+'-0',version='b'.repeat(24),session=target();
+  wire.sourceVersion='c'.repeat(24);
+  Object.assign(wire.rows[1],{key,version,detailCursor:key,truncated:true,text:'首段📖',phase:'final_answer',
+   turnStatus:'completed',attachments:[{type:'image',name:'example',desktopId:'1'.repeat(64)}]});
+  Object.assign(wire.index[1],wire.rows[1]);
+  await page.load('codex','local');
+  for(const mode of ['ok','leave','reject','partial','directory']){
+   const body=Promise.withResolvers(),started=Promise.withResolvers();
+   if(mode==='directory'){catalog.sessions[0].cwd='/first';wire.meta.cwd='/second';}
+   reader.http.json=async(...args)=>{
+    if(!args[1].includes('mode=body'))return read(...args);
+    started.resolve();return body.promise;
+   };
+   const reading=page.read(session);
+   await Promise.race([started.promise,reading]);
+   const early=page.bodyPreview;
+   assert.equal(page.proof,null);
+   if(mode==='directory'){assert(!early);}
+   else{
+    assert.equal(early?.session,session,mode);
+    assert.equal(early.rows.at(-1).text,'首段📖');assert(early.rows.at(-1).truncated);
+    assert.equal(early.rows.at(-1).answer,'');assert.equal(early.rows.at(-1).attachments.length,0);
+    assert.equal(early.rows.at(-1).files.length,0);assert(!page.startupPage);
+   }
+   if(mode==='leave'){page.dismiss();assert(!page.bodyPreview);}
+   if(mode==='reject')body.reject(Error('gateway 403'));
+   else body.resolve({key,version,offset:0,text:'首段📖尾段',next:null,bodyLength:mode==='partial'?9:5});
+   await reading;
+   assert(!page.bodyPreview);
+   if(mode==='ok'){
+    assert.equal(page.proof.page.rows[1].text,'首段📖尾段');
+    assert.equal(early.rows.at(-1).text,'首段📖');assert(early.rows.at(-1).truncated);
+   }else if(mode==='partial'){assert(page.proof.page.rows[1].truncated);}
+   else assert(!page.proof?.page,mode);
+   page.dismiss();
+  }
+ }finally{f.close();}
+});
