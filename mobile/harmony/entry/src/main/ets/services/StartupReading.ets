@@ -69,9 +69,14 @@ export class LocalChat {
     });
   }
   static async load(archive: OfflineArchive, ready: Promise<boolean>, base: string, current: () => boolean): Promise<LocalChat | null> {
+    if (!current()) { return null; }
+    // The asset store does not depend on the archive. Neither result can
+    // publish a page by itself, even if the original cookie still exists.
+    const revision = DeviceBinding.revision;
+    const pending = DeviceBinding.load(base).catch(() => null);
     if (!await ready || !current()) { return null; }
-    const binding = await DeviceBinding.load(base);
-    const active = (): boolean => !!binding && current() &&
+    const binding = await pending;
+    const active = (): boolean => !!binding && current() && revision === DeviceBinding.revision &&
       DeviceBinding.credential(DeviceBinding.cookies(base), binding.name)?.token === binding.token;
     if (!active()) { return null; }
     try {

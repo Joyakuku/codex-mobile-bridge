@@ -24,13 +24,24 @@ export class OfflineArchive {
   async init(): Promise<void> {
     await this.db.run('PRAGMA foreign_keys=ON');
     await this.db.run('PRAGMA secure_delete=ON');
-    // A cold process normally opens a complete archive. Inspect just the
-    // object names once and still run the column migrations on every open.
+    // Read only the five migration columns along with object names. The
+    // column checks come first so a crowded schema cannot hide a migration.
     const existing = new Set<string>();
+    const objects = "SELECT type,name FROM sqlite_master WHERE type IN ('table','index','trigger') LIMIT 256";
     try {
-      const objects = await this.db.rows("SELECT type,name FROM sqlite_master WHERE type IN ('table','index','trigger') LIMIT 256");
-      for (const row of objects) { existing.add(String(row[0]) + ':' + String(row[1])); }
-    } catch { /* Fall through to the idempotent DDL on older stores. */ }
+      const schema = await this.db.rows("SELECT 'record' AS type,name FROM pragma_table_info('records') " +
+        "WHERE name IN ('needs_parts','process_notice') UNION ALL " +
+        "SELECT 'part',name FROM pragma_table_info('parts') WHERE name IN ('characters','code_points','next_offset') UNION ALL " +
+        objects);
+      for (const row of schema) { existing.add(String(row[0]) + ':' + String(row[1])); }
+    } catch {
+      // Older RDB adapters can reject table-valued PRAGMAs. Still avoid
+      // issuing every CREATE on each open if the schema table is readable.
+      try {
+        const schema = await this.db.rows(objects);
+        for (const row of schema) { existing.add(String(row[0]) + ':' + String(row[1])); }
+      } catch { /* Use the idempotent DDL below. */ }
+    }
     for (const sql of [
       'CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY,gateway TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,status TEXT NOT NULL,epoch INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0,UNIQUE(gateway,identity))',
       'CREATE TABLE IF NOT EXISTS routes(address TEXT PRIMARY KEY,account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE)',
@@ -60,6 +71,9 @@ export class OfflineArchive {
       const match = /^CREATE (TABLE|INDEX|TRIGGER) IF NOT EXISTS ([a-z_]+)(?:\(| ON | AFTER )/.exec(sql);
       if (!match || !existing.has(match[1].toLowerCase() + ':' + match[2])) { await this.db.run(sql); }
     }
+    if (existing.has('table:records') && existing.has('table:parts') &&
+        existing.has('record:needs_parts') && existing.has('record:process_notice') &&
+        existing.has('part:characters') && existing.has('part:code_points') && existing.has('part:next_offset')) { return; }
     const recordColumns = await this.db.rows('PRAGMA table_info(records)');
     if (!recordColumns.some(row => row[1] === 'needs_parts')) { await this.db.run('ALTER TABLE records ADD COLUMN needs_parts INTEGER NOT NULL DEFAULT 0'); }
     // Old rows have no trustworthy per-step status. Leave them unknown until

@@ -6802,3 +6802,48 @@ test('A02 A07 long preview and online markup share block order and anchors, one 
   row.truncated=false;row.attachments=['file'];assert.equal(row.readingParts(false)[0],row);
  }finally{page?.aboutToDisappear();f.close();}
 });
+
+test('A02 overlap the launch binding read with store open, reject invalidation before or during the query',async()=>{
+ for(const mode of ['ok','no-store','cancel','changed','removed-in-query','read-error']){
+  const f=await fixture();
+  try{
+   const {save,base}=await startupCacheFixture(f);await save();
+   const Local=vm.runInContext('LocalChat',f.context),binding=f.context.DeviceBinding;
+   let release,selected=true,reads=0,launches=0;
+   binding.revision=1;
+   binding.load=async()=>{reads++;if(mode==='read-error')throw Error('locked');return {name:'session',token:'fixture'};};
+   const launch=f.archive.launch.bind(f.archive);
+   f.archive.launch=async address=>{launches++;const data=await launch(address);if(mode==='removed-in-query')binding.revision++;return data;};
+   const ready=new Promise(done=>release=done);
+   const pending=Local.load(f.archive,ready,base,()=>selected);
+   await new Promise(setImmediate);
+   assert.equal(reads,1,'binding must start before db-ready');assert.equal(launches,0);
+   if(mode==='changed')binding.revision++;
+   if(mode==='cancel')selected=false;
+   release(mode!=='no-store');
+   const result=await pending;
+   assert.equal(launches,['ok','removed-in-query'].includes(mode)?1:0);
+   assert.equal(!!result,mode==='ok',mode);
+  }finally{f.close();}
+ }
+});
+
+test('A02 schema summary saves two queries and falls back after interruption or unsupported table functions',async()=>{
+ const f=await fixture();
+ try{
+  await f.merge({turns:[{id:'t',questionTime:1,messages:[message('k','unchanged',0)]}]});
+  f.queries.length=0;await f.archive.init();
+  assert.equal(f.queries.length,1);assert.match(f.queries[0],/pragma_table_info/);
+  const rows=f.archive.db.rows;
+  for(const legacy of [false,true]){
+   f.sql.exec('ALTER TABLE parts DROP COLUMN next_offset; ALTER TABLE records DROP COLUMN process_notice; DROP INDEX records_recent');
+   f.archive.db.rows=async(q,v)=>{if(legacy&&q.includes('pragma_table_info'))throw Error('not implemented');return rows(q,v);};
+   await f.archive.init();await f.archive.init();
+   assert(f.sql.prepare('PRAGMA table_info(parts)').all().some(c=>c.name==='next_offset'));
+   assert(f.sql.prepare('PRAGMA table_info(records)').all().some(c=>c.name==='process_notice'));
+   assert(f.sql.prepare("SELECT name FROM sqlite_master WHERE name='records_recent'").get());
+   assert.equal((await f.archive.page(f.account,f.session,{})).rows[0].text,'unchanged');
+   assert.equal(f.sql.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+  }
+ }finally{f.close();}
+});

@@ -13,7 +13,11 @@ export class DeviceBinding {
   // Asset operations are asynchronous. A slow capture must not recreate the
   // credential after logout, and a late clear must not erase the next sign-in.
   private static pending: Promise<void> = Promise.resolve();
+  private static changes: number = 0;
+  static get revision(): number { return DeviceBinding.changes; }
   private static mutate(operation: () => Promise<void>): Promise<void> {
+    // Invalidate outstanding launch reads as soon as a mutation is queued.
+    DeviceBinding.changes++;
     const write = DeviceBinding.pending.then(operation);
     DeviceBinding.pending = write.catch(() => {});
     return write;
