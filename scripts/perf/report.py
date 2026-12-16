@@ -1343,6 +1343,36 @@ def device_startup():
             '设备阶段见 startup-ui.jsonl。加密库重开成本仍高，需结合普通包冷启动另验。</p>')
 
 
+def device_cold_path():
+    data = rows('matepad-wifi/cold-path')
+    result = []
+    for label in sorted({r['label'] for r in data}):
+        if not re.fullmatch('lab[0-9]+', label):
+            raise ValueError('invalid cold path build')
+        rev = (root/('revision-'+label)).read_text().strip()
+        digest = (root/('hap-'+label)).read_text().strip()
+        if not re.fullmatch('[a-f0-9]{40}', rev) or not re.fullmatch('[a-f0-9]{64}', digest):
+            raise ValueError('invalid cold path provenance')
+        batch = [r for r in data if r['label']==label]
+        stages = [r['stages'] for r in batch if r['changed'] is True]
+        table_rows = []
+        for start,end in [('冷启动','库已打开'),('库已打开','归档就绪'),('冷启动','归档就绪'),
+                          ('取绑定开始','取绑定结束'),('等待绑定结束','凭据核对结束'),
+                          ('启动查询开始','启动查询结束'),('启动查询结束','建立页面结束'),
+                          ('候选回调结束','候选正文可见'),('冷启动','候选正文可见'),('冷启动','原生身份核验')]:
+            elapsed = [s[end]-s[start] for s in stages if type(s.get(start)) is int and type(s.get(end)) is int
+                       and 0<=s[start]<=s[end]]
+            table_rows.append([start,end,len(batch),len(elapsed),len(batch)-len(elapsed),
+                               min(elapsed,default='—'),median(elapsed) if elapsed else '—',pct(elapsed),max(elapsed,default='—')])
+        result.append(block(label+' · 冷进程本机正文分段 · '+rev[:8],
+            '<p>测量包 SHA-256　<code>'+digest+'</code></p>'
+            '<p>独立两轮短答，W0，同签名保留数据覆盖安装。每次核对进程变化和终稿。计时起点为页面初始化，'
+            '不含进程创建。绑定读取与加密库初始化并行，不可相加。查询时间包含 RDB 返回与取值。'
+            '可见指文字行进入可见区域，未观测物理帧。后续身份核验另计，不能把本机文字视为已联网。</p>'+
+            table('起点|终点|尝试|有效|未取得|最小 ms|中位 ms|P95 ms|最大 ms',table_rows)))
+    return ''.join(result)
+
+
 def device_results(tag):
     """Summarize only recognized builds and numeric observations from the device."""
     base = 'matepad-wifi/'
@@ -1422,7 +1452,7 @@ def device_results(tag):
     html = ('<p>无线 HDC · HarmonyOS 7.0 · 60 Hz。base 和 cand10 在原网关上测量。'+
             ('随后核对临时侧聊并重启，健康和转发目标通过复核。后续包使用新网关。' if verified else '未确认网关重启。')+
             '冷启动逐次列出，汇总只计有候选可见记录的启动，单位为毫秒。目录、在线页分别从各自发起时计时。工作会话随测量变化，不能把差异直接归因于包版本。</p>'+
-            table('包与次序|同签名保留安装|归档就绪|候选就绪|本机正文可见|节点就绪|身份|目录|在线页',startup)+cold_summary+
+            table('包与次序|同签名保留安装|归档就绪|候选就绪|本机正文可见|节点就绪|身份|目录|在线页',startup)+cold_summary+device_cold_path()+
             '<h3>连续回前台</h3>'+table('包|尝试|同进程|输入框出现|未出现|成功 P50 / P95 ms|最长失败观察 ms',wake)+
             '<p>Home 后等待 1.8 秒，启动原应用。定时读取控件树，计时包含无线调试开销。输入框存在不能证明允许发送。'
             '原版和 cand10 第二轮均在身份恢复后停留在重试页。暂停时重建工具行误清屏已用独立夹具复现。未将目录失败推断为线路中断。'
