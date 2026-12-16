@@ -6968,3 +6968,33 @@ test('A07 quiet long prefix stays literal and lazy, searchable once, with a sing
   row.text='👩‍💻'.repeat(4600);assert.equal(row.readingParts(false)[0],row);
  }finally{page?.aboutToDisappear();f.close();}
 });
+
+test('A07 the visible paragraph survives the transition from a long interrupted prefix to complete Markdown',async()=>{
+ const f=await fixture();let page;
+ try{
+  const {proof,reader,target}=await startupCacheFixture(f);
+  const complete=await reader.recent(target());
+  const partial=proof.page.rows.at(-1),full=complete.page.rows.at(-1);
+  const paragraphs=Array.from({length:400},(_,i)=>'段落 '+String(i).padStart(4,'0')+' · 校验滚动位置 **内容** '+('文字🙂'.repeat(12)));
+  partial.text=paragraphs.join('\n\n')+'\n\n';
+  partial.truncated=true;partial.resumeOffset=Array.from(partial.text).length;
+  full.text=partial.text+'终点';full.truncated=false;
+  page=nativeLivePage(f,reader,proof);
+  page.presented=true;page.endRoute=null;page.first=6;
+  const original=page.source.getData(page.first);
+  assert(original.prefixStart>0);
+  const top=original.presentation()[0].text.split('\n')[0];
+  const calls=[];
+  page.scroll.scrollToIndex=(...args)=>calls.push(args);
+  page.liveRead.refresh=async()=>complete;
+  await page.refreshRecent(false,true);
+  await new Promise(done=>setTimeout(done,20));
+  assert.equal(page.proof,complete);assert(!page.following());
+  assert.equal(calls.length,1);
+  const shown=page.source.getData(calls[0][0]);
+  assert.equal(shown.key,page.route.anchorKey);
+  assert(shown.presentation().some(b=>b.text===top),'restored a different section');
+  assert.equal(calls[0].at(-1).extraOffset,8);
+  assert.equal(page.source.getData(page.source.totalCount()-1).answer,full.text);
+ }finally{page?.aboutToDisappear();f.close();}
+});
