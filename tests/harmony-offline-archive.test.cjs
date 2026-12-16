@@ -3065,7 +3065,9 @@ test('A04 A12 online attachment pages preserve readable prose and use only bound
   let type='image/png',stamp=sourceVersion,status=200,late=false;
   reader.http.json=async(...args)=>args[1].includes('mode=watch')?{version:stamp}:respond(...args);
   reader.http.request=async(...args)=>{
-    assert.equal(args.length,4);assert.equal(args[0],reader.base);assert.equal(args[2],'session=fixture');
+    assert.equal(args.length,9);assert.equal(args[0],reader.base);assert.equal(args[2],'session=fixture');
+    assert.equal(args[4],undefined);assert.equal(args[5],undefined);
+    assert.deepEqual(Object.keys(args[6]),[]);assert.equal(args[7],undefined);assert.ok(args[8]);
     assert.equal(args[3],8*1024*1024);paths.push(args[1]);
     if(late)reader.cancel();
     return {data:new Uint8Array([1,2]),headers:{'Content-Type':type},status};

@@ -352,3 +352,33 @@ test('Cancelled, failed and simultaneous reads never return a busy or obsolete c
  assert.equal(pending.length,3);assert.equal(pending[2].s.closed,1);
  assert.equal(http.sessions.size,0);
 });
+
+test('A12 validated conditional image reads can return a clean 304 tunnel only to their own batch',async()=>{
+ const {http,context}=httpFixture(),base='https://gateway.example.ts.net',group={},requests=[];
+ const path='/api/sessions/'+ 'a'.repeat(36) +'/desktop-images/'+'b'.repeat(64)+'?host=local';
+ const extra={'If-None-Match':'"'+'c'.repeat(64)+'"'};
+ let status=200,body=0;
+ context.rcp.createSession=()=>({closed:0,close(){this.closed++;},async fetch(req){
+  requests.push({session:this,req});
+  if(body)req.configuration.tracing.httpEventsHandler.onDataReceive(new ArrayBuffer(body));
+  return {statusCode:status,headers:{}};
+ }});
+ const get=(url,headers={})=>http.request(base,url,'fixture',128,undefined,undefined,headers,undefined,group);
+ await get('/api/auth');
+ status=304;await get(path,extra);
+ status=200;await get('/api/auth');
+ assert.equal(new Set(requests.map(x=>x.session)).size,1);
+ assert.equal(requests[1].req.headers['If-None-Match'],extra['If-None-Match']);
+ assert.equal(requests[2].req.headers['If-None-Match'],undefined);
+ status=304;body=1;await get(path,extra);assert.equal(requests.at(-1).session.closed,1);
+ body=0;status=200;await get('/api/auth');
+ await assert.rejects(get('/api/auth',extra));
+ assert.equal(requests.at(-1).session.closed,1);
+ assert.equal(http.sessions.size,0);
+ await get('/api/auth');
+ const primary=requests.at(-1).session;
+ await get(path,{Range:'bytes=0-9'});
+ assert.notEqual(primary,requests.at(-1).session);
+ assert.equal(requests.at(-1).session.closed,1);
+ group.finish();assert.equal(primary.closed,1);
+});

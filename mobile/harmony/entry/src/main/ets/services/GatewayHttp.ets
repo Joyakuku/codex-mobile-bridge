@@ -205,7 +205,12 @@ export class GatewayHttp {
     const chunks: Uint8Array[] = []; let bytes = 0, overflow = false, failed = false;
     let client: rcp.Session | undefined = undefined;
     const proxy = PrivateNetwork.endpoint(base);
-    const batch = body === undefined && !consume && cookie && !Object.keys(extra).length ? reads : undefined;
+    // Conditional previews still use the caller's credential and origin.
+    // The exact route, validator format and header values are checked below.
+    const fields = Object.keys(extra);
+    const previewRead = fields.length > 0 && fields.every((key: string) =>
+      key === 'If-None-Match' || key === 'X-Bridge-Preview');
+    const batch = body === undefined && !consume && cookie && (!fields.length || previewRead) ? reads : undefined;
     let receiving = true, reusable = false;
     const config: rcp.Configuration = {
       proxy: { url: proxy, createTunnel: 'always' },
@@ -271,7 +276,8 @@ export class GatewayHttp {
       }
       const joined = new Uint8Array(consume ? 0 : bytes); let offset = 0;
       if (!consume) { for (const part of chunks) { joined.set(part, offset); offset += part.length; } }
-      reusable = status === 200 && this.sessions.has(session);
+      reusable = (status === 200 || (previewRead && status === 304 && bytes === 0 &&
+        !!extra['If-None-Match'])) && this.sessions.has(session);
       return { status: response.statusCode, headers: response.headers, data: joined };
     } finally {
       receiving = false;

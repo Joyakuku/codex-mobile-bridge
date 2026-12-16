@@ -1690,9 +1690,10 @@ export class OnlineReader {
     const current = (): boolean => ticket === this.generation && this.selected() && !proof.denied &&
       proof.verifiedSession === session && proof.sourceVersion === file.version && row.file(file.reference) === file &&
       DeviceBinding.cookies(this.base) === cookie;
+    const reads: GatewayReadBatch = {};
     const get = async (path: string): Promise<ArchiveObject> => {
       if (!current()) { throw new Error('预览已关闭'); }
-      const data = await this.http.json(this.base, path, cookie) as ArchiveObject;
+      const data = await this.http.json(this.base, path, cookie, undefined, {}, undefined, reads) as ArchiveObject;
       if (!current()) { throw new Error('会话已变化'); }
       return data;
     };
@@ -1705,7 +1706,7 @@ export class OnlineReader {
       check.listOffset = proof.listOffset;
       this.referenceIssue = '无法核对当前会话的文件权限。';
       const enabled = await this.authenticate(cookie, get, check);
-      if (!enabled?.includes(target.entry) || !await this.scope(target, check, get) ||
+      if (!enabled?.includes(target.entry) || !await this.scope(target, check, get, true) ||
           check.draftGateway !== proof.draftGateway || (check.directory && check.directory !== proof.directory) ||
           (project && check.directory !== proof.directory) || !current()) { return null; }
       const watch = target.sync('mode=watch&waitMs=0');
@@ -1725,7 +1726,7 @@ export class OnlineReader {
         if (data['kind'] === 'image' && !result.project.imageData) { return null; }
         result.text = result.project.source;
       } else if (file.image) {
-        const image = await this.imageBytes(proof, artifact, cookie, true, current, matches);
+        const image = await this.imageBytes(proof, artifact, cookie, true, current, matches, reads);
         if (!image || !current()) { return null; }
         result.bytes = image.data; result.mime = image.mime;
         this.referenceIssue = '';
@@ -1745,12 +1746,13 @@ export class OnlineReader {
       this.referenceIssue = '';
       return result;
     } catch { return null; }
+    finally { reads.finish?.(); }
   }
   private async imageBytes(proof: ReaderSnapshot, path: string, cookie: string, artifact: boolean,
-    current: () => boolean, matches: () => Promise<boolean>): Promise<PreviewBytes | null> {
+    current: () => boolean, matches: () => Promise<boolean>, reads: GatewayReadBatch): Promise<PreviewBytes | null> {
     const cacheKey = JSON.stringify([this.account.epoch, this.account.revision, proof.draftGateway,
       proof.draftAccount, proof.sideParent, proof.parentAccount, proof.verifiedSession, proof.directory, path]);
-    if (proof.temporary) { return this.readImage(proof, path, cookie, artifact, current, matches, cacheKey); }
+    if (proof.temporary) { return this.readImage(proof, path, cookie, artifact, current, matches, cacheKey, reads); }
     const key = cacheKey + ':' + proof.sourceVersion;
     const active = this.readingImages.get(key);
     if (active && active.current()) {
@@ -1768,14 +1770,14 @@ export class OnlineReader {
       if (!shared && active.current()) { return null; }
       // A cancelled owner cannot strand another reader. A no-store reply
       // belongs to the original caller only and cannot satisfy a second tap.
-      if (shared) { return this.readImage(proof, path, cookie, artifact, current, matches, cacheKey); }
+      if (shared) { return this.readImage(proof, path, cookie, artifact, current, matches, cacheKey, reads); }
       const replacement = this.readingImages.get(key);
       if (replacement && replacement !== active && replacement.current()) {
-        return this.imageBytes(proof, path, cookie, artifact, current, matches);
+        return this.imageBytes(proof, path, cookie, artifact, current, matches, reads);
       }
     }
     const transfer: PreviewTransfer = { current: current,
-      result: this.readImage(proof, path, cookie, artifact, current, matches, cacheKey) };
+      result: this.readImage(proof, path, cookie, artifact, current, matches, cacheKey, reads) };
     this.readingImages.set(key, transfer);
     try {
       const image = await transfer.result;
@@ -1786,15 +1788,16 @@ export class OnlineReader {
     }
   }
   private async readImage(proof: ReaderSnapshot, path: string, cookie: string, artifact: boolean,
-    current: () => boolean, matches: () => Promise<boolean>, cacheKey: string): Promise<PreviewBytes | null> {
+    current: () => boolean, matches: () => Promise<boolean>, cacheKey: string,
+    reads: GatewayReadBatch): Promise<PreviewBytes | null> {
     const limit = 8 * 1024 * 1024;
     const stored = proof.temporary ? undefined : this.previews.get(cacheKey);
     // Revalidate the actual resource, including access, even when the chat version is unchanged.
     const extra: Record<string, string> = {};
     if (artifact && !proof.temporary) { extra['X-Bridge-Preview'] = 'revalidate'; }
     if (stored) { extra['If-None-Match'] = stored.tag; }
-    const response = Object.keys(extra).length ? await this.http.request(this.base, path, cookie, limit,
-      undefined, undefined, extra) : await this.http.request(this.base, path, cookie, limit);
+    const response = await this.http.request(this.base, path, cookie, limit, undefined, undefined, extra,
+      undefined, reads);
     if (!current() || (!proof.temporary && this.previews.get(cacheKey) !== stored)) { return null; }
     const header = (name: string): string => {
       const key = Object.keys(response.headers).find((field: string) => field.toLowerCase() === name);
@@ -1845,9 +1848,10 @@ export class OnlineReader {
     const current = (): boolean => ticket === this.generation && this.selected() && !proof.denied &&
       proof.sourceVersion === version && proof.verifiedSession === session && proof.page?.session === session &&
       row.attachmentRefs[index] === ref && target.imagePath(ref) === path && DeviceBinding.cookies(this.base) === cookie;
+    const reads: GatewayReadBatch = {};
     const get = async (query: string): Promise<ArchiveObject> => {
       if (!current()) { throw new Error('图片已关闭'); }
-      const response = await this.http.json(this.base, query, cookie) as ArchiveObject;
+      const response = await this.http.json(this.base, query, cookie, undefined, {}, undefined, reads) as ArchiveObject;
       if (!current()) { throw new Error('会话已变化'); }
       return response;
     };
@@ -1855,15 +1859,16 @@ export class OnlineReader {
       const check = new ReaderSnapshot();
       check.listOffset = proof.listOffset;
       const enabled = await this.authenticate(cookie, get, check);
-      if (!enabled?.includes(target.entry) || !await this.scope(target, check, get) ||
+      if (!enabled?.includes(target.entry) || !await this.scope(target, check, get, true) ||
           check.draftGateway !== proof.draftGateway || (check.directory && check.directory !== proof.directory) ||
           !current()) { return null; }
       const result = await this.imageBytes(proof, path, cookie, false, current, async (): Promise<boolean> => {
         const stamp = await get(target.sync('mode=watch&waitMs=0'));
         return stamp['version'] === proof.sourceVersion;
-      });
+      }, reads);
       return result?.data || null;
     } catch { return null; }
+    finally { reads.finish?.(); }
   }
   async project(proof: ReaderSnapshot, request: ProjectRequest): Promise<ProjectResponse | null> {
     this.cancel();

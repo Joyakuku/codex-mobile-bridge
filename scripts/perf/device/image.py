@@ -8,7 +8,8 @@ repo = here.parents[2]
 project = Path(sys.argv[1]).resolve()
 if project == repo / 'mobile/harmony' or not (project / 'tsnet/main.go').is_file():
     raise SystemExit('use a disposable copy of mobile/harmony')
-digest = sha256((repo / 'web/icon.png').read_bytes()).hexdigest()
+asset = '/client-icons/zcode.png' if sys.argv[2:] == ['--second'] else '/icon.png'
+digest = sha256((repo / 'web' / asset[1:]).read_bytes()).hexdigest()
 ets = project / 'entry/src/main/ets'
 page = ets / 'pages/WorkspacePage.ets'
 reader = ets / 'services/OnlineReader.ets'
@@ -19,11 +20,14 @@ def replace(file, old, new):
     data = file.read_text()
     if data.count(old) != 1:
         raise ValueError('unexpected layout of ' + file.name)
-    file.write_text(data.replace(old, new.replace('__DIGEST__', digest)))
+    file.write_text(data.replace(old, new.replace('__DIGEST__', digest).replace('/icon.png', asset)))
 
 
 def insert(file, before, template):
-    replace(file, before, (here / template).read_text() + before)
+    source = (here / template).read_text()
+    if template == 'ImageReader.ets.in' and 'matches: () => Promise<boolean>, reads:' not in file.read_text():
+        source = source.replace('cookie, undefined, {}, undefined, reads)', 'cookie)').replace('current, verify, {});', 'current, verify);')
+    replace(file, before, source + before)
 
 
 replace(http, '  private timeout: number;', '''  testImage: number[] | null = null;
