@@ -66,17 +66,17 @@ export class LocalChat {
     if (!active()) { return null; }
     try {
       return await archive.serial(async () => {
-        const account = await archive.forAddress(base);
-        if (!active() || !account || !await LocalChat.allowed(archive, account, base) || !active()) { return null; }
-        const stored = await archive.db.rows('SELECT synced,CASE WHEN length(CAST(content AS BLOB))<=131072 THEN content ELSE NULL END FROM launch_pages WHERE address=? AND account=? AND epoch=? AND revision=?',
-          [base, account.id, account.epoch, account.revision]);
-        if (!active()) { return null; }
+        const launch = await archive.launch(base);
+        if (!active() || !launch) { return null; }
+        const account = archive.accountRow(launch);
+        const display = OfflineArchive.decodeAppearance(launch[9]);
+        if (Array.isArray(display['nativeHidden']) && (display['nativeHidden'] as string[]).includes('codex')) { return null; }
         let data: ArchiveObject | null = null;
         let layout: ArchiveObject[] = [];
-        if (stored.length === 1) {
-          const stamp = Number(stored[0][0]);
+        if (launch[7] !== null) {
+          const stamp = Number(launch[7]);
           if (!Number.isSafeInteger(stamp) || stamp <= 0 || stamp > Date.now()) { return null; }
-          const content = stored[0][1];
+          const content = launch[8];
           if (typeof content !== 'string' || content.length > 32000) { return null; }
           const raw = JSON.parse(content) as ArchiveObject;
           const rows = raw['rows'] as ArchiveObject[];
@@ -109,8 +109,7 @@ export class LocalChat {
             }
           }
         }
-        const display = await archive.appearance(account);
-        if (!active() || (Array.isArray(display['nativeHidden']) && (display['nativeHidden'] as string[]).includes('codex'))) { return null; }
+        if (!active()) { return null; }
         page.display = ReadingStyle.archived(display); page.anchor = data['anchor'] as string;
         return new LocalChat(account, page);
       }) as LocalChat | null;

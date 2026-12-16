@@ -22,8 +22,16 @@ export class OfflineArchive {
   constructor(database: ArchiveDatabase) { this.db = database; }
 
   async init(): Promise<void> {
+    await this.db.run('PRAGMA foreign_keys=ON');
+    await this.db.run('PRAGMA secure_delete=ON');
+    // A cold process normally opens a complete archive. Inspect just the
+    // object names once and still run the column migrations on every open.
+    const existing = new Set<string>();
+    try {
+      const objects = await this.db.rows("SELECT type,name FROM sqlite_master WHERE type IN ('table','index') LIMIT 256");
+      for (const row of objects) { existing.add(String(row[0]) + ':' + String(row[1])); }
+    } catch { /* Fall through to the idempotent DDL on older stores. */ }
     for (const sql of [
-      'PRAGMA foreign_keys=ON', 'PRAGMA secure_delete=ON',
       'CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY,gateway TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,status TEXT NOT NULL,epoch INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0,UNIQUE(gateway,identity))',
       'CREATE TABLE IF NOT EXISTS routes(address TEXT PRIMARY KEY,account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE)',
       'CREATE TABLE IF NOT EXISTS launch_pages(address TEXT PRIMARY KEY REFERENCES routes(address) ON DELETE CASCADE,account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,epoch INTEGER NOT NULL,revision TEXT NOT NULL,synced INTEGER NOT NULL,content TEXT NOT NULL)',
@@ -45,7 +53,10 @@ export class OfflineArchive {
       'CREATE TABLE IF NOT EXISTS composer(account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,session TEXT NOT NULL,revision INTEGER NOT NULL,content TEXT NOT NULL,pending INTEGER NOT NULL,active INTEGER NOT NULL,title TEXT NOT NULL,changed INTEGER NOT NULL,PRIMARY KEY(account,session))',
       'CREATE TABLE IF NOT EXISTS creation_receipts(account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,entry TEXT NOT NULL,host TEXT NOT NULL,attempt TEXT NOT NULL,PRIMARY KEY(account,entry,host))',
       'CREATE TABLE IF NOT EXISTS appearance(account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,content TEXT NOT NULL)'
-    ]) { await this.db.run(sql); }
+    ]) {
+      const match = /^CREATE (TABLE|INDEX) IF NOT EXISTS ([a-z_]+)(?:\(| ON )/.exec(sql);
+      if (!match || !existing.has(match[1].toLowerCase() + ':' + match[2])) { await this.db.run(sql); }
+    }
     const recordColumns = await this.db.rows('PRAGMA table_info(records)');
     if (!recordColumns.some(row => row[1] === 'needs_parts')) { await this.db.run('ALTER TABLE records ADD COLUMN needs_parts INTEGER NOT NULL DEFAULT 0'); }
     // Old rows have no trustworthy per-step status. Leave them unknown until
@@ -66,7 +77,7 @@ export class OfflineArchive {
     await this.db.run('BEGIN');
     try { await work(); await this.db.run('COMMIT'); } catch (error) { await this.db.run('ROLLBACK'); throw error as Error; }
   }
-  private accountRow(row: ArchiveValue[]): ArchiveAccount {
+  accountRow(row: ArchiveValue[]): ArchiveAccount {
     const account = new ArchiveAccount();
     account.id = row[0] as number; account.gateway = row[1] as string; account.identity = row[2] as string;
     account.name = row[3] as string; account.status = row[4] as string; account.epoch = row[5] as number; account.revision = String(row[6]);
@@ -74,6 +85,19 @@ export class OfflineArchive {
   }
   async account(id: number): Promise<ArchiveAccount | null> {
     const rows = await this.db.rows('SELECT * FROM accounts WHERE id=?', [id]); return rows.length ? this.accountRow(rows[0]) : null;
+  }
+  // A single statement snapshots the binding, display preference and
+  // bounded first screen. Callers still verify the live device token.
+  async launch(address: string): Promise<ArchiveValue[] | null> {
+    const rows = await this.db.rows('SELECT a.id,a.gateway,a.identity,a.name,a.status,a.epoch,a.revision,' +
+      "l.synced,CASE WHEN typeof(l.content)='text' AND length(CAST(l.content AS BLOB))<=131072 THEN l.content ELSE NULL END," +
+      OfflineArchive.appearanceColumn + ' FROM routes r JOIN accounts a ON a.id=r.account ' +
+      'LEFT JOIN startup_preferences p ON p.address=r.address ' +
+      'LEFT JOIN launch_pages l ON l.address=r.address AND l.account=a.id AND l.epoch=a.epoch AND l.revision=CAST(a.revision AS TEXT) ' +
+      'LEFT JOIN appearance v ON v.account=a.id ' +
+      "WHERE r.address=? AND a.status='valid' AND (p.address IS NULL OR " +
+      "(p.account=a.id AND p.epoch=a.epoch AND p.format=1 AND p.mode='recent'))", [address]);
+    return rows.length === 1 ? rows[0] : null;
   }
   async forAddress(address: string): Promise<ArchiveAccount | null> {
     const rows = await this.db.rows('SELECT a.* FROM accounts a JOIN routes r ON r.account=a.id WHERE r.address=?', [address]);

@@ -6636,3 +6636,25 @@ test('P0 ArkTS string arrays may enumerate UTF-16 units while sync pages use Uni
   for(const input of ['\ud800','a\udfffb','\ud800\ud800','\ud800a','\udc00\ud800'])assert.equal(count(input),-1);
  }finally{f.close();}
 });
+
+test('A02 existing encrypted archive skips redundant DDL and reads a bound launch projection once',async()=>{
+ const f=await fixture();
+ try {
+  const {save,load,base}=await startupCacheFixture(f);
+  await save();
+  const ddl=[],run=f.archive.db.run;
+  f.archive.db.run=async(q,v)=>{if(q.startsWith('CREATE '))ddl.push(q);return run(q,v);};
+  await f.archive.init();assert.equal(ddl.length,0);
+  f.queries.length=0;
+  assert.equal((await load()).page.anchor,'a');assert.equal(f.queries.length,1);
+  assert(f.queries[0].includes('LEFT JOIN appearance'));
+  f.sql.exec('DROP INDEX records_recent');
+  await f.archive.init();assert.equal(ddl.length,1);assert.match(ddl[0],/records_recent/);
+  assert.equal(f.sql.prepare('PRAGMA foreign_keys').get().foreign_keys,1);
+  assert.equal(f.sql.prepare('PRAGMA secure_delete').get().secure_delete,1);
+  assert.equal((await load()).page.anchor,'a');
+  await f.archive.startupMode(f.account,base,'recent',true);
+  f.sql.exec('UPDATE startup_preferences SET epoch=epoch+1');
+  assert.equal(await load(),null);
+ }finally{f.close();}
+});
