@@ -288,7 +288,13 @@ export function bindReadingFiles(page: ReadingPage, wire: ArchiveObject, version
   }
 }
 
+function transientBodyFailure(message: string): boolean {
+  return / (408|502|503|504)$/.test(message) ||
+    /timeout|timed out|connection reset|network (?:error|unavailable)/i.test(message);
+}
+
 export class ReaderSnapshot {
+  bodyInterrupted: boolean = false;
   bodyWindow: number = 0;
   // In-memory proof of the original archive binding, shared only by readers
   // created from this workspace. It never enters a URL or the archive.
@@ -2232,9 +2238,14 @@ export class OnlineReader {
               catch (error) {
                 // Retry this idempotent chunk only, never an authorization or format failure.
                 const message = (error as Error).message;
-                if (!current() || !(/ (408|502|503|504)$/.test(message) ||
-                    /timeout|timed out|connection reset|network (?:error|unavailable)/i.test(message))) { throw error as Error; }
-                data = await get(path);
+                if (!current() || !transientBodyFailure(message)) { throw error as Error; }
+                try { data = await get(path); }
+                catch (retryError) {
+                  if (current() && route.mode === 'recent' && transientBodyFailure((retryError as Error).message)) {
+                    snapshot.bodyInterrupted = true;
+                  }
+                  throw retryError as Error;
+                }
               }
               if (data['sourceVersion'] && data['sourceVersion'] !== snapshot.sourceVersion) { return null; }
               const chunk = this.page(part, target, data, new ReaderSnapshot(), snapshot.page!.synced, wide);

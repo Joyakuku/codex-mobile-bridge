@@ -6877,3 +6877,58 @@ test('A07 find targets the matching block group once per answer and returns to t
   assert.equal(hits.at(-1)[0],23);assert.equal(hits.at(-1).at(-1).extraOffset,8);
  }finally{page?.aboutToDisappear();f.close();}
 });
+
+test('P0 quiet completed answer recovers a transient missing tail once without another live event',async()=>{
+ const f=await fixture();
+ try{
+  const {reader,wire,target,respond}=snapshotFixture(f);
+  const key='a'.repeat(24)+'-0',version='b'.repeat(24);
+  wire.sourceVersion='c'.repeat(24);
+  const start='正文🪐',end='终点🚩';
+  Object.assign(wire.rows[1],{key,version,detailCursor:key,truncated:true,text:'正文',phase:'final_answer',turnStatus:'completed'});
+  Object.assign(wire.index[1],wire.rows[1]);
+  for(const mode of ['recover','still-down','detached','interrupted','history','switch','manual','format','revoked','live']){
+   const calls=[];
+   let remaining=mode==='still-down'?10:2;
+   const transport=async(...args)=>{
+    if(!args[1].includes('mode=body'))return respond(...args);
+    const offset=Number(new URL(args[1],args[0]).searchParams.get('offset'));
+    calls.push(offset);
+    if(offset && remaining-->0){
+     if(mode==='format')throw Error('bad json');
+     if(mode==='revoked' && remaining===0)throw Error('gateway 403');
+     throw Error('gateway 502');
+    }
+    return {key,version,offset,text:offset?end:start,next:offset?null:3,bodyLength:6};
+   };
+   reader.http.json=transport;
+   const proof=await reader.recent(target());
+   if(mode==='revoked'){assert(proof.denied);assert(!proof.page);continue;}
+   assert.equal(proof.liveLabel,'');
+   const page=nativeLivePage(f,reader,proof);
+   page.liveRead.http.json=transport;
+   page.presented=true;
+   try {
+    assert.equal(page.source.getData(1).text,start);
+    assert.equal(page.source.getData(1).answer,'');
+    if(mode==='detached')page.aboutToDisappear();
+    if(mode==='interrupted')page.signal(false);
+    if(mode==='history')page.historyOpen=true;
+    if(mode==='switch')page.proof={...proof};
+    if(mode==='manual')page.open(page.source.getData(1));
+    if(mode==='live')page.signal(true);
+    await new Promise(done=>setTimeout(done,820));
+    if(['recover','manual','live'].includes(mode)){
+     assert.deepEqual(calls,[0,3,3,3],mode);
+     assert.equal(page.source.getData(1).text,start+end);
+     assert(!page.source.getData(1).truncated);
+    }else if(mode==='still-down'){
+     await new Promise(done=>setTimeout(done,800));
+     assert.deepEqual(calls,[0,3,3,3,3]);
+     assert.equal(page.source.getData(1).text,start);
+     assert(page.source.getData(1).truncated);
+    }else assert.deepEqual(calls,mode==='format'?[0,3]:[0,3,3],mode);
+   }finally{if(!page.detached)page.aboutToDisappear();}
+  }
+ }finally{f.close();}
+});

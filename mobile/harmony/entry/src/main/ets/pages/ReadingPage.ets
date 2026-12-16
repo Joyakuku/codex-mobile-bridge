@@ -584,6 +584,7 @@ export struct NativeReadingPage {
   private liveBusy: boolean = false;
   private readingBody: boolean = false;
   private retryBody: ReadingRow | null = null;
+  private bodyTimer: number = -1;
   private dirty: boolean = false;
   private liveTimer: number = -1;
   private renewalTimer: number = -1;
@@ -1022,7 +1023,11 @@ export struct NativeReadingPage {
     this.registerBack(() => this.back());
     this.load(this.route);
   }
+  private cancelBodyRecovery(): void {
+    clearTimeout(this.bodyTimer); this.bodyTimer = -1;
+  }
   private observeActivity(proof: ReaderSnapshot): void {
+    this.cancelBodyRecovery();
     clearTimeout(this.freshnessTimer); clearTimeout(this.renewalTimer);
     this.activity = '';
     const age = Date.now() - proof.liveObservedAt;
@@ -1030,6 +1035,19 @@ export struct NativeReadingPage {
     if (!this.attached || this.interrupted || proof.denied || !proof.page || !proof.verifiedSession ||
         proof.verifiedSession !== this.route.session || proof.page.session !== this.route.session ||
         this.side !== !!proof.sideParent || !this.canPrepend || this.finding || this.historyOpen) { return; }
+    // A completed turn can be silent after both attempts at the last
+    // chunk failed. Give this visible snapshot one delayed read. Ordinary
+    // refreshes and manual reads consume it, and it cannot schedule itself.
+    if (proof.bodyInterrupted && !this.readingBody && proof.page.rows.some((row: ReadingRow) => row.truncated)) {
+      const stamp = this.liveGeneration;
+      this.bodyTimer = setTimeout(() => {
+        this.bodyTimer = -1;
+        if (!this.attached || !this.presented || this.proof !== proof || this.liveGeneration !== stamp ||
+            this.interrupted || proof.denied || !this.canPrepend || this.finding || this.historyOpen ||
+            this.paging || this.checking || this.liveBusy || this.dirty || this.liveTimer !== -1) { return; }
+        this.refreshRecent(false, true);
+      }, 600);
+    }
     if (age < 0 || age >= 15000) {
       if (this.approvals.length || this.questionCount) { this.setComposer(null); this.notice = '状态待核对'; }
       if (proof.questionCount || proof.approvals.length || proof.liveLabel) { this.hint(true); }
@@ -1055,7 +1073,7 @@ export struct NativeReadingPage {
   private hint(valid: boolean): void {
     if (!this.attached) { return; }
     if (!valid) {
-      this.interrupted = true; this.closeBlock();
+      this.cancelBodyRecovery(); this.interrupted = true; this.closeBlock();
       if (this.imageReader) { this.closePicture(); }
       this.cancelCopy();
       this.liveGeneration++; this.liveRead?.cancel(); this.dirty = false; this.retryBody = null;
@@ -1109,6 +1127,7 @@ export struct NativeReadingPage {
   private async refreshRecent(explicit: boolean, body: boolean = false): Promise<void> {
     if (!this.attached || !this.liveRead || !this.proof || !this.proof.page || this.liveBusy) { return; }
     if (this.responding || (this.scrolling && !explicit)) { this.dirty = true; return; }
+    this.cancelBodyRecovery();
     // This read already includes changes signalled before it started.
     clearTimeout(this.liveTimer); this.liveTimer = -1;
     this.dirty = false;
@@ -1377,7 +1396,7 @@ export struct NativeReadingPage {
     }
     clearTimeout(this.settleEndTimer); clearTimeout(this.reflowTimer);
     this.queryFocusPending = false; clearTimeout(this.findTimer); this.finding = false;
-    this.attached = false; this.retryBody = null; this.liveGeneration++; this.unfollow(); this.liveRead?.cancel();
+    this.cancelBodyRecovery(); this.attached = false; this.retryBody = null; this.liveGeneration++; this.unfollow(); this.liveRead?.cancel();
     clearTimeout(this.liveTimer); clearTimeout(this.freshnessTimer); clearTimeout(this.renewalTimer);
     this.cancelCopy(); this.closePicture(); this.closeBlock();
     clearTimeout(this.restoreTimer); this.reader?.cancel(); if (!this.initialProof) { this.online?.cancel(); } this.revision++; this.registerBack(() => {});
