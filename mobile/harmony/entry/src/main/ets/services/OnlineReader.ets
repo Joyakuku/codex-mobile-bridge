@@ -1258,8 +1258,9 @@ export class OnlineReader {
       'syncedAt': page.synced, 'rows': rows, 'turns': [] } as ArchiveObject));
   }
   async recent(session: string, offset: number = 0, preview?: StartupPreview,
-    forSend: boolean = false, showBody?: (page: ReadingPage) => void, operation?: GatewayOperation): Promise<ReaderSnapshot | null> {
-    const pending = this.readVerified(new ReadingRoute('recent', session), null, false, offset, null, preview, -1, forSend, showBody, operation);
+    forSend: boolean = false, showBody?: (page: ReadingPage) => void, operation?: GatewayOperation,
+    checks?: GatewayReadBatch): Promise<ReaderSnapshot | null> {
+    const pending = this.readVerified(new ReadingRoute('recent', session), null, false, offset, null, preview, -1, forSend, showBody, operation, checks);
     if (!showBody) { return pending; }
     const result = await pending;
     if (result?.denied || !this.deltaEnabled) { this.reopened.clear(); }
@@ -1300,13 +1301,14 @@ export class OnlineReader {
       cookie, JSON.stringify({ 'activate': true }), { 'X-CSRF-Token': csrf }) as ArchiveObject;
     return current() && result['ok'] === true && result['connected'] === true;
   }
-  async commandAccess(proof: ReaderSnapshot, cookie: string, operation?: GatewayOperation): Promise<string> {
+  async commandAccess(proof: ReaderSnapshot, cookie: string, operation?: GatewayOperation,
+    checks?: GatewayReadBatch): Promise<string> {
     const ticket = this.generation, identity = new ReaderSnapshot();
     const current = (): boolean => this.generation === ticket && this.selected() && DeviceBinding.cookies(this.base) === cookie;
     let csrf = '';
     const enabled = await this.authenticate(cookie, async (path: string): Promise<ArchiveObject> => {
       if (!current()) { throw new Error('已取消'); }
-      const auth = await (operation ? this.http.json(this.base, path, cookie, undefined, {}, operation) :
+      const auth = await (operation || checks ? this.http.json(this.base, path, cookie, undefined, {}, operation, checks) :
         this.http.json(this.base, path, cookie)) as ArchiveObject;
       csrf = value(auth, 'csrf');
       return auth;
@@ -2035,14 +2037,15 @@ export class OnlineReader {
   }
   private async readVerified(route: ReadingRoute, parent: ReaderSnapshot | null, startup: boolean,
     offset: number, prior: ReaderSnapshot | null, preview?: StartupPreview, fileIndex: number = -1, forSend: boolean = false,
-    showBody?: (page: ReadingPage) => void, operation?: GatewayOperation): Promise<ReaderSnapshot | null> {
+    showBody?: (page: ReadingPage) => void, operation?: GatewayOperation,
+    checks?: GatewayReadBatch): Promise<ReaderSnapshot | null> {
     const session = route.session;
     this.cancel();
     const ticket = this.generation, result = new ReaderSnapshot();
     if (!this.selected() || this.account.status !== 'valid') { return result.deny(); }
     const cookie = DeviceBinding.cookies(this.base);
     const current = (): boolean => ticket === this.generation && this.selected() && DeviceBinding.cookies(this.base) === cookie;
-    const reads: GatewayReadBatch = {};
+    const reads: GatewayReadBatch = checks || {};
     const get = async (path: string): Promise<ArchiveObject> => {
       if (!current()) { throw new Error('已取消'); }
       const response = await this.http.json(this.base, path, cookie, undefined, {}, operation, reads) as ArchiveObject;
@@ -2469,6 +2472,6 @@ export class OnlineReader {
       if (this.side && / (400|403|404|410)$/.test((error as Error).message)) { return result.deny(); }
       if (/ (401|403)$/.test((error as Error).message)) { return result.deny(true); }
       return result;
-    } finally { reads.finish?.(); }
+    } finally { if (!checks) { reads.finish?.(); } }
   }
 }

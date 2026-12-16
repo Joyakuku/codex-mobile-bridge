@@ -382,3 +382,25 @@ test('A12 validated conditional image reads can return a clean 304 tunnel only t
  assert.equal(requests.at(-1).session.closed,1);
  group.finish();assert.equal(primary.closed,1);
 });
+
+test('A08 a single preflight hands off only an idle GET, preserving receiver timeouts and separate writes',async()=>{
+ const {http,context,sessions,requests}=httpFixture(),reader=new context.GatewayHttp(10000);
+ const base='https://gateway.example.ts.net',checks={};
+ const get=(client,path,token='fixture')=>client.json(base,path,token,undefined,{},undefined,checks);
+ for(const path of ['/api/auth','/api/sessions','/api/sessions/a/sync'])await get(reader,path);
+ await get(http,'/api/sessions/a/delivery');
+ assert.equal(sessions.length,1);
+ assert.equal(reader.sessions.size,0);
+ reader.cancel();
+ assert.equal(sessions[0].closed,0);
+ await get(reader,'/api/auth');
+ assert.equal(http.sessions.size,0);
+ assert.equal(sessions.length,1);
+ assert.deepEqual(requests.map(r=>r.configuration.transfer.timeout.transferMs),[10000,10000,10000,45000,10000]);
+ await http.json(base,'/api/sessions/a/delivery','fixture','{}',{'X-CSRF-Token':'test'},undefined,checks);
+ assert.equal(sessions.length,2);assert.equal(sessions[1].closed,1);
+ await get(http,'/api/auth','changed');
+ assert.equal(sessions[0].closed,1);
+ checks.finish();assert(sessions.every(s=>s.closed===1));
+ assert.equal(reader.sessions.size+http.sessions.size,0);
+});

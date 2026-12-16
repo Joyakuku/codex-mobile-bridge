@@ -13,6 +13,7 @@ export interface GatewayOperation {
 
 // A token belongs to one verified read. Its owner always releases it in finally.
 export interface GatewayReadBatch {
+  owner?: GatewayHttp;
   finish?: () => void;
 }
 
@@ -148,14 +149,21 @@ export class GatewayHttp {
     const idle = this.idle;
     if (!idle || idle.batch !== batch) { return undefined; }
     this.idle = null;
-    if (idle.base === base && idle.proxy === proxy && idle.cookie === cookie) { return idle.session; }
+    batch.owner = undefined;
+    if (idle.base === base && idle.proxy === proxy && idle.cookie === cookie) {
+      // The recipient assumes cancellation ownership synchronously, before fetch.
+      return this.sessions.delete(idle.session) ? idle.session : undefined;
+    }
     this.close(idle.session);
     return undefined;
   }
   private park(batch: GatewayReadBatch, base: string, proxy: string, cookie: string, session: rcp.Session): void {
+    if (batch.owner && batch.owner !== this) { batch.finish?.(); }
     if (this.idle) { this.close(this.idle.session); }
+    batch.owner = this;
     this.idle = { batch: batch, base: base, proxy: proxy, cookie: cookie, session: session };
     batch.finish = (): void => {
+      if (batch.owner === this) { batch.owner = undefined; }
       if (this.idle?.batch === batch) {
         const client = this.idle.session;
         this.idle = null;
@@ -228,7 +236,7 @@ export class GatewayHttp {
     };
     // Only a completed GET can lend its connection. Each fetch owns its
     // callbacks, limit, counters and full proxy/redirect configuration.
-    if (batch) { client = this.take(batch, base, proxy, cookie); }
+    if (batch) { client = batch.owner?.take(batch, base, proxy, cookie); }
     if (!client) { client = rcp.createSession({ requestConfiguration: config }); }
     const session = client; this.sessions.add(session);
     try {

@@ -3,7 +3,7 @@ import { util } from '@kit.ArkTS';
 import { PermissionCatalog } from './NativeDraft';
 import { Approval } from './Approval';
 import { DeviceBinding } from './DeviceBinding';
-import { GatewayHttp, GatewayOperation } from './GatewayHttp';
+import { GatewayHttp, GatewayOperation, GatewayReadBatch } from './GatewayHttp';
 import { ArchiveAccount, ArchiveObject, OfflineArchive } from './OfflineArchive';
 import { OnlineReader, ReaderSnapshot, SessionTarget, SideThread } from './OnlineReader';
 import { childId } from './ProjectTools';
@@ -112,10 +112,11 @@ export class NativeCommands {
     return this.current() && !proof.denied && !!proof.binding && proof.page?.session === proof.verifiedSession &&
       (proof.sideParent ? proof.sideEditable : proof.canCompose) && this.account.status === 'valid';
   }
-  private async verify(proof: ReaderSnapshot, forSend: boolean = false, operation?: GatewayOperation): Promise<ReaderSnapshot> {
+  private async verify(proof: ReaderSnapshot, forSend: boolean = false, operation?: GatewayOperation,
+    checks?: GatewayReadBatch): Promise<ReaderSnapshot> {
     if (!this.valid(proof)) { throw new Error('当前会话不可写'); }
     const fresh = proof.sideParent ? await this.reader.sideWriteProof(proof, forSend, operation) :
-      await this.reader.recent(proof.verifiedSession, proof.listOffset, undefined, forSend, undefined, operation);
+      await this.reader.recent(proof.verifiedSession, proof.listOffset, undefined, forSend, undefined, operation, checks);
     if (!fresh || !this.valid(proof) || !sameWriter(proof, fresh)) { throw new Error('当前会话已变化'); }
     return fresh;
   }
@@ -126,18 +127,21 @@ export class NativeCommands {
     return '/api/desktop-sessions/' + target.provider.split(':')[0] + '/' + action + '?sessionId=' +
       encodeURIComponent(target.id) + (target.provider.includes(':') ? '&entry=' + encodeURIComponent(target.provider) : '');
   }
-  private async once(proof: ReaderSnapshot, run: () => Promise<string>): Promise<string> {
+  private async once(proof: ReaderSnapshot, run: () => Promise<string>, checks?: GatewayReadBatch): Promise<string> {
     const key = JSON.stringify([this.base, proof.verifiedSession]);
     if (NativeCommands.busy.has(key) || !this.valid(proof)) { return 'blocked'; }
     NativeCommands.busy.add(key);
     try { return await run(); }
     catch { return 'blocked'; }
-    finally { NativeCommands.busy.delete(key); }
+    finally { NativeCommands.busy.delete(key); checks?.finish?.(); }
   }
   private async dispatch(proof: ReaderSnapshot, path: string, body: ArchiveObject,
-    enter: () => Promise<boolean>, receipt: (wire: ArchiveObject) => Promise<string>, operation?: GatewayOperation): Promise<string> {
+    enter: () => Promise<boolean>, receipt: (wire: ArchiveObject) => Promise<string>, operation?: GatewayOperation,
+    checks?: GatewayReadBatch): Promise<string> {
     const cookie = DeviceBinding.cookies(this.base);
-    const csrf = await this.reader.commandAccess(proof, cookie, operation);
+    const csrf = await this.reader.commandAccess(proof, cookie, operation, checks);
+    // Release the read connection before the durable claim. POST always owns a new session.
+    checks?.finish?.();
     const active = (): boolean => this.valid(proof) && !!cookie && DeviceBinding.cookies(this.base) === cookie;
     if (!active() || !await enter()) { return 'blocked'; }
     try {
@@ -339,9 +343,10 @@ export class NativeCommands {
     const payload = commandCopy(body), id = payload['id'] as string, mode = payload['mode'] as string;
     if (!childId.test(id) || !['send', 'queue', 'steer'].includes(mode) ||
         typeof payload['text'] !== 'string' || (payload['text'] as string).length > 100000) { return 'blocked'; }
+    const checks: GatewayReadBatch | undefined = !proof.sideParent && mode === 'send' ? {} : undefined;
     return this.once(proof, async (): Promise<string> => {
       operation?.mark('verify');
-      const fresh = await this.verify(proof, true, operation), target = new SessionTarget(fresh.verifiedSession);
+      const fresh = await this.verify(proof, true, operation, checks), target = new SessionTarget(fresh.verifiedSession);
       operation?.mark('verified');
       const side = !!fresh.sideParent;
       if (!check && (side ? fresh.sideTurn !== proof.sideTurn || !fresh.sideModes.includes(mode) :
@@ -364,7 +369,7 @@ export class NativeCommands {
         path = this.route(target, 'delivery') + '&id=' + id + '&account=' + fresh.draftAccount +
           '&gatewayId=' + encodeURIComponent(this.account.gateway);
         const cookie = DeviceBinding.cookies(this.base);
-        const receipt = await this.http.json(this.base, path, cookie, undefined, {}, operation) as ArchiveObject;
+        const receipt = await this.http.json(this.base, path, cookie, undefined, {}, operation, checks) as ArchiveObject;
         if (!this.valid(fresh) || !cookie || cookie !== DeviceBinding.cookies(this.base) ||
             receipt['deliveryVersion'] !== 1 || receipt['account'] !== fresh.draftAccount) { return 'blocked'; }
         if (check || receipt['status'] !== 'notFound') {
@@ -386,7 +391,7 @@ export class NativeCommands {
           verified(rows[0]['status'] as string) : 'unknown';
       }
       return this.dispatch(fresh, path, payload, claim, async (wire: ArchiveObject): Promise<string> =>
-        wire['id'] === id ? verified(wire['status'] as string) : 'unknown', operation);
-    });
+        wire['id'] === id ? verified(wire['status'] as string) : 'unknown', operation, checks);
+    }, checks);
   }
 }

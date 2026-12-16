@@ -29,7 +29,8 @@ async function fixture(t) {
   const data = { active: true, calls: [], cookie: 'test-cookie', sql, origin, access: true };
   class GatewayHttp {
     cancel() {}
-    async json(base, path, cookie, body, headers, operation) {
+    async json(base, path, cookie, body, headers, operation, checks) {
+      if (data.inspectBatch) data.inspectBatch(body ? 'post' : 'delivery', checks);
       if (data.samples) data.samples.push(operation);
       assert.equal(base, origin);
       assert.equal(cookie, data.cookie);
@@ -59,10 +60,13 @@ async function fixture(t) {
   const current = () => data.active;
   const reader = {
     cancel() {}, projectReader() { return this; },
-    async recent() { data.verifications=(data.verifications||0)+1; return {...data.live}; },
+    async recent(session, offset, preview, send, show, op, checks) {
+      if (data.inspectBatch) data.inspectBatch('writer', checks);
+      data.verifications=(data.verifications||0)+1; return {...data.live}; },
     async sideWriteProof() { return {...data.side}; },
     async sideDirectory() { return { items: data.items || [], denied: false, message: '' }; },
-    async commandAccess(fresh, cookie) {
+    async commandAccess(fresh, cookie, operation, checks) {
+      if (data.inspectBatch) data.inspectBatch('auth', checks);
       if (!data.access || cookie !== data.cookie || fresh.denied) throw Error('no grant');
       return 'fixture-csrf';
     }
@@ -552,4 +556,38 @@ test('A08 local summary precedes the first await and a failed save restores the 
  host.sideEditor=model;host.editingDraft=null;host.checkInput(model,'queue');assert(host.checkingPreview);
  host.checkInput(model,'');assert.equal(host.checkingPreview,'');
  host.active=false;host.checkInput(model,'send');assert.equal(host.checkingPreview,'');
+});
+
+test('A08 preflight scope ends before claim and on every early exit, never reaching POST', async t => {
+  const f = await fixture(t);
+  const seen = new Set();
+  for (const outcome of ['submitted','waiting','denied','lost','stale','failed']) {
+    let batch, closed = false;
+    const steps = [];
+    f.live = {...f.proof, directory:outcome==='stale' ? '/other' : '/work'};
+    f.access = outcome !== 'denied';
+    f.inspectBatch = (step, value) => {
+      steps.push(step);
+      if (step === 'writer') {
+        assert(value && !seen.has(value));
+        batch = value; seen.add(value);
+        batch.finish = () => { closed = true; };
+      } else if (step === 'post') {
+        assert(closed); assert.equal(value, undefined);
+      } else { assert.equal(value, batch); assert(!closed); }
+    };
+    f.respond = ({body}) => {
+      if (!body && outcome === 'failed') throw Error('preflight interrupted');
+      if (!body) return {deliveryVersion:1,account:f.proof.draftAccount,status:'notFound',ready:outcome!=='waiting'};
+      if (outcome === 'lost') throw Error('reply lost');
+      return {id:body.id,status:'accepted'};
+    };
+    const result = await f.commands().send(f.proof, {id:randomUUID(),mode:'send',text:'fixture'},
+      async () => { steps.push('claim'); return closed; }, async () => true);
+    assert.equal(result, ({submitted:'submitted',waiting:'waiting',lost:'unknown'})[outcome] || 'blocked');
+    assert(closed);
+    assert.deepEqual(steps,['writer','delivery','auth','claim','post'].slice(0,
+      ({stale:1,waiting:2,failed:2,denied:3})[outcome] || 5));
+  }
+  assert.equal(f.posts().length,2);
 });
