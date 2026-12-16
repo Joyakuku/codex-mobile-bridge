@@ -519,8 +519,10 @@ def device_profiles():
              table('档位|上行丢 / 包|下行丢 / 包|上行 IP B|下行 IP B|拨号|拒绝|切断',loss)+
              table('档位|串行三次 ms|并行三次 ms|下载竞争小请求 ms|独立下载 ms',comparison)+
              table('波动|分段暖中位 ms|切换时刻 ms|切断中|即时离线|持续离线|恢复',wave)))
-    restored = any(r.get('controlsRemoved') is True and r.get('disabled') is True and r.get('editor') is True
-                   for r in rows('matepad-wifi/restored'))
+    installs = rows('matepad-wifi/installation')
+    restored = bool(installs and installs[-1].get('label') == args.evidence and installs[-1].get('success') and
+                    any(r.get('label') == args.evidence and r.get('controlsRemoved') is True and r.get('disabled') is True and
+                        r.get('editor') is True for r in rows('matepad-wifi/restored')))
     return ('<h3>平板专用连接 · W0 与 S1–S7</h3><p>独立测量包通过 RCP、原有 CONNECT 目标限制、tsnet、Serve 和网关。'
             'W0 不加模拟跳段。其余档在设备内额外串接虚拟 TCP，双向独立限速、延迟和丢包。'
             '暖请求为固定 56 B 响应的应用等待，含调度。每轮列原始结果，不能等同线路 RTT。'
@@ -528,6 +530,93 @@ def device_profiles():
             '专用连接的 IP 计数包含头部和重传，与真实无线字节分开。S7 按每四次暖请求切换，末段后中断。'
             '状态 0 表示没有可用响应，离线注入单列。未在这些档位运行全部业务或真实蜂窝。</p>'+
             ''.join(sections)+'<p>'+('已覆盖回常规候选包并检查测试入口移除、诊断关闭及输入框。' if restored else '尚未核对常规包恢复。')+'</p>')
+
+
+def device_body():
+    data = rows('matepad-wifi/body-ui')
+    if not data:
+        return ''
+    results = []
+    labels = {'short-head':'短文开头','short-tail':'短文末尾','short-copy':'短文复制','short-quote':'短文引用',
+              'partial':'缺末块','partial-tail':'缺口提示','repaired':'补读','long-head':'长文开头',
+              'long-tail':'长文末尾','long-copy':'长文复制','long-quote':'长文引用',
+              'long-attempt':'长文首次','retry-attempt':'长文重试'}
+    fingerprints = []
+    for tag in ('lab6','lab7'):
+        if not any(item['label']==tag for item in data):
+            continue
+        digest = (root/('hap-'+tag)).read_text().strip()
+        if not re.fullmatch('[a-f0-9]{64}',digest):
+            raise ValueError('invalid body package hash')
+        fingerprints.append([tag,digest])
+        for item in (r for r in data if r['label']==tag):
+            record = item['signals']
+            if not re.fullmatch(r'BODY1,(?:[0-9]+,){7}[0-9.]+,(?:[0-9]+,[0-9]+,)?C-?[0-9]+,Q-?[0-9]+,END',record):
+                raise ValueError('invalid body sample')
+            fields = record.split(',')
+            size, observed, partial, start, hashed, answer, blocks = map(int,fields[1:8])
+            copy, quote = [int(v[1:]) for v in fields[-3:-1]]
+            marks = [key for key in ['LABHEAD','LABTAIL','复制答复','重新读取正文'] if any(
+                0 <= x < 1600 and 660 <= y < 1650 and w>0 and 0<h<1000 for x,y,w,h in item['boxes'][key])]
+            results.append([tag,labels[item['phase']]+(' · 重测' if item.get('repeat') else ''),size,
+                            observed,fields[9] if len(fields)==14 else '—',fields[8],start,blocks,
+                            '完整' if not partial and hashed==answer==1 and observed==size else '部分',
+                            copy or '—',quote or '—','、'.join(marks) or '—'])
+    return ('<h3>真机正文与整篇操作 · 独立测量页</h3><p>Linux 的 Timeline 和 sync 生成固定帧，再由真机上的 ReadingPage、ReadingWindow 和 ReadingMessage 处理。'
+            'lab6 的数组枚举把 2484 个码点的预览计为 2852 项，长度校验未通过。lab7 逐个识别代理对，6001 码点的正文仍被数组枚举为 6906 项。'
+            '故意缺失最后一个码点时，保留 65536 个码点，整篇操作不可用。点击重新读取后只请求 65536，完整消息按 224 块排版。</p>'+
+            block('查看原始阶段与指纹',table('包|阶段|应有码点|当时计数|数组长度|请求偏移|保留位置|排版块|正文|复制|引用|窗口内控件',results)+
+                  table('测量包|SHA-256',fingerprints))+
+            '<p>两份样本均在复制和引用的操作出口用 SHA-256 匹配原文，数值为校验通过的码点数。首尾标记由控件树坐标核对，不能当显示帧。'
+            '仅使用合成帧，没有改写系统剪贴板或真实草稿。lab6 重测来自重复覆盖同一包的记录，按安装记录归类。'
+            '此实验不包含实际网络、在线身份核验或用户原始消息。详见 matepad-wifi/body-ui.jsonl。</p>')
+
+
+def read_pairs():
+    data = rows('matepad-wifi/readpairs')
+    if not data:
+        return ''
+    tables = []
+    for label in sorted(set(r['label'] for r in data)):
+        if not re.fullmatch('lab[0-9]+',label):
+            raise ValueError('unknown measurement build')
+        digest = (root/('hap-'+label)).read_text().strip()
+        if not re.fullmatch('[a-f0-9]{64}',digest):
+            raise ValueError('invalid lab fingerprint')
+        records = []
+        for phase in ['W0','S1','S2','S3','S4','S5','S6','S7']:
+            pairs, attempts, missed = [], 0, 0
+            for run in (r for r in data if r['phase']==phase and r['label']==label):
+                groups = {}
+                for row in run['samples']:
+                    if row[0]!='read':
+                        continue
+                    if len(row)!=8 or len(numeric(row[1:]))!=7 or row[2] not in (0,1) or not 0<=row[3]<=3:
+                        raise ValueError('invalid read counters')
+                    pair = groups.setdefault(row[1],{})
+                    if row[2] in pair or row[4]<0 or row[7]<0:
+                        raise ValueError('invalid read comparison')
+                    pair[row[2]]=row
+                    attempts += 1
+                    missed += row[3]!=3
+                pairs += [(g[0],g[1]) for g in groups.values() if len(g)==2 and g[0][3]==g[1][3]==3]
+            if not attempts:
+                continue
+            def two(field, reduce):
+                values = [[p[i][field] for p in pairs] for i in (0,1)]
+                return ' / '.join(fmt(reduce(v)) if v and min(v)>=0 else '—' for v in values)
+            changes = [a[4]-b[4] for a,b in pairs]
+            records.append([phase,attempts,missed,len(pairs),two(4,median),two(4,pct),
+                            median(changes) if changes else '—',
+                            f'{min(changes)} … {max(changes)}' if changes else '—',
+                            two(5,sum),two(6,sum),two(7,sum)])
+        tables.append(block(label+' · 读取批次配对',
+            '<p>测量包 SHA-256　<code>'+digest+'</code></p>'+
+            table('档位|尝试组|失败组|成功对|中位 ms|P95 ms|配对节省中位 ms|节省范围 ms|拨号合计|非零 TLS 次数|响应 B 合计',records)))
+    return ('<h3>单次读取的握手开销</h3><p>同包交替先后，左为逐次新建，右为只在本次读取内复用。一组为三次连续已认证身份 GET，逐次验证响应。'
+            '尝试和失败按组计，时延与字节只统计成对成功的组。各档独立，少于 20 对不报 P95。'
+            '拨号来自专用虚拟跳段，W0 不可观测。非零 TLS 值来自 RCP 计时。S7 每两对更换一档，不能当成固定网络。'
+            '此处仅隔离生产请求实现的连接成本，未测模型、真实发送或绘制。</p>'+''.join(tables))
 
 
 def device_network(builds):
@@ -583,7 +672,7 @@ def device_results(tag):
     sp = rows(base+'smartperf')
     if not installs:
         return '<p>未提供设备安装证据。</p>', {}
-    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', tag]))
+    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', tag]))
     startup, wake, health, matrix = [], [], [], {}
     def samples(data, label):
         return [r for r in data if r.get('label') == label]
@@ -634,7 +723,7 @@ def device_results(tag):
             '表内只统计成功上界，小于 20 个成功样本不报 P95。侧栏排除准备手势。详见 resume、stages、sidebar。</p>'+
             block('SmartPerf 分批中位数',table('包|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
                   '<p>各批采样窗口短，静止页面无持续刷新需求。帧率无法代表首帧延迟。</p>'))
-    return html + device_network(builds) + device_profiles(), {'W0':matrix}
+    return html + device_network(builds) + device_profiles() + read_pairs() + device_body(), {'W0':matrix}
 
 
 def main():
