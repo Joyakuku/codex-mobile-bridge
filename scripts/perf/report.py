@@ -716,6 +716,44 @@ def device_clicks():
             '本实验与真实 W0 及 S1–S7 分开。详见 matepad-wifi/clicks.jsonl。</p>')
 
 
+def device_quiet():
+    data = rows('matepad-wifi/quiet-ui')
+    if not data:
+        return ''
+    groups = []
+    for run in data:
+        label = run['label']
+        if not re.fullmatch(r'lab[0-9]+',label):
+            raise ValueError('invalid quiet build')
+        version = (root/('revision-'+label)).read_text().strip()
+        digest = (root/('hap-'+label)).read_text().strip()
+        if not re.fullmatch('[a-f0-9]{40}',version) or not re.fullmatch('[a-f0-9]{64}',digest):
+            raise ValueError('missing quiet provenance')
+        samples = run['rows']
+        if any(len(row)!=10 or any(type(x)!=int or x < -1 or x>10**7 for x in row) for row in samples):
+            raise ValueError('invalid quiet data')
+        if [row[0] for row in samples]!=list(range(len(samples))) or len(samples)>12:
+            raise ValueError('missing or repeated quiet case')
+        if run['failed'] or run['noPage'] or not run['clean'] or len(samples)!=12:
+            groups.append([label,version[:8],'中止，保留 '+str(len(samples))+' 条','—','—','—','—','—','—'])
+            continue
+        first = samples[:10]
+        if any(r[1:3]!=[1,1] or r[4]!=0 for r in samples):
+            raise ValueError('bad prefix, duplicate first chunk or unexpected request')
+        if any(r[6:]!=[0,0,-1,-1] for r in samples[10:]):
+            raise ValueError('published a partial answer')
+        ok = [r for r in first if r[6:8]==[65537,1] and 0<=r[8]<=r[9]]
+        groups.append([label,version[:8],str(len(ok))+'/10',10-len(ok),
+                       median(r[3] for r in first),median(r[8] for r in ok) if ok else '—',
+                       median(r[9] for r in ok) if ok else '—',samples[10][3],samples[11][3]])
+    return ('<h3>真机 · 连续两次丢末块，终稿无新事件</h3>'+
+            table('包|源码|全文、读回和末段可见|超时或未通过|末块请求中位|可见中位 ms|帧回调中位 ms|持续失败请求|离开请求',groups)+
+            '<p>同一 65,537 码点样本，首块只读一次。最后一码点连续两次返回 502，之后允许成功。'
+            '计时从请求挂载原生阅读页到末段可见及后续帧空闲回调，包含 600 毫秒补读等待。每次观察约 1,800 毫秒，十次不报 P95。'
+            '同一来源版本下，旧版没有再请求，新版只续缺失部分并更新启动候选。持续失败和提前离开各单测一次。'
+            'lab19 在空答复摘要处中止，排除整轮。封闭传输和内存库不代表真实网络、物理显示或进程重启。见 quiet-ui.jsonl。</p>')
+
+
 def device_body():
     data = rows('matepad-wifi/body-ui')
     if not data:
@@ -1042,7 +1080,7 @@ def device_results(tag):
             '表内只统计成功上界，小于 20 个成功样本不报 P95。侧栏排除准备手势。详见 resume、stages、sidebar。</p>'+
             block('SmartPerf 分批中位数',table('包|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
                   '<p>各批采样窗口短，静止页面无持续刷新需求。帧率无法代表首帧延迟。</p>'))
-    return html + device_network(builds) + device_profiles() + read_pairs() + device_body() + device_clicks() + device_images() + device_startup() + device_path(), {'W0':matrix}
+    return html + device_network(builds) + device_profiles() + read_pairs() + device_body() + device_quiet() + device_clicks() + device_images() + device_startup() + device_path(), {'W0':matrix}
 
 
 def main():
