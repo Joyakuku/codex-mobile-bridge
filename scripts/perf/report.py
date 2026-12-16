@@ -312,6 +312,92 @@ def sending():
         <p>普通主聊串行请求由 9 次减为 6 次。省去重复的身份、目录、最近页读取。仍有一次实时核验、回执预检、写前身份和 CSRF 核验以及单次写入。摘要先于保存，登记之后才可另写下一条。回放不含工作区文件引用、真实网络、服务排队、模型或工具时间。</p>""")
 
 
+def delivery():
+    if not (root/'delivery-revision').exists():
+        return ''
+    rev = (root/'delivery-revision').read_text().strip()
+    if not re.fullmatch('[0-9a-f]{40}', rev):
+        raise ValueError('invalid gateway version')
+    phases, timeline = [], []
+    def summary(values):
+        return fmt(median(values))+' / '+fmt(pct(values)) if values else '—'
+    for key, name in [('before', '原网关'), ('ipc', '仅分批解码'), ('final', '再跳过无指令扫描')]:
+        batch = rows('delivery-'+key)
+        if Counter((r['iteration'], r['lost']) for r in batch) != Counter(
+                (i, lost) for i in range(20) for lost in (True, False)):
+            raise ValueError('unexpected delivery group')
+        valid = [r for r in batch if r['ok'] is True]
+        samples = []
+        for r in valid:
+            m = r['marks']
+            post, = [f for f in r['frames'] if f['route'] == 'post']
+            first, = [f for f in r['frames'] if f['phase']=='first' and f['route']=='recent']
+            lo, hi = r['offsetUs']
+            checks = [f for f in r['frames'] if f['phase']=='check' and f['route']=='lookup']
+            if not (lo <= 0 <= hi and r['posts']==1 and r['finalPoints']==73829 and len(checks)==int(r['lost'])
+                    and post['verified'] <= post['accepted'] <= post['prepared'] and ('receipt' in m) != r['lost']):
+                raise ValueError('invalid delivery observation')
+            samples.append([m['finalApplied']-m['finalEmitted'],m['finalWindow']-m['finalApplied'],
+                            m['finalWindow']-m['finalEmitted'],hi-lo])
+            if key == 'final':
+                timeline.append((r['lost'], [
+                    m['claimed']-m['click'], post['start']-m['claimed'], post['received']-post['start'],
+                    post['verified']-post['received'], post['accepted']-post['verified'],
+                    post['prepared']-post['accepted'], post['accepted']-m['click'],
+                    post['end']-post['prepared'], post['after']-post['end'],
+                    m['notice']-m['click'], m['checked']-m['check'] if r['lost'] else None,
+                    m['firstApplied']-m['firstEmitted'],first['prepared']-m['firstApplied'],
+                    first['after']-first['prepared'],m['firstWindow']-m['firstEmitted']]))
+        phases.append([name,len(batch),len(batch)-len(valid),
+                       *[summary([v[i]/1000 for v in samples]) for i in range(3)],
+                       max((v[3] for v in samples), default='—')])
+    detail = []
+    for i,label in enumerate(('提交方法到草稿登记','登记到 HTTP 调用','调用到网关开始','网关到身份检查完成',
+                              '身份检查完成到模拟桌面受理','模拟受理到准备回执头','提交方法到模拟受理',
+                              '准备回执头到 HTTP 读完','读完到适配器收到','提交方法到结果回调','单独只读核对',
+                              '首段发布到网关应用','应用到准备首段响应头','准备响应头到适配器收到','首段发布到阅读窗口')):
+        detail.append([label,*[summary([v[i]/1000 for fault,v in timeline if fault==lost and v[i] is not None])
+                               for lost in (False,True)]])
+    encoding = rows('delivery-encoding')
+    pairs = []
+    for kind,label in [('escaped','非 ASCII 转义'),('utf8','原始 UTF-8 含换行'),('prose','原始 UTF-8 无转义'),('sparse','64 KiB 一次换行')]:
+        for fragment in (4093,1048576):
+            group = [r for r in encoding if r['kind']==kind and r['fragment']==fragment]
+            if Counter((r['version'],r['iteration']) for r in group) != Counter((v,i) for v in range(2) for i in range(20)):
+                raise ValueError('incomplete decoder pairs')
+            pairs.append([label,fragment,group[0]['size'],*[summary([r['ns']/1e6 for r in group if r['version']==v])
+                                                           for v in range(2)]])
+    gates = []
+    for name in ['backend','boundaries','notes','go','harmony','desktop','paired']:
+        path = root/('delivery-'+name)
+        status = root/('delivery-'+name+'.rc')
+        result = '未测'
+        if status.exists() and path.is_file() and path.stat().st_size:
+            result = '通过' if status.read_text().strip()=='0' else '失败'
+        totals = []
+        if path.is_file() and name in ('backend','desktop','harmony'):
+            log = path.read_text(errors='replace')
+            for pattern,label in [(r'Ran (\d+) tests','总计'),(r'skipped=(\d+)','跳过'),(r'ℹ tests (\d+)','总计'),
+                                  (r'ℹ pass (\d+)','通过'),(r'ℹ skipped (\d+)','跳过')]:
+                found = re.search(pattern,log)
+                if found:
+                    totals.append(label+' '+found[1])
+        gates.append([name,result,'　'.join(totals)])
+    deployed = root/'matepad-wifi/gateway-delivery.json'
+    confirmed = deployed.is_file() and json.loads(deployed.read_text()) == dict(
+        owned=True,serve443=True,funnel=False,tasksEmpty=True,instanceChanged=True,healthy=True,sameSocket=True)
+    return section('隔离网关 · 从提交到终稿', '<p>Linux 网关 '+rev[:8]+'，平板端沿用上表签名包。'+
+                   ('已核对无影响任务，重启后确认同一 Serve 目标和健康状态。' if confirmed else '未确认此次网关重启。')+
+                   '三个版本按批测量，每批普通与丢回执各 20 次，交替先后。单位为毫秒，列出 P50 / P95，偏差区间宽度单列微秒。</p>'+
+                   table('阶段|n|失败|终稿发布到应用|应用到阅读窗口|发布到阅读窗口|最大时钟区间 μs',phases)+
+                   '<p>每次紧邻提交两次，核对唯一 POST、原 owner 的一次 IPC 写入和唯一用户行。回执在适配器收到后丢弃，重开草稿库仅查询。验证下一条已存文字、首段、73,829 码点终稿和整答复制。原始数据见 delivery-before、delivery-ipc、delivery-final。</p>'+
+                   block('候选分段 · 两组各 20 次',table('区间 ms|正常|丢回执',detail)+
+                         '<p>临时 Unix 网关，模拟 Serve 来源、设备绑定和桌面成功响应。跨进程时钟按请求区间求交。核对后才人工触发首段并主动刷新，不计算模型与工具时延。结果回调含夹具写入下一条草稿的开销。此处没有 ArkUI 绘制、SSE 通知和真实业务受理时间。</p>')+
+                   block('独立解码器 · 每行 20 对',table('内容|分片上限 B|帧 B|原版 ms|分批 ms',pairs)+
+                         '<p>两版交替，固定合成字节，预热各一次。第一版分批解码在稀疏换行样本上多扫了一遍长段落，已加近邻转义判断，保留初版数据 delivery-first-encoding。计时止于流式解码返回，另验摘要、原文和预览。没有转义的正文仅用于检查原有路径。</p>')+
+                   block('网关增量回归',table('检查|状态|统计',gates)))
+
+
 def supplement():
     if not args.evidence:
         return ''
@@ -886,10 +972,23 @@ def device_results(tag):
     gateway = root/base/'gateway.json'
     verified = gateway.is_file() and json.loads(gateway.read_text()) == dict(
         owned=True,serve443=True,funnel=False,temporaryOnly=True,instanceChanged=True,healthy=True,sameSocket=True)
+    additional = samples(rows(base+'cold-extra'),tag)
+    cold_summary = ''
+    if additional:
+        group = []
+        for key in ['归档就绪','本机候选就绪','候选正文可见','发现节点就绪','原生身份核验','目录数据就绪','在线页已核对']:
+            values = numeric([r.get(key) for r in additional if r.get('changed') is True and r.get('idle') is True])
+            group.append([key,len(additional),len(values),len(additional)-len(values),
+                          min(values,default='—'),summary(values),max(values,default='—')])
+        cold_summary = ('<h3>普通包重复冷启动 · 单独复测</h3>'
+                        '<p>同签名保留数据覆盖同一个安装包。确认进程变化、前台状态并关闭详细诊断。'
+                        '本机正文从原生页面初始化计到首个有文字的消息行进入可见区，未计入应用进程创建、桌面图标点击和完整页面绘制。'
+                        '目录与在线页从各自请求起点计时。数据与上表逐次记录重复，不累计。少于 20 例不报 P95。</p>'+
+                        table('阶段|尝试|有记录|未取得|最小 ms|P50 / P95 ms|最大 ms',group))
     html = ('<p>无线 HDC · HarmonyOS 7.0 · 60 Hz。base 和 cand10 在原网关上测量。'+
             ('随后核对临时侧聊并重启，健康和转发目标通过复核。后续包使用新网关。' if verified else '未确认网关重启。')+
             '冷启动逐次列出，汇总只计有候选可见记录的启动，单位为毫秒。目录、在线页分别从各自发起时计时。工作会话随测量变化，不能把差异直接归因于包版本。</p>'+
-            table('包与次序|同签名保留安装|归档就绪|候选就绪|本机正文可见|节点就绪|身份|目录|在线页',startup)+
+            table('包与次序|同签名保留安装|归档就绪|候选就绪|本机正文可见|节点就绪|身份|目录|在线页',startup)+cold_summary+
             '<h3>连续回前台</h3>'+table('包|尝试|同进程|输入框出现|未出现|成功 P50 / P95 ms|最长失败观察 ms',wake)+
             '<p>Home 后等待 1.8 秒，启动原应用。定时读取控件树，计时包含无线调试开销。输入框存在不能证明允许发送。'
             '原版和 cand10 第二轮均在身份恢复后停留在重试页。暂停时重建工具行误清屏已用独立夹具复现。未将目录失败推断为线路中断。'
@@ -903,7 +1002,7 @@ def main():
     if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', args.date):
         raise ValueError('expected measurement date')
     versions = manifest()
-    html = payload(header(args.date))+network()+trace()+bench()+versions+sending()+supplement()
+    html = payload(header(args.date))+network()+trace()+bench()+versions+sending()+delivery()+supplement()
     devices, matrix = device_results(args.evidence)
     html += (Path(__file__).with_name('review.html').read_text()
              .replace('<!--devices-->', devices).replace('/*matrix*/{}', json.dumps(matrix)))

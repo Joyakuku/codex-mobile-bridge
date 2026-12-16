@@ -191,3 +191,12 @@ PYTHON="$(command -v python3)" node scripts/perf/delivery.cjs 20 > "$d/delivery-
 每对轮换普通回执和模拟丢回执的先后顺序。每次双击、单次 POST、单次原 owner IPC 写入，在交付回执之前写入下一条合成草稿。丢回执后重开同一内存库的编辑器，限用只读核对，核对后检查发件箱与草稿。合成桌面先发生成中首段，再发跨 65536 码点的修订终稿。用实际 HTTP 最近页和正文详情核对唯一用户行、终稿和复制摘要。只输出数字、分类、随机关联号及结果。任一步失败时保留已完成阶段并非零退出。脚本的 marks 与 frames 以单调微秒计时。每次请求按子进程调用前后和父进程往返区间求时钟偏差交集，向外各放宽一微秒。
 
 Serve 来源与设备绑定为测试替身，实际经过本机 HTTP 处理、账号派生、CSRF 校验、提交账本、桌面 IPC 与正文投影。accepted 为模拟桌面成功应答前，prepared 为网关准备响应头，after 为管道回到控制器适配器。输入组件下一条暂存、物理绘制、真实桌面、模型和工具时间另验。最后一次快照到阅读窗口含夹具序列化、IPC 解析、主动刷新与本机管道，不能推断无线网络时延。
+
+网关两步对照使用相同的 delivery.cjs，分别在 f1afc924、594ae33a 和 3645ca93 运行，保留 delivery-before、delivery-ipc 和 delivery-final 三组 JSONL。独立编码对照使用可信的本地基线源码目录，每组预热一次后交替运行 20 对。原始 UTF-8、密集转义、无转义与稀疏换行分开记录。
+
+```bash
+python3 -B scripts/perf/ipc.py "$origin" > "$d/delivery-encoding.jsonl"
+git rev-parse 3645ca93 > "$d/delivery-revision"
+```
+
+delivery-revision 只在上述三个版本及独立编码证据齐全时创建。网关改动不涉及归档格式和设备安装包。回退按 3645ca93、2265eec8、594ae33a 顺序撤回，保留原来的 IPC 大帧、原始正文、控制字段和文件授权测试。重启前再次核验服务、进程、监听端口、Serve 路径和任务影响。
