@@ -6524,3 +6524,39 @@ test('A05 A14 SQLITE_FULL keeps committed messages, attachments and pending rece
   assert.equal((await call('composerRead')).value.draft.text,next.draft.text);
  }finally{f.close();}
 });
+
+test('A06 A07 paused process rows and stale page reads cannot revoke a live workspace on a second background',async()=>{
+ const f=await fixture();
+ try{
+  const {reader,wire,target,respond}=snapshotFixture(f),v='a'.repeat(24);
+  const row={turnId:'t',kind:'processPage',role:'activity',key:'process-'+v,version:v,order:1,processCursor:'process-'+v,processCount:9};
+  wire.rows=[{...wire.rows[0],order:0},row];wire.index=structuredClone(wire.rows);wire.sourceVersion=v;
+  let online=true;
+  reader.selected=()=>online;
+  const proof=await reader.recent(target()),page=nativeLivePage(f,reader,proof);
+  let revoked=0,registered=0;
+  page.unavailable=()=>revoked++;
+  page.liveRead.http.json=respond;
+  try{
+   for(let i=0;i<2;i++){
+    const group=page.source.getData(1),timeline=page.timeline;
+    let done;
+    reader.read=()=>new Promise(resolve=>{done=resolve;});
+    const pending=page.detailPage(page.route.detail(group),'open');
+    online=false;page.signal(false);
+    await page.readSegment(group,()=>registered++);
+    assert.equal(revoked,0,'row recreated while paused');
+    assert.equal(registered,0);
+    done({denied:true});await pending;
+    assert.equal(revoked,0,'old detail after pause');
+    assert.equal(page.timeline,timeline);assert.equal(page.source.totalCount(),2);
+    assert.equal(page.currentInput(),null);
+    online=true;page.signal(true);await page.refreshRecent(false);
+    assert.equal(page.interrupted,false);assert.equal(page.route.session,target());
+   }
+   reader.projectReader=()=>({read:async()=>({denied:true}),cancel(){}});
+   await page.readSegment(page.source.getData(1),()=>registered++);
+   assert.equal(registered,1);assert.equal(revoked,1);assert.equal(page.source.totalCount(),0);
+  }finally{page.aboutToDisappear();}
+ }finally{f.close();}
+});

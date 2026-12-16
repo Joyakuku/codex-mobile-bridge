@@ -723,7 +723,9 @@ export struct NativeReadingPage {
     let cancelled = false;
     const current = (): boolean => !cancelled && revision === this.revision && generation === this.liveGeneration &&
       this.route.mode === 'recent' && this.route.session === session && this.source.contains(item);
-    if (!current() || this.initialPage || item.role !== 'process') { return []; }
+    // Pausing removes quote actions and can remount a visible process row.
+    // A suspended reader cannot distinguish that lookup from lost ownership.
+    if ((this.snapshot && (this.interrupted || (this.attached && this.readingOnly))) || !current() || this.initialPage || item.role !== 'process') { return []; }
     let proof = this.proof;
     const online = this.snapshot ? this.online?.projectReader() : null;
     const local = !this.snapshot && this.archive ? new ArchiveReader(this.archive, this.account) : null;
@@ -1428,12 +1430,12 @@ export struct NativeReadingPage {
     return true;
   }
   private async detailPage(route: ReadingRoute, action: string): Promise<void> {
-    if (this.paging || this.checking || !this.online || !this.proof) { return; }
-    const revision = this.revision, movement = this.movement;
+    if (this.interrupted || (this.attached && this.readingOnly) || this.paging || this.checking || !this.online || !this.proof) { return; }
+    const revision = this.revision, movement = this.movement, generation = this.liveGeneration;
     this.checking = true;
     try {
       const result = await this.online.read(route, this.proof);
-      if (!this.accepted(result, revision) || movement !== this.movement) { return; }
+      if (generation !== this.liveGeneration || !this.accepted(result, revision) || movement !== this.movement) { return; }
       if (action === 'open') { this.remember(); this.parents.push(this.route); }
       if (action === 'back') { this.parents.pop(); }
       const page = result!.page!;
@@ -1463,8 +1465,10 @@ export struct NativeReadingPage {
       const request = new ReadingRoute('recent', this.route.session, '', '', cursor);
       let page: ReadingPage | null = null;
       if (this.snapshot) {
+        if (this.interrupted || (this.attached && this.readingOnly)) { return; }
+        const generation = this.liveGeneration;
         const response = await this.online!.read(request, this.proof);
-        if (!this.accepted(response, revision)) { return; }
+        if (generation !== this.liveGeneration || !this.accepted(response, revision)) { return; }
         page = response!.page;
       } else { page = await this.reader!.read(request); }
       if (!page || revision !== this.revision || movement !== this.movement) { return; }
