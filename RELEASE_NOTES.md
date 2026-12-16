@@ -1,3 +1,22 @@
+<a id="private-03"></a>
+## 个人私网版 0.3 · 2026-12-16
+
+本版集中更新 Linux 网关和 HarmonyOS 原生工作台。建议两端一起更新。Git 标签 `0.3` 标记个人私网版源码，应用沿用 2.2.3，鸿蒙构建号保持 144。
+
+- **长回答补读**　正文缺块时保留已核对的部分和阅读位置，按版本继续补读。内容修订后重新核对，避免把截断的回答标成完整。
+- **发送反馈**　主聊和侧聊及时显示本地提交状态，减少重复的发送前检查。回执不明时核对服务端状态，不自动重发。等待期间可以继续编辑下一条消息。
+- **启动与图片**　优先显示已保存的正文，减少冷启动时的重复读取。图片预览按设备绑定和资源版本复用，重新核对访问权限，分批清理较少使用的缓存。
+- **侧聊**　普通侧聊按主聊共享。平板打开列表时核对目录，列表可见期间接收更新。再次新建仍可选择普通或临时，支持多条临时侧聊独立使用和结束。电脑端可在对应主聊的「摘要」中查看已保存的侧聊，已打开的桌面面板可能需要重新打开主聊才能刷新。
+- **回归工具**　新增[本地性能测试与报告](scripts/perf/README.md)，覆盖正文、发送、图片、重连和隔离网络模拟。模拟数据不能代表真实蜂窝或中继表现。
+
+升级前请保存未发内容，确认网关没有运行中的任务。网关重启会清除临时侧聊并结束网关管理的终端。鸿蒙覆盖安装需沿用原签名身份。接入方式见[私网部署](docs/tailscale.md)和[鸿蒙使用说明](mobile/harmony/README.md)。
+
+### English
+
+The 0.3 source tag covers the personal private network edition. Update the Linux gateway and HarmonyOS workbench together for partial reply recovery, immediate local send status, verified image reuse and side chat directory updates. Unconfirmed sends are checked against server state and never replayed automatically. Saved side chats belong to their original parent. Temporary chats end on gateway restart. The application version remains 2.2.3 with HarmonyOS build 144.
+
+---
+
 <a id="v223"></a>
 ## v2.2.3 · 上游版本记录
 

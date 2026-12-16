@@ -1,5 +1,7 @@
 # Codex Mobile Bridge · 个人私网版
 
+[个人私网版 0.3 更新说明](RELEASE_NOTES.md#private-03) · [下载 0.3 源码](https://github.com/Joyakuku/codex-mobile-bridge/archive/refs/tags/0.3.zip)
+
 Linux 后台运行 Bridge，复用系统 Tailscale Serve。手机通过内嵌 tsnet 连接，首次加入私网后直接打开工作台。启动网关无需桌面控制器、网关密码或配对码。执行原桌面会话仍需对应客户端。
 
 **权限范围**　能通过 Tailscale 策略访问这台电脑 HTTPS 443 的设备都可以操作工作台，包括终端与文件。请在 Tailscale 管理端限制访问范围。只在个人私网使用。

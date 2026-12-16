@@ -1,5 +1,7 @@
 # Codex Mobile Bridge · Personal private network
 
+[Private network edition 0.3 release notes](RELEASE_NOTES.md#private-03) · [Download the 0.3 source](https://github.com/Joyakuku/codex-mobile-bridge/archive/refs/tags/0.3.zip)
+
 [中文](README.md) · [Documentation](docs/README.md) · [Private network setup](docs/tailscale.md) · [Architecture](docs/architecture/README.md)
 
 Run the gateway on Linux behind the system Tailscale Serve service. Mobile clients join the private network through embedded tsnet. Use the computer’s Serve HTTPS root address and authorize the device when prompted. The gateway verifies the Serve peer and binds each session to the device. There is no separate gateway password or pairing step.
