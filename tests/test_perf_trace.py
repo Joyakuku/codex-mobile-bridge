@@ -4,7 +4,9 @@ import runpy
 import unittest
 
 
-analyze = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/perf/trace.py'))['analyze']
+trace = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/perf/trace.py'))
+analyze = trace['analyze']
+attribute_windows = trace['attribute_windows']
 OP = 'a' * 16
 
 
@@ -68,3 +70,19 @@ class NetworkJournalTests(unittest.TestCase):
                       ['RX1 1', f'RX 0 body:{token}=1 body:{token}=2'], ['网络诊断 · 详细']]:
             with self.assertRaises(ValueError):
                 analyze([sample(1), *lines])
+
+    def test_peak_attribution_requires_unique_window_without_double_counting(self):
+        full = ''.join(f' auth:{n:016x}=1' for n in range(10,18))
+        direct = ' body:0000000000000001=5'
+        run = analyze([sample(1, 980, 40), 'RX1 2', 'RX 0'+direct, 'RX 1000'+full+' overflow=9'])
+        left, right = attribute_windows(run)
+        self.assertEqual(left['routes'], {'body':5})
+        self.assertEqual(right['routes'], {'body':7,'auth':8})
+        self.assertEqual((right['classified'],right['unknown']), (7,2))
+        self.assertEqual(run['rcp_receive']['by_route']['overflow'],9)
+        for start, duration in [(980,40),(0,2000)]:
+            run = analyze([sample(1,start,duration),'RX1 2','RX 0'+full+' overflow=13','RX 1000'+full+' overflow=14'])
+            self.assertEqual([r['unknown'] for r in attribute_windows(run)], [13,14])
+        run = analyze([sample(1,100,20),'RX1 1','RX 0'+full+' overflow=11'])
+        with self.assertRaises(ValueError):
+            attribute_windows(run)

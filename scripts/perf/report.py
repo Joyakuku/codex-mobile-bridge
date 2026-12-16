@@ -9,6 +9,11 @@ from pathlib import Path
 import re
 from statistics import median
 
+if __package__:
+    from .trace import attribute_windows
+else:
+    from trace import attribute_windows
+
 
 def rows(name):
     path = root / (name + '.jsonl')
@@ -1057,7 +1062,7 @@ def read_pairs():
 
 
 def device_network(builds):
-    intervals, completed, requests = [], [], []
+    intervals, completed, requests, peaks = [], [], [], []
     for run in rows('matepad-wifi/network'):
         label, phase = run['label'], run['phase']
         if label not in builds or phase not in ('visible', 'warm-detail', 'sidebar'):
@@ -1072,6 +1077,13 @@ def device_network(builds):
             raise ValueError('inconsistent device totals')
         if sum(rx['by_route'].values()) != fields[1]:
             raise ValueError('invalid route total')
+        for window in attribute_windows(run):
+            if window['bytes'] != fields[2]:
+                continue
+            routes = window['routes']
+            selected = [routes.get(k,0) for k in ('sessions','process','recent','auth','watch','updates')]
+            peaks.append([name,window['bytes'],*selected,sum(routes.values())-sum(selected),
+                          window['unknown'],window['classified']])
         intervals.append([name,*fields,*[rx['by_route'].get(k,0) for k in ('sessions','process','recent','overflow')]])
         records = [r for op in run['operations'].values() for r in op['requests']]
         sampled = [r for r in records if 'offset_us' in r]
@@ -1093,6 +1105,12 @@ def device_network(builds):
             table('包与场景|整秒|接收 B|峰值 B/s|连续 ≥1 MB/s 秒|目录 B|工具 B|最近页 B|未分列 B',intervals)+
             '<p>含开关设置、侧栏和订阅流量。每秒前 8 个请求之外的字节归入未分列。表中仅摘录主要类别。不能按相同大小判定重复。'
             '计数截止 RCP 接收回调，未包含协议、HDC 或线路开销。</p>'+
+            '<h3>峰值秒的响应体组成</h3>'+
+            table('包与场景|峰值 B|目录|工具|最近页|身份|版本|事件|其他|仍未知|其中按时窗核对',peaks)+
+            '<p>每行只看一个完整峰值秒，并列时分别列出。最后一列已计入前面各类别。'
+            '请求生命周期必须全部落在观测区间内，扣除已按编号计入的字节后，仅当余量只能归入一个有溢出的秒窗才分配。'
+            '跨窗无法唯一定位、已退出记录和未结束的响应保留未知。接口相同或字节相同无法证明内容重复。'
+            '用户观察到的系统峰值仍未归因。</p>'+
             table('包与场景|保留请求|网关关联|原始 B|编码 B|连接|后续响应|操作校时最大半宽 μs',completed)+
             '<p>请求环形表和整秒窗口可能覆盖不同时间，不能相加。原始和编码仅统计与网关关联的响应。'
             '连接只统计 Serve 到处理器。无操作号或跨越长时间的请求不做操作校时。</p>'+

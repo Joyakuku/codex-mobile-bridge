@@ -81,6 +81,60 @@ def receive_windows(lines, operations):
                 windows=bins)
 
 
+def attribute_windows(run):
+    """Use only requests wholly covered by RX. A residual needs exactly one possible overflow bin."""
+    bins = run['rcp_receive']['windows']
+    if not bins:
+        return []
+    start = bins[0]['start_ms']
+    end = start + len(bins) * 1000
+    direct = defaultdict(int)
+    allocations = []
+    for i, window in enumerate(bins):
+        if window['start_ms'] != start + i * 1000:
+            raise ValueError('inconsistent window timing')
+        amounts = defaultdict(int)
+        tokens = set()
+        for source in window['sources']:
+            route = source['route']
+            if route != 'overflow':
+                if not re.fullmatch(ROUTES, route):
+                    raise ValueError('invalid route category')
+                token = source['request']
+                tokens.add(token)
+                direct[token] += source['bytes']
+            amounts[route] += source['bytes']
+        if sum(amounts.values()) != window['bytes']:
+            raise ValueError('window total mismatch')
+        allocations.append((tokens, amounts, defaultdict(int)))
+    for group in run['operations'].values():
+        for row in group['requests']:
+            left = row['start_ms']
+            right = left + row['elapsed_ms']
+            if left < start or right >= end:
+                continue
+            token = row['request']
+            remaining = row['bytes'] - direct[token]
+            if remaining <= 0:
+                continue
+            candidates = [i for i in range((left-start)//1000, (right-start)//1000+1)
+                          if allocations[i][1].get('overflow') and token not in allocations[i][0]]
+            if len(candidates) == 1:
+                if not re.fullmatch(ROUTES, row['route']):
+                    raise ValueError('invalid request category')
+                allocations[candidates[0]][2][row['route']] += remaining
+    result = []
+    for window, (_, amounts, assigned) in zip(bins, allocations):
+        overflow = amounts.pop('overflow', 0)
+        if sum(assigned.values()) > overflow:
+            raise ValueError('request bytes exceed overflow')
+        for route, size in assigned.items():
+            amounts[route] += size
+        result.append(dict(start_ms=window['start_ms'], bytes=window['bytes'], routes=dict(amounts),
+                           classified=sum(assigned.values()), unknown=overflow-sum(assigned.values())))
+    return result
+
+
 def analyze(lines):
     operations = defaultdict(lambda: dict(kind=None, stages=[], requests=[]))
     requests = set()
