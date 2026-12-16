@@ -65,3 +65,9 @@ Linux 私有网络命名空间中的回放没有经过设备。宿主网卡或�
 ## 正文到 ArkUI 操作
 
 [专用工程](../../../../scripts/perf/device/body.py)直接编入 Python 时间线和同步器生成的两组确定性帧。用真实阅读窗口与消息组件显示，丢失末块后再从检查点补读。整篇复制与引用在操作出口比对源 SHA-256，不写系统剪贴板或草稿。用控件树核对首尾和菜单，不保留截图或原始树。真实业务接口无法安全固定数据并重复注入缺块，单纯 Node 回放无法证明 ArkUI 能挂载和触发操作。此测试覆盖二者之间的阅读与交互，未包含网络、系统剪贴板、真实草稿落盘及设备呈现时序。
+
+## 真机点击与本地消息
+
+在[隔离构建](../../../../scripts/perf/device/send.py)中只注册合成入口，使用内存 RDB，替换整个传输执行体。测试页没有电脑选择、业务凭据、网络回退或真实归档。与直接重放编辑器方法相比，这能观察原生按钮、输入控件、声明式状态更新、归属检查、登记和结算。与真实投递相比，无法测网关和业务客户端，受理仅是固定等待夹具。丢失回执后保留本次状态并停止，无自动重放。覆盖前后都核对签名和数据。
+
+按华为 [可见区域事件](https://developer.huawei.com/consumer/en/doc/harmonyos-references/ts-universal-component-visible-area-change-event/) 分别观察状态与正文摘要至少九成可见，再记录 [FrameCallback](https://developer.huawei.com/consumer/en/doc/harmonyos-references-V5/js-apis-arkui-uicontext-V5/) 的 onIdle。它可能跨越多帧，不能推算真实物理显示时刻。分列赋值、可见性、渲染后回调和逻辑完成，缺失保留为空。测试入口保留普通原生字号、点击区域、输入状态与原有读屏说明，仅有合成输入，不应出现在正常包。
