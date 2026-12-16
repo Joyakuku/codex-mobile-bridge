@@ -55,7 +55,7 @@ el('deviceNet').onchange=device;device();
 <tr><td>02 选型与来源</td><td>部分通过</td><td>scripts/perf/README.md，部分华为动态文档未获取</td></tr>
 <tr><td>03 操作与接口</td><td>部分通过</td><td>第 07 节覆盖功能入口，非每条路由的实机观测</td></tr>
 <tr><td>04 两端诊断</td><td>部分通过</td><td>主侧聊、开页及订阅拨号已有独立操作号，关联请求和网关一跳连接。未贯通实际传输和绘制</td></tr>
-<tr><td>05 W0 与七档</td><td>部分通过</td><td>第 02 节仅为 Linux TCP，第 07 节单列真机校准及新建与复用的配对。未覆盖所有业务</td></tr>
+<tr><td>05 W0 与七档</td><td>部分通过</td><td>第 02 节仅为 Linux TCP，第 07 节单列真机校准、连接复用、独立会话重开与刷新。未覆盖所有业务</td></tr>
 <tr><td>06 DERP 归因</td><td>部分通过</td><td>仅有活跃节点路径采样，真实 DERP 耗时未测</td></tr>
 <tr><td>07 MB/s 归因</td><td>部分通过</td><td>第 07 节采集了 RCP 整秒窗口，不能解释全部线路峰值</td></tr>
 <tr><td>08 正文</td><td>通过 · 回放</td><td>真机复现非 BMP 长度误判，丢末块后补读与整篇操作通过。原始会话未归因</td></tr>

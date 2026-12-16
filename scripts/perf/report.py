@@ -830,6 +830,75 @@ def device_body():
             '此实验不包含实际网络、在线身份核验或用户原始消息。详见 matepad-wifi/body-ui.jsonl。</p>')
 
 
+def device_sessions():
+    data = rows('matepad-wifi/session-pairs')
+    if not data:
+        return ''
+    tables = []
+    for tag in sorted({r['label'] for r in data}):
+        if not re.fullmatch(r'lab[0-9]+',tag):
+            raise ValueError('invalid session build')
+        digest = (root/('hap-'+tag)).read_text().strip()
+        rev = (root/('revision-'+tag)).read_text().strip()
+        if not re.fullmatch('[a-f0-9]{64}',digest) or not re.fullmatch('[a-f0-9]{40}',rev):
+            raise ValueError('invalid session provenance')
+        timings, sizes, failures, faults = [], [], [], []
+        for phase in ['W0','S1','S2','S3','S4','S5','S6','S7']:
+            batches = [r for r in data if r['label']==tag and r['phase']==phase]
+            if not batches:
+                continue
+            calibration = []
+            for b in batches:
+                for v in b['samples']:
+                    if v[0]=='warm' and v[3]==200:
+                        calibration.extend(numeric([v[2]]))
+                    if v[0]!='session':
+                        continue
+                    if len(v)!=14 or any(type(x) is not int or not -3<=x<=10**9 for x in v[1:]) or v[2] not in (0,1) or v[3] not in (0,1):
+                        raise ValueError('invalid session measurement')
+                    if v[1]<0:
+                        faults.append([phase,{-1:'断开',-2:'保持断开',-3:'主动恢复'}[v[1]],
+                                       v[4],v[5],v[6],v[7]+v[8]+v[9],v[13]])
+                    elif v[4]!=1:
+                        failures.append([phase,v[1]+1,v[2],v[3],v[4],v[5],v[6],v[13]])
+            for fresh in [0,1]:
+                attempts, good, missing = 0, [], 0
+                for b in batches:
+                    pairs = {}
+                    for v in b['samples']:
+                        if v[0]!='session' or v[1]<0 or v[3]!=fresh:
+                            continue
+                        attempts+=1
+                        pair=pairs.setdefault(v[1],{})
+                        if v[2] in pair:
+                            raise ValueError('duplicate session strategy')
+                        pair[v[2]]=v
+                        missing+=v[4]!=1
+                    good.extend((p[0],p[1]) for p in pairs.values() if len(p)==2 and p[0][4]==p[1][4]==1)
+                if not attempts:
+                    continue
+                def compare(col, aggregate=median):
+                    return ' / '.join(fmt(aggregate([pair[i][col] for pair in good])) for i in range(2)) if good else '—'
+                diffs = [a[5]-b[5] for a,b in good]
+                name = '重开' if fresh else '增量刷新'
+                timings.append([phase,name,median(calibration) if calibration else '—',attempts,missing,len(good),
+                                compare(5),compare(5,pct),median(diffs) if diffs else '—',
+                                f'{min(diffs)} … {max(diffs)}' if diffs else '—'])
+                sizes.append([phase,name,compare(6),compare(7),compare(8),compare(9),compare(10),compare(11,sum),compare(12,sum)])
+        tables.append(block(tag+' · 独立测试会话 · '+rev[:8],
+            '<p>测量包 SHA-256　<code>'+digest+'</code></p>'+
+            table('网络|读取|暖校准 ms|尝试|失败|成功对|中位 ms|P95 ms|配对节省中位 ms|节省范围 ms',timings)+
+            table('网络|读取|请求数|身份 B|目录 B|最近页 B|非零 TLS 次数|已知行请求合计|成员请求合计',sizes)+
+            (table('网络|注入阶段|结果码|耗时 ms|请求数|接收 B|最后状态',faults) if faults else '')+
+            (table('网络|对次|实验组|重开|结果码|耗时 ms|请求数|最后状态',failures) if failures else '')))
+    return ('<h3>真机独立会话 · 两轮回答的重开与刷新</h3>'
+            '<p>左侧为完整目录，右侧为单会话核验。lab28 在修改前强制对照两种查询。lab29 仅禁用对照组的投影，实验组由产品逻辑决定。'
+            '每次从独立阅读器发起，读取身份、主机页与最近页。逐次匹配原绑定、目标、工作目录、账号、来源版本及两条最终回答。'
+            '不含模型、写操作和屏幕呈现。短答不能代表长正文。正常尝试包含失败，时延只取成功配对。重开与增量刷新分开统计。</p>'
+            '<p>单位为毫秒和响应正文字节。暖校准来自同批静态空页。S7 的校准在切档之前，不能当成整批 RTT。'
+            '结果 1 为全部一致，0 为没有可读页，负数为拒绝、内容不符或异常。断开两次主动读取失败是预期现象。恢复项是恢复线路后主动复查，不代表自动订阅重连。</p>'+''.join(tables))
+
+
 def read_pairs():
     data = rows('matepad-wifi/readpairs')
     if not data:
@@ -952,7 +1021,10 @@ def independent_delivery():
         names = ['feedback','saved','verified','claimed','dispatch','receipt','settled']
         def value(v):
             return v if numeric([v]) and v>=0 else '—'
-        observed.append([label,posts,'通过' if verified and posts==1 else '待核对',
+        revision = (root / ('revision-' + label)).read_text().strip()
+        if not re.fullmatch(r'[0-9a-f]{40}', revision):
+            raise ValueError('invalid delivery build revision')
+        observed.append([label,revision[:8],posts,'通过' if verified and posts==1 else '待核对',
                          *[value(relative.get(k)) for k in names],value(group.get('received_bytes')),
                          value(seen[0].get('answer')) if len(seen)==1 else '—',
                          round(group['uncertainty_us']/1000,3) if group.get('clock')=='interval' else '—'])
@@ -974,7 +1046,7 @@ def independent_delivery():
     return ('<h3>独立桌面对话 · 普通包实际发送</h3>'
             '<p>原始 WiFi，详细诊断。每版仅一次。新建独立目录与空会话，按创建记录、独立路径、标题和空编辑器核对。'
             '每轮验证服务器仅新增一条已受理记录、匹配的固定输入、平板一份预期短答和空编辑器。未保存真实正文或标识。</p>'+
-            table('包|POST 数|结果|状态赋值|保存|会话已核验|登记|提交调用|收到回执|结算|响应合计 B|短答轮询上界|时钟半宽 ms',observed)+
+            table('包|提交|POST 数|结果|状态赋值|保存|会话已核验|登记|提交调用|收到回执|结算|响应合计 B|短答轮询上界|时钟半宽 ms',observed)+
             '<p>设备阶段相对点击处理起点，单位毫秒。状态赋值不代表实际呈现。短答上界从主机发起点击命令算到 HDC 读到结果，包含调试开销。'
             '时钟半宽为六次请求推断的偏差交集半宽。未观测桌面确切受理时刻、首段产生、物理帧和模型独立时间。'
             '第二轮已经存在一轮问答，目录和网络状态可能变化。不能用两次单样本推断分位数或因果提速。</p>'+
@@ -1176,7 +1248,7 @@ def device_results(tag):
     sp = rows(base+'smartperf')
     if not installs:
         return '<p>未提供设备安装证据。</p>', {}
-    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', 'cand17', 'cand18', 'cand20', 'cand21', 'cand22', 'cand23', tag]))
+    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', 'cand17', 'cand18', 'cand20', 'cand21', 'cand22', 'cand23', 'cand24', tag]))
     startup, wake, health, matrix = [], [], [], {}
     def samples(data, label):
         return [r for r in data if r.get('label') == label]
@@ -1252,7 +1324,7 @@ def device_results(tag):
             '表内只统计成功上界，小于 20 个成功样本不报 P95。侧栏排除准备手势。详见 resume、stages、sidebar。</p>'+
             block('SmartPerf 分批中位数',table('包|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
                   '<p>各批采样窗口短，静止页面无持续刷新需求。帧率无法代表首帧延迟。</p>'))
-    return html + device_network(builds) + device_profiles() + read_pairs() + device_body() + device_quiet() + prefix_layout() + device_clicks() + independent_delivery() + device_images() + device_startup() + device_node() + device_path(), {'W0':matrix}
+    return html + device_network(builds) + device_profiles() + read_pairs() + device_sessions() + device_body() + device_quiet() + prefix_layout() + device_clicks() + independent_delivery() + device_images() + device_startup() + device_node() + device_path(), {'W0':matrix}
 
 
 def main():
