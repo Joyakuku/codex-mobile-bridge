@@ -70,8 +70,8 @@ code{overflow-wrap:anywhere}small{color:#506c73}details+details{border-top:1px s
 @media(max-width:700px){.grid{grid-template-columns:1fr;gap:0}section,.card{padding:15px}main,header>div{padding:12px}table{min-width:680px}.track{grid-template-columns:75px 1fr 76px;gap:4px}}
 </style><header><div><span>LINUX　/　HARMONYOS　 ·　""" + escape(run) + """</span>
 <h1>正文恢复、发送与私网等待</h1><p>隔离实验与设备观测 · 本机数据 · 无外部资源</p></div></header><main>
-<nav><a href="#body">正文</a><a href="#net">网络</a><a href="#trace">请求</a><a href="#device">真机矩阵</a><a href="#audit">验收</a></nav>
-<p class="alert">原始 WiFi 与隔离模拟单独统计，设备覆盖范围见第 07 节。实际业务直连、DERP 和用户观察到的 MB/s 峰值来源未知，无法确认中继影响。真实蜂窝另验。</p>"""
+<nav><a href="#body">正文</a><a href="#net">网络</a><a href="#trace">请求</a><a href="#device">真机</a><a href="#matrix">矩阵</a><a href="#audit">验收</a></nav>
+<p class="alert">原始 WiFi 与隔离模拟单独统计，设备覆盖范围见第 07 节。已采样部分活跃对端，仍无法逐请求确认直连、DERP 或系统层 MB/s 峰值的来源。真实蜂窝另验。</p>"""
 
 
 def growth_chart(versions):
@@ -146,7 +146,7 @@ def growth_chart(versions):
     </script>"""
 
 
-def payload(report):
+def payload(report, preflight=None):
     before, after = rows('before'), rows('final')
     gb, ga = rows('growth-base'), rows('growth-final')
     if not all((before, after, gb, ga)):
@@ -163,9 +163,14 @@ def payload(report):
         growth.append([name,len(fs),data[31]['sourceBytes'],amount,sum(f['bytes'] for f in fs),
                        f"{100*(1-(data[31]['sourceBytes']+1)/amount):.1f}%",sum(i['complete'] for i in data)])
     savings = 100*(1-growth[1][3]/growth[0][3])
+    third = '<div class="card">发送前核验<b>未采样</b>请检查设备证据</div>'
+    if preflight and preflight[-1]=='已配对' and preflight[0]!='0 对':
+        a,b = (escape(v.split(' / ')[0]) for v in preflight[1:3])
+        third = ('<div class="card">WiFi · 发送前核验中位数<b>'+a+' → '+b+
+                 ' ms</b>'+escape(preflight[0])+' · 五次只读请求，不含受理</div>')
     report += f"""<div class="grid"><div class="card">完整且复制模型一致<b>{counts[1]} / {len(after)}</b>基线 {counts[0]} / {len(before)}</div>
     <div class="card">32 步增长 · 文本字节降幅<b>{savings:.1f}%</b>含问题与预览，未含 HTTP 头</div>
-    <div class="card">真机保留数据安装<b>{sum(i.get("success") is True and i.get("retained") is True for i in rows("matepad-wifi/installation"))} 次</b>详见原始 WiFi 分组</div></div><div id="body"></div>"""
+    {third}</div><div id="body"></div>"""
     sizes = sorted(set(i['points'] for i in after))
     if any(type(item[key]) is not int for item in before+after for key in ('points','raw','requests','gzipCandidate')):
         raise ValueError('invalid size counters')
@@ -523,6 +528,32 @@ def supplement():
     return section('图片、断流、并发与存储故障', html)
 
 
+def gateway_resources(tag):
+    if not tag or not re.fullmatch('[a-zA-Z0-9_-]{1,48}', tag):
+        return ''
+    key = 'gateway-resources-'+tag
+    data = rows(key)
+    if not data:
+        return ''
+    fields = {'rss_kib':'RSS KiB', 'threads':'线程', 'fds':'文件描述符', 'sockets':'套接字'}
+    for i,r in enumerate(data):
+        if (any(type(r.get(k)) is not int or r[k]<0 for k in [*fields,'elapsed_ms','cpu_ms'])
+                or r['sockets']>r['fds'] or (i and (r['elapsed_ms']<=data[i-1]['elapsed_ms']
+                or r['cpu_ms']<data[i-1]['cpu_ms']))):
+            raise ValueError('invalid process counts')
+    stats = []
+    for name,label in fields.items():
+        values = [r[name] for r in data]
+        stats.append([label,values[0],min(values),median(values),max(values),values[-1]])
+    rc = root/(key+'.rc')
+    outcome = '正常结束' if rc.is_file() and rc.read_text().strip()=='0' else '未确认结束'
+    return ('<h3>Linux 网关进程 · '+outcome+'</h3><p>同一进程 '+str(len(data))+' 次被动采样，跨度 '+
+            fmt((data[-1]['elapsed_ms']-data[0]['elapsed_ms'])/1000)+' 秒，累计 CPU '+
+            fmt(data[-1]['cpu_ms']-data[0]['cpu_ms'])+' 毫秒。全进程含其他请求。套接字计入文件描述符，'
+            '不同字段并非原子快照。采样间的瞬时峰值与是否存在长期泄漏仍未知。</p>'+
+            table('指标|起点|最小|中位|最大|末次',stats))
+
+
 def bench():
     overhead, soak = rows('overhead'), rows('soak')
     results = []
@@ -540,7 +571,8 @@ def bench():
         meta = f"累计 {soak[-1]['observed']:,} 个分片事件。"+meta+'。堆和 RSS 单位为字节，open 为每轮结束存活模拟请求数。'
     return section('04　诊断开销与资源观察',table('环境|模式|批数|中位 ms|P95 ms|最大 ms',results)+
                    '<p>Unix 套接字每次新连，预热 5 对后随机交替。Node 注入内存 RCP，每批 2500 次请求与分片解析，批间显式 GC。'+meta+
-                   '短时测试无法验证设备长期内存、温度和长帧。模型等待与工具耗时没有实机采样。</p>')
+                   '短时测试无法验证设备长期内存、温度和长帧。模型等待与工具耗时没有实机采样。</p>'+
+                   gateway_resources(args.evidence))
 
 
 def manifest():
@@ -1306,7 +1338,7 @@ def device_node():
 def device_path():
     stats = []
     for source, name in [('peer-validation', '隔离测量期间'), ('peer-path', '普通包 WiFi'),
-                         ('peer-lab34', '发送前核验期间')]:
+                         ('peer-lab34', '发送前核验期间'), ('peer-cand28','末轮矩阵与普通包观察期间')]:
         data = rows('matepad-wifi/'+source)
         if not data:
             continue
@@ -1679,14 +1711,17 @@ def final_cold(tag):
         summary.append([key,len(times),len(data)-len(times),min(times,default='—'),
                         median(times) if times else '—',pct(times),max(times,default='—')])
     launches = [r for r in rows('matepad-wifi/launch') if r['label']==tag]
-    late = numeric([r['observed_ms'] for r in launches if r['idle'] is False])
+    readonly = sum(r.get('readonly') is True for r in good)
+    observed_readonly = sum(r.get('readonly') is True for r in launches)
+    late = numeric([r['observed_ms'] for r in launches if r['idle'] is False and r.get('readonly') is not True])
     recovery = [[i+1,'是' if data[i].get('changed') is True else '未核实',
                  data[i]['候选正文可见'] if type(data[i].get('候选正文可见')) is int else '—',
                  '已恢复' if i in recovered else '未确认',
                  ' / '.join(fmt(r['upper_ms']) for r in retries if r['iteration']==i) or '—']
                 for i in sorted(offline)]
     return ('<h3>普通包固定两轮短答 · '+escape(tag)+'</h3>'+
-            '<p>独立冷启动组共 '+str(len(data))+' 次，其中 '+str(len(good))+' 次确认进程更换、两轮问答匹配、编辑器空闲和诊断关闭。'
+            '<p>独立冷启动组共 '+str(len(data))+' 次，其中 '+str(len(good))+' 次确认进程更换、两轮问答匹配、无待处理输入和诊断关闭。'
+            '其中在线只读 '+str(readonly)+' 次。上游未打开时保持只读，不能按编辑器就绪统计。'
             '逐次保数据覆盖后从原生页面初始化计时，正文取首个有文字的消息行进入可见区，未包含进程创建、桌面点击或物理显示。'
             '目录与在线页从各自请求起点计时。与逐次列表有重叠，不相加。</p>'+
             table('阶段|有记录|未核实或缺失|最小 ms|中位 ms|P95 ms|最大 ms',summary)+
@@ -1694,8 +1729,9 @@ def final_cold(tag):
             ' 次。重试不计入首次联网分布，未核实进程更换的记录仅单列。</p>'+
             (table('第几次|进程变化已核实|本机正文 ms|手动重连|编辑器轮询上界 ms',recovery) if recovery else '')+
             '<p>该版本另按无线调试轮询编辑器，含其他实验恢复普通包时的启动。共 '+str(len(launches))+
-            ' 次启动，第一轮轮询未见编辑器 '+str(len(late))+' 次，最长首轮未见时长 '+fmt(max(late,default='—'))+
-            ' ms。后续延长观察恢复也保留原记录。编辑器可见不能证明已受理。</p>')
+            ' 次启动，首轮单独识别在线只读 '+str(observed_readonly)+' 次，未见编辑器且未分类 '+str(len(late))+
+            ' 次，最长未分类时长 '+fmt(max(late,default='—'))+
+            ' ms。首次采集器只认编辑器，后来才识别的只读状态未改写原始轮询。编辑器可见不能证明已受理。</p>')
 
 
 def device_results(tag):
@@ -1782,7 +1818,7 @@ def device_results(tag):
             ('随后核对临时侧聊并重启，健康和转发目标通过复核。后续包使用新网关。' if verified else '未确认网关重启。')+
             '冷启动逐次列出，汇总只计有候选可见记录的启动，单位为毫秒。目录、在线页分别从各自发起时计时。工作会话随测量变化，不能把差异直接归因于包版本。</p>'+
             ''.join(final_cold(label) for label in builds)+startup_timeout()+
-            table('包与次序|同签名保留安装|归档就绪|候选就绪|本机正文可见|节点就绪|身份|目录|在线页',startup)+cold_summary+device_cold_path()+window_comparison()+
+            block('逐次冷启动与安装结果',table('包与次序|同签名保留安装|归档就绪|候选就绪|本机正文可见|节点就绪|身份|目录|在线页',startup))+cold_summary+device_cold_path()+window_comparison()+
             '<h3>连续回前台</h3>'+table('包|尝试|同进程|输入框出现|未出现|成功 P50 / P95 ms|最长失败观察 ms',wake)+
             '<p>Home 后等待 1.8 秒，启动原应用。定时读取控件树，计时包含无线调试开销。输入框存在不能证明允许发送。'
             '原版和 cand10 第二轮均在身份恢复后停留在重试页。暂停时重建工具行误清屏已用独立夹具复现。未将目录失败推断为线路中断。'
@@ -1797,8 +1833,9 @@ def main():
     if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', args.date):
         raise ValueError('expected measurement date')
     versions = manifest()
-    html = payload(header(args.date))+network()+trace()+bench()+versions+sending()+delivery()+supplement()
     devices, matrix = device_results(args.evidence)
+    preflight = matrix.get('W0',{}).get('发送前只读核验')
+    html = payload(header(args.date),preflight)+network()+trace()+bench()+versions+sending()+delivery()+supplement()
     html += (Path(__file__).with_name('review.html').read_text()
              .replace('<!--devices-->', devices).replace('/*matrix*/{}', json.dumps(matrix)))
     (root/'report.html').write_text(html+'</main></html>')

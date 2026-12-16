@@ -23,7 +23,7 @@
 <section id="device"><h2>07　MatePad Mini · 原始 WiFi 与分档验证</h2>
 <!--devices--><p>同 WiFi 保持原样。P95 目标为缓存会话 200 ms、内存切换 100 ms、侧栏 150 ms、发送反馈 100 ms、本地状态 150 ms，缓存图片首显争取 100 ms。</p>
 <p>表内单位为毫秒。在线重开和增量刷新仅测阅读器，订阅仅测首个有效变更。发送前只读核验止于末次身份返回。以上四行均为同一测量包交错对照，包名见口径列。界面可见及上游受理仍单列。少于 20 个成功样本时 P95 留空。</p>
-<label>设备网络 <select id="deviceNet"><option>W0</option><option>S1</option><option>S2</option><option>S3</option><option>S4</option><option>S5</option><option>S6</option><option>S7</option></select></label>
+<label id="matrix">设备网络 <select id="deviceNet"><option>W0</option><option>S1</option><option>S2</option><option>S3</option><option>S4</option><option>S5</option><option>S6</option><option>S7</option></select></label>
 <div class="scroll"><table><thead><tr><th>档位与操作</th><th>基线 / 候选 n</th><th>基线 P50 / P95</th><th>候选 P50 / P95</th><th>口径</th><th>失败 / 超时</th><th>状态</th></tr></thead><tbody id="deviceRows"></tbody></table></div>
 <script>
 const measured=/*matrix*/{};
@@ -34,7 +34,7 @@ el('deviceNet').onchange=device;device();
 <details><summary>A01–A16 操作、资源与事件</summary><p>以下仅列源码定位和隔离验证范围，设备实测以本节分组表为准。界面审查包含状态文案、字号、对比色、操作区域和重复消息风险。横竖屏、分屏、键盘、大字号和深浅主题仍需实际走查。</p>
 <div class="scroll"><table><thead><tr><th>功能</th><th>接口或事件</th><th>验证与缺口</th></tr></thead><tbody>
 <tr><td>A01 欢迎授权</td><td>PrivateNetwork、auth、DeviceBinding</td><td>来源与身份失效回归，首次授权未测</td></tr>
-<tr><td>A02 启动恢复</td><td>StartupReading、ArchiveDatabase、recent</td><td>冷启动候选、迟到回调与合成末段帧，普通包仅有可见事件</td></tr>
+<tr><td>A02 启动恢复</td><td>StartupReading、ArchiveDatabase、recent</td><td>冷启动候选、迟到回调与合成末段帧，普通包核对可见事件、在线只读与手动恢复，另有真机节点超时注入</td></tr>
 <tr><td>A03 通知</td><td>notificationRead、目标跳转</td><td>目标校验，推送未测</td></tr>
 <tr><td>A04 目录管理</td><td>sessions、list、活动订阅</td><td>普通包创建独立对话并打开，双栏显示未测</td></tr>
 <tr><td>A05 存储离线</td><td>OfflineArchive、history-transfer</td><td>旧块、损坏与恢复，数据库限页见存储故障，真机低存储未测</td></tr>
@@ -65,7 +65,7 @@ el('deviceNet').onchange=device;device();
 <tr><td>11 实际收益</td><td>部分通过</td><td>第 01–02、07 节。负值为退化</td></tr>
 <tr><td>12 逐操作性能</td><td>部分通过</td><td>第 07 节</td></tr>
 <tr><td>13 缓存</td><td>部分通过</td><td>第 06、07 节。内存和可淘汰加密副本，合成范围切换</td></tr>
-<tr><td>14 安全与稳定</td><td>部分通过</td><td>第 04–05 节，真机长稳未测</td></tr>
+<tr><td>14 安全与稳定</td><td>部分通过</td><td>第 04–05 节，网关短时资源与真机分批数据，数小时连续运行仍未测</td></tr>
 <tr><td>15 最终包验收</td><td>未完成</td><td>见第 07 节，实测与模拟不能互代</td></tr>
 <tr><td>16 外部限制</td><td>已列出</td><td>无线 HDC 共享 WiFi，自动化时延不等于上屏时延</td></tr>
 <tr><td>17 工具与回滚</td><td>已提供</td><td>脚本目录及下方说明，设备回滚未执行</td></tr>

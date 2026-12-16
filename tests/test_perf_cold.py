@@ -51,3 +51,13 @@ class ColdReport(unittest.TestCase):
             self.assertIn('4,430', html)
             trial['原生身份核验'] = 1450
             self.assertIn('未核实', report.startup_timeout())
+
+    def test_online_read_only_is_neither_offline_nor_an_editable_resume(self):
+        trial = self.trial(0, readonly=True)
+        launch = dict(label='demo', idle=False, readonly=True, observed_ms=5800)
+        records = {'matepad-wifi/final-cold': [trial], 'matepad-wifi/launch': [launch]}
+        with patch.object(report, 'rows', side_effect=lambda key: records.get(key, [])):
+            html = report.final_cold('demo')
+        self.assertIn('其中在线只读 1 次', html)
+        self.assertIn('首次停在离线页 0 次', html)
+        self.assertIn('未见编辑器且未分类 0 次', html)
