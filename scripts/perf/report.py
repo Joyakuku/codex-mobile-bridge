@@ -1343,6 +1343,80 @@ def device_startup():
             '设备阶段见 startup-ui.jsonl。加密库重开成本仍高，需结合普通包冷启动另验。</p>')
 
 
+def directory_lookup():
+    results, observations = [], []
+    trials = rows('matepad-wifi/directory-trace')
+    for phase, name in [('before','原网关'), ('after','优化后')]:
+        data = rows('member-directory-'+phase)
+        for projection, title in [(1,'成员'), (0,'整页')]:
+            for change in [True,False]:
+                group = [r for r in data if r['projection']==projection and r['changed'] is change]
+                if not group:
+                    continue
+                if sorted(r['pair'] for r in group)!=list(range(20)):
+                    raise ValueError('incomplete directory workload')
+                ms = [v/1000 for v in numeric([r['elapsed_us'] for r in group])]
+                results.append([name,title,'追加' if change else '预热',len(group),
+                                *[median(numeric([r[k] for r in group])) for k in ('visits','size','scan_us')],
+                                median(ms),pct(ms)])
+        records = [r for t in trials if t['phase']==phase and t['label']=='cand26'
+                   for op in t['operations'].values() for r in op['requests']]
+        for route, size, title in [('sessions',1349,'成员'), ('sessions',36303,'整页'), ('auth',None,'身份'),
+                                   ('recent',None,'最近页')]:
+            match = [r for r in records if r['route']==route and (size is None or r['bytes']==size)]
+            group = [r for r in match if r['status']==200 and 'handler_us' in r and 'auth_us' in r]
+            if not group:
+                continue
+            handlers = numeric([r['handler_us'] for r in group])
+            elapsed = numeric([r['elapsed_ms'] for r in group])
+            observations.append([name,title,len(match),len(match)-len(group),
+                                 median(numeric([r['auth_us'] for r in group])),median(handlers),
+                                 pct(handlers),max(handlers),median(elapsed),pct(elapsed),
+                                 sum(1 for r in group if r.get('rcp_ms',[0]*5)[2]>0)])
+    if not results and not observations:
+        return ''
+    return ('<h3>Linux 目录核对 · 无关历史扫描</h3>'
+            '<p>合成目录 150 行，按同一主机页返回 101 行或其中一项。只向无关的约 6 MiB 历史追加。'
+            '预热组在两次请求前先单独读完整页。每组 20 对，逐次核对返回内容一致。读取次数含元数据缓存命中。</p>'+
+            table('版本|范围|无关历史|次数|时间读取次数|响应 B|读取合计 μs 中位|HTTP 中位 ms|P95 ms',results)+
+            '<p>同一普通包 cand26，WiFi，独立两轮对话。按响应大小识别固定成员与整页，仅统计带网关计时的成功请求。'
+            '每组连续三次切回前台，非零 TLS 取自 RCP。请求存在重叠，未逐次配对，不能把网关处理差值当成整次恢复收益。</p>'+
+            table('版本|接口|请求|失败或缺计时|网关核验中位 μs|处理中位 μs|处理 P95 μs|处理最大 μs|设备中位 ms|设备 P95 ms|非零 TLS',observations))
+
+
+def window_comparison():
+    samples = rows('matepad-wifi/window-path')
+    if not samples:
+        return ''
+    launches = rows('matepad-wifi/launch')
+    groups, overview = [], []
+    for label, name, adopted in [('lab32','常规打开',0),('lab33','窗口预开',1)]:
+        batch = [r for r in samples if r['label']==label]
+        digest = (root/('hap-'+label)).read_text().strip()
+        if not re.fullmatch('[a-f0-9]{64}', digest):
+            raise ValueError('invalid window provenance')
+        stages = {r['iteration']:r['stages'] for r in batch if r['changed'] is True and
+                  r['stages'].get('预开接收')==adopted and type(r['iteration']) is int}
+        if len(stages) != len(batch):
+            raise ValueError('invalid or duplicate window sample')
+        groups.append(stages)
+        values = numeric([v.get('窗口至正文') for v in stages.values()])
+        if not values or len(values)!=len(batch):
+            raise ValueError('missing window timing')
+        delayed = sum(r.get('idle') is False for r in launches if r['label']==label)
+        overview.append([label,name,len(values),delayed,*[median(numeric([s[k] for s in stages.values()]))
+                         for k in ('窗口至页面','候选正文可见','窗口至正文')],min(values),max(values),digest[:12]])
+    a,b = groups
+    if a.keys()!=b.keys():
+        raise ValueError('unmatched window trials')
+    delta = [a[i]['窗口至正文']-b[i]['窗口至正文'] for i in sorted(a)]
+    return ('<h3>窗口创建到缓存正文可见 · 交替冷启动</h3>'+
+            table('包|打开方式|进程变化|编辑器首轮超时|窗口至页面|页面至文字|窗口至文字|最小|最大|包摘要前缀',overview)+
+            f'<p>毫秒，各列分别取中位。逐对节省中位 {fmt(median(delta))}，范围 {min(delta)} 至 {max(delta)}，'
+            f'共 {sum(x>0 for x in delta)} 对更快，{sum(x<0 for x in delta)} 对更慢。首轮未见编辑器的样本保留，延长观察后均恢复。'
+            '文字可见区回调不等于物理帧。窗口之前的进程创建不计入。两份短答，W0。未采用跨窗口预开数据库。</p>')
+
+
 def device_cold_path():
     data = rows('matepad-wifi/cold-path')
     result = []
@@ -1452,7 +1526,7 @@ def device_results(tag):
     html = ('<p>无线 HDC · HarmonyOS 7.0 · 60 Hz。base 和 cand10 在原网关上测量。'+
             ('随后核对临时侧聊并重启，健康和转发目标通过复核。后续包使用新网关。' if verified else '未确认网关重启。')+
             '冷启动逐次列出，汇总只计有候选可见记录的启动，单位为毫秒。目录、在线页分别从各自发起时计时。工作会话随测量变化，不能把差异直接归因于包版本。</p>'+
-            table('包与次序|同签名保留安装|归档就绪|候选就绪|本机正文可见|节点就绪|身份|目录|在线页',startup)+cold_summary+device_cold_path()+
+            table('包与次序|同签名保留安装|归档就绪|候选就绪|本机正文可见|节点就绪|身份|目录|在线页',startup)+cold_summary+device_cold_path()+window_comparison()+
             '<h3>连续回前台</h3>'+table('包|尝试|同进程|输入框出现|未出现|成功 P50 / P95 ms|最长失败观察 ms',wake)+
             '<p>Home 后等待 1.8 秒，启动原应用。定时读取控件树，计时包含无线调试开销。输入框存在不能证明允许发送。'
             '原版和 cand10 第二轮均在身份恢复后停留在重试页。暂停时重建工具行误清屏已用独立夹具复现。未将目录失败推断为线路中断。'
@@ -1460,7 +1534,7 @@ def device_results(tag):
             block('SmartPerf 分批中位数',table('包|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
                   '<p>各批采样窗口短，静止页面无持续刷新需求。帧率无法代表首帧延迟。</p>'))
     online = {'W0':matrix}
-    return html + device_network(builds) + device_profiles() + read_pairs() + device_sessions(online) + device_streams(online) + device_body() + device_quiet() + prefix_layout() + device_clicks() + independent_delivery() + device_images() + device_startup() + device_node() + device_path(), online
+    return html + device_network(builds) + device_profiles() + read_pairs() + device_sessions(online) + device_streams(online) + device_body() + device_quiet() + prefix_layout() + device_clicks() + independent_delivery() + directory_lookup() + device_images() + device_startup() + device_node() + device_path(), online
 
 
 def main():
