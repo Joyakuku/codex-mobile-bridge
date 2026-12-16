@@ -205,6 +205,50 @@ class LargeSnapshotTests(unittest.TestCase):
 
 
 class FrameBudgetTests(unittest.TestCase):
+    @staticmethod
+    def history_string(encoded, chunk):
+        from io import BytesIO
+        packet = b'{"params":{"change":{"conversationState":{"turns":[{"items":[{"text":"' + encoded + b'"}]}]}}}}'
+        class Stream:
+            recv = BytesIO(packet).read
+        return FrameReader(Stream(), len(packet), chunk).read()['params']['change']['conversationState']['turns'][0]['items'][0]['text']
+
+    def test_escaped_history_batches_preserve_scalar_boundaries_and_slice_index(self):
+        dense = rb'\n' * 511 + rb'\ud83d\ude80'
+        mixed = rb'\"\\\/\b\f\n\r\t\u0000\ud800X\udfff' + '中文🪐'.encode()
+        for encoded in (dense * 170, (mixed + rb'\ud83d\ude80') * 850, rb'\t\n' + b'a' * 65532 + dense * 12):
+            expected = json.loads(b'"' + encoded + b'"')
+            raw = expected.encode('utf-8', 'surrogatepass')
+            for chunk in (17, 1032, 65536, 1048576):
+                with self.subTest(chunk=chunk, size=len(encoded)):
+                    value = self.history_string(encoded, chunk)
+                    self.assertIsInstance(value, StoredString)
+                    self.assertEqual(str(value), expected[:1024])
+                    self.assertEqual((value.chars, value.size, value.digest),
+                                     (len(expected), len(raw), hashlib.sha256(raw).hexdigest()))
+                    self.assertEqual(value.read(len(raw)), expected)
+                    for start in (510, 1024, 4095, 65535, len(expected) - 10):
+                        self.assertEqual(value.slice(start, start+37), expected[start:start+37])
+
+    def test_partial_escapes_and_invalid_utf8_still_fail_closed(self):
+        for suffix in (rb'\u123', rb'\u0z00', rb'\v', b'\x01', b'\xc3', b'\xed\xa0\x80', b'\\'):
+            for chunk in (1, 17, 65536):
+                with self.subTest(chunk=chunk, suffix=suffix), self.assertRaises(ValueError):
+                    self.history_string(rb'\u4e2d\n\t' * 30 + suffix, chunk)
+
+    def test_dense_newlines_do_not_seek_for_each_character(self):
+        import io
+        class CountWrites(io.BytesIO):
+            count = 0
+            def write(self, data):
+                self.count += 1
+                return super().write(data)
+        stream = CountWrites()
+        with patch('bridge.clients.codex.ipc_json.tempfile.TemporaryFile', return_value=stream):
+            value = self.history_string(rb'\n' * 16384, 65536)
+            self.assertEqual(value.read(16384), '\n' * 16384)
+            self.assertLess(stream.count, 100)
+
     def test_receive_uses_bounded_chunks_and_accepts_fragmented_header(self):
         stream = Mock()
         stream.recv.side_effect = [b'\x01', b'\x00\x00', b'\x00']

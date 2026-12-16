@@ -9,6 +9,10 @@ from bisect import bisect_right
 
 
 _STRING = re.compile(rb'["\\\x00-\x1f]')
+# Start and end on complete escapes. Raw spans cannot consume a delimiter
+# or a backslash, so matching never needs to guess where an escape starts.
+_ESCAPE = rb'\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])'
+_ESCAPE_RUN = re.compile(_ESCAPE + rb'(?:[^"\\\x00-\x1f]*' + _ESCAPE + rb'){1,511}')
 _NUMBER = re.compile(rb'-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?\Z')
 _SPACE = b' \r\n\t'
 # Fields read as identifiers, routing/permission metadata or file evidence
@@ -166,6 +170,19 @@ class FrameReader:
                 return StoredString(parts[0], self.storage, offset, size, chars, digest.hexdigest(), index)
             if marker != b'\\':
                 raise ValueError('Unescaped JSON control character')
+            if retain and high_surrogate is None:
+                # Decode a bounded run in one pass and spool it with one write.
+                # The scalar path below owns incomplete escapes at recv edges.
+                start = self.pos - 1
+                run = _ESCAPE_RUN.match(self.buffer, start, start + 64 * 1024)
+                if run:
+                    text = json.loads('"' + run[0].decode('utf-8') + '"')
+                    self.pos = run.end()
+                    if 0xd800 <= ord(text[-1]) <= 0xdbff:
+                        high_surrogate = ord(text[-1])
+                        text = text[:-1]
+                    consume(text)
+                    continue
             escape = self.take()
             if escape == b'u':
                 digits = b''.join(self.take() for _ in range(4))
