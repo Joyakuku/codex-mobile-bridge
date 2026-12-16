@@ -6887,7 +6887,7 @@ test('P0 quiet completed answer recovers a transient missing tail once without a
   const start='正文🪐',end='终点🚩';
   Object.assign(wire.rows[1],{key,version,detailCursor:key,truncated:true,text:'正文',phase:'final_answer',turnStatus:'completed'});
   Object.assign(wire.index[1],wire.rows[1]);
-  for(const mode of ['recover','still-down','detached','interrupted','history','switch','manual','format','revoked','live']){
+  for(const mode of ['recover','still-down','detached','interrupted','history','switch','manual','format','revoked','live','hidden','timeout-denied']){
    const calls=[];
    let remaining=mode==='still-down'?10:2;
    const transport=async(...args)=>{
@@ -6896,6 +6896,7 @@ test('P0 quiet completed answer recovers a transient missing tail once without a
     calls.push(offset);
     if(offset && remaining-->0){
      if(mode==='format')throw Error('bad json');
+     if(mode==='timeout-denied')throw Error('network error 403');
      if(mode==='revoked' && remaining===0)throw Error('gateway 403');
      throw Error('gateway 502');
     }
@@ -6903,11 +6904,15 @@ test('P0 quiet completed answer recovers a transient missing tail once without a
    };
    reader.http.json=transport;
    const proof=await reader.recent(target());
-   if(mode==='revoked'){assert(proof.denied);assert(!proof.page);continue;}
+   if(mode==='revoked'||mode==='timeout-denied'){
+    assert(proof.denied);assert(!proof.page);assert.deepEqual(calls,mode==='revoked'?[0,3,3]:[0,3]);continue;
+   }
    assert.equal(proof.liveLabel,'');
    const page=nativeLivePage(f,reader,proof);
    page.liveRead.http.json=transport;
-   page.presented=true;
+   page.presented=mode!=='hidden';
+   const saved=[];
+   page.cachePage=(snapshot,rows)=>saved.push([snapshot.sourceVersion,rows.at(-1).answer]);
    try {
     assert.equal(page.source.getData(1).text,start);
     assert.equal(page.source.getData(1).answer,'');
@@ -6922,12 +6927,16 @@ test('P0 quiet completed answer recovers a transient missing tail once without a
      assert.deepEqual(calls,[0,3,3,3],mode);
      assert.equal(page.source.getData(1).text,start+end);
      assert(!page.source.getData(1).truncated);
+     assert.deepEqual(saved,[[proof.sourceVersion,start+end]],mode);
+     await page.refreshRecent(false);
+     assert.equal(saved.length,1,'identical full refresh must not rewrite the launch page');
     }else if(mode==='still-down'){
      await new Promise(done=>setTimeout(done,800));
      assert.deepEqual(calls,[0,3,3,3,3]);
      assert.equal(page.source.getData(1).text,start);
      assert(page.source.getData(1).truncated);
     }else assert.deepEqual(calls,mode==='format'?[0,3]:[0,3,3],mode);
+    if(!['recover','manual','live'].includes(mode))assert.deepEqual(saved,[],mode);
    }finally{if(!page.detached)page.aboutToDisappear();}
   }
  }finally{f.close();}

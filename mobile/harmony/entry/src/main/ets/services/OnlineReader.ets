@@ -289,8 +289,9 @@ export function bindReadingFiles(page: ReadingPage, wire: ArchiveObject, version
 }
 
 function transientBodyFailure(message: string): boolean {
-  return / (408|502|503|504)$/.test(message) ||
-    /timeout|timed out|connection reset|network (?:error|unavailable)/i.test(message);
+  // An explicit status takes precedence over any transport wording.
+  if (/ [1-5][0-9]{2}$/.test(message)) { return / (408|502|503|504)$/.test(message); }
+  return /timeout|timed out|connection reset|network (?:error|unavailable)/i.test(message);
 }
 
 export class ReaderSnapshot {

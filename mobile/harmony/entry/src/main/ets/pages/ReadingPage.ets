@@ -1199,7 +1199,15 @@ export struct NativeReadingPage {
       this.source.update(rows, sameReader,
         continuous && pinned && !jump && !explicit && this.presented && !this.questionVersion && !this.imageName && !this.queueOpen && !this.previewBlock);
       this.observeActivity(result);
-      if (!this.side && !result.liveLabel && proof.sourceVersion !== result.sourceVersion) { this.cachePage(result, rows); }
+      // The gateway version describes the upstream turn. A missing local
+      // chunk can finish under that same version, even after a manual retry.
+      if (!this.side && !result.liveLabel && (proof.sourceVersion !== result.sourceVersion ||
+          (sameReader && proof.page.rows.some((old: ReadingRow) => old.truncated &&
+            (old.originalQuestion || (old.role === 'assistant' && old.phase === 'final_answer')) &&
+            page.rows.some((fresh: ReadingRow) => !fresh.truncated && fresh.key === old.key &&
+              fresh.version === old.version && fresh.role === old.role && fresh.turn === old.turn))))) {
+        this.cachePage(result, rows);
+      }
       if (this.previewRow && (!this.source.contains(this.previewRow) || proof.draftAccount !== result.draftAccount ||
           proof.draftGateway !== result.draftGateway)) { this.closeBlock(); }
       if (this.imageRow && (!this.source.contains(this.imageRow) || proof.draftAccount !== result.draftAccount ||
