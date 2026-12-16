@@ -594,11 +594,11 @@ export class OnlineReader {
     if (!current()) { return 403; }
     const target = new SessionTarget(proof.verifiedSession), identity = new ReaderSnapshot();
     const operation = GatewayHttp.begin('stream');
+    const reads: GatewayReadBatch = {};
     let csrf = '', supported = false;
     const get = async (path: string): Promise<ArchiveObject> => {
       if (!current()) { throw new Error('已取消'); }
-      const data = await (operation ? this.http.json(this.base, path, cookie, undefined, {}, operation) :
-        this.http.json(this.base, path, cookie)) as ArchiveObject;
+      const data = await this.http.json(this.base, path, cookie, undefined, {}, operation, reads) as ArchiveObject;
       if (!current()) { throw new Error('已取消'); }
       if (path === '/api/auth') {
         csrf = value(data, 'csrf');
@@ -613,7 +613,7 @@ export class OnlineReader {
       if (!enabled?.includes(target.entry) || identity.draftGateway !== proof.draftGateway || !current()) { return 403; }
       if (!supported || !/^[a-zA-Z0-9_-]{32,128}$/.test(csrf)) { return 501; }
       identity.listOffset = proof.listOffset;
-      if (!await this.scope(target, identity, get) || identity.sideParent !== proof.sideParent ||
+      if (!await this.scope(target, identity, get, true) || identity.sideParent !== proof.sideParent ||
           identity.temporary !== proof.temporary || identity.parentAccount !== proof.parentAccount) { return 403; }
       // Some temporary listings omit cwd. Never substitute the root's path
       // or infer that an unknown child path still matches its earlier page.
@@ -629,6 +629,8 @@ export class OnlineReader {
       const family = target.provider.split(':')[0];
       const spec: ArchiveObject = { 'kind': 'session', 'provider': family,
         'entry': target.entry === family ? '' : target.entry, 'host': target.host, 'id': target.id };
+      // Release the short-lived checks before opening the independent SSE transport.
+      reads.finish?.();
       ready(); operation?.mark('subscribeStart');
       const response = await stream.request(this.base, '/api/updates', cookie, 1024 * 1024, (data: ArrayBuffer) => {
         if (!current()) { throw new Error('会话已变化'); }
@@ -641,7 +643,7 @@ export class OnlineReader {
       if (/ 403$/.test((error as Error).message) ||
           (this.side && / (400|404|410)$/.test((error as Error).message))) { return 403; }
       return 0;
-    }
+    } finally { reads.finish?.(); }
   }
   constructor(archive: OfflineArchive, account: ArchiveAccount, base: string, selected: () => boolean,
     deltaEnabled: boolean = true, composeEnabled: boolean = true, isolatedDrafts: boolean = false) {

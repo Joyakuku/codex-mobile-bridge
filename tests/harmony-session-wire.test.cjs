@@ -41,6 +41,7 @@ async function fixture(expected, scenario, selection = '') {
   let topic = expected;
   const row = { key: 'a'.repeat(24) + '-0', role: 'user', turnId: 'turn', version: 'b'.repeat(24), text: 'fixture' };
   const reads = [], calls = [], events = [], endings = [], timers = new Map(), errors = [], open = new Set();
+  const checks = [];
   let timer = 0, observed = 0;
   class Request {
     constructor(url, method, headers) { Object.assign(this, { url, method, headers }); }
@@ -58,6 +59,7 @@ async function fixture(expected, scenario, selection = '') {
           assert.equal(config.proxy.createTunnel, 'always');
           if (request.method === 'GET') {
             reads.push(url.pathname);
+            checks.push({ client, member: url.searchParams.get('member') });
             let data;
             if (url.pathname === '/api/auth') data = auth;
             else if (url.pathname.endsWith('/side-chat')) {
@@ -81,6 +83,8 @@ async function fixture(expected, scenario, selection = '') {
             assert.equal(consume(chunk.buffer), chunk.length);
             return { statusCode: 200 };
           }
+          assert.equal(open.size, 1, 'no idle preflight session left while streaming');
+          assert(!checks.some(item => item.client === client));
           assert.deepEqual(JSON.parse(request.content), { specs: [topic] });
           const result = gateway(request, topic, scenario, family);
           const pending = Promise.withResolvers();
@@ -129,7 +133,7 @@ async function fixture(expected, scenario, selection = '') {
       scopes[thread.temporary ? 'temporary' : 'attached'] = { reader: childReader, proof };
     }
   }
-  reads.length = 0;
+  reads.length = 0; checks.length = 0;
   let stream, active;
   async function select(name) {
     stream?.cancel();
@@ -157,7 +161,7 @@ async function fixture(expected, scenario, selection = '') {
       assert.equal(consume(chunk.buffer), chunk.length);
     }
   }
-  return { events, calls, endings, timers, reads, auth, directory, scopes, select, get stream() { return stream; }, settle, deliver, open, observed: () => observed,
+  return { checks, events, calls, endings, timers, reads, auth, directory, scopes, select, get stream() { return stream; }, settle, deliver, open, observed: () => observed,
     async retry() {
       assert.equal(timers.size, 1);
       const [key, task] = [...timers][0];
@@ -204,6 +208,10 @@ test('A06 Python peer disconnect and immediate EOF retry once with fresh auth be
   assert.deepEqual(f.events, [false, false]);
   assert.deepEqual(f.endings, [false]);
   assert.deepEqual(f.reads, ['/api/auth', '/api/sessions', '/api/auth', '/api/sessions']);
+  assert.deepEqual(f.checks.map(item => item.member), [null, codex.id, null, codex.id]);
+  assert.equal(f.checks[0].client, f.checks[1].client);
+  assert.equal(f.checks[2].client, f.checks[3].client);
+  assert.notEqual(f.checks[0].client, f.checks[2].client);
   assert.equal(f.open.size + f.timers.size, 0);
 });
 
