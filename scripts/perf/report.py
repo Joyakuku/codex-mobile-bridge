@@ -925,6 +925,65 @@ def device_network(builds):
             block('按请求查看流量与耗时',table('场景|接口|次数|接收 B|最小 B|最大 B|中位 ms|非 200',requests)))
 
 
+def independent_delivery():
+    prefix = 'matepad-wifi/independent-'
+    traces = rows(prefix+'trace')
+    if not traces:
+        return ''
+    checked = rows(prefix+'checked')
+    observed, requests = [], []
+    for label, phase, clicks, cumulative in [('cand23','first','click',1), ('cand24','second','second',2)]:
+        batch = [r for r in traces if r['label']==label and r['phase']==phase]
+        if not batch:
+            continue
+        if len(batch)!=1:
+            raise ValueError('duplicate device trace')
+        groups = [g for g in batch[0]['operations'].values() if g['kind']=='main']
+        if len(groups)!=1:
+            raise ValueError('ambiguous device send')
+        group = groups[0]
+        relative = dict(group.get('relative_ms', []))
+        reqs = group['requests']
+        posts = sum(r['method']=='POST' for r in reqs)
+        checks = [r for r in checked if r['label']==label and r['phase']==phase]
+        verified = (len(checks)==1 and checks[0]['records']==cumulative and checks[0]['answers']==1 and
+                    all(checks[0].get(k) is True for k in ('accepted','expected','scope','editor')))
+        seen = [r for r in rows(prefix+clicks) if r['label']==label and r['phase']=='observed']
+        names = ['feedback','saved','verified','claimed','dispatch','receipt','settled']
+        def value(v):
+            return v if numeric([v]) and v>=0 else '—'
+        observed.append([label,posts,'通过' if verified and posts==1 else '待核对',
+                         *[value(relative.get(k)) for k in names],value(group.get('received_bytes')),
+                         value(seen[0].get('answer')) if len(seen)==1 else '—',
+                         round(group['uncertainty_us']/1000,3) if group.get('clock')=='interval' else '—'])
+        for r in reqs:
+            if r['route'] not in ('auth','sessions','recent','delivery') or r['method'] not in ('GET','POST'):
+                raise ValueError('unknown delivery route')
+            requests.append([label,r['method']+' '+r['route'],value(r['status']),value(r['bytes']),
+                             value(r['elapsed_ms']),value(r.get('auth_us')),value(r.get('handler_us'))])
+    fixed = rows('member-send-pairs')
+    comparison = []
+    for strategy, name in enumerate(['完整页','仅目标']):
+        subset = [r for r in fixed if r['projection']==strategy]
+        if not subset:
+            continue
+        if sorted(r['pair'] for r in subset)!=list(range(20)):
+            raise ValueError('incomplete member comparison')
+        comparison.append([name,len(subset),*[round(median(numeric([r[k] for r in subset])),3)
+                                               for k in ('count','bytes','elapsed_ms')]])
+    return ('<h3>独立桌面对话 · 普通包实际发送</h3>'
+            '<p>原始 WiFi，详细诊断。每版仅一次。新建独立目录与空会话，按创建记录、独立路径、标题和空编辑器核对。'
+            '每轮验证服务器仅新增一条已受理记录、匹配的固定输入、平板一份预期短答和空编辑器。未保存真实正文或标识。</p>'+
+            table('包|POST 数|结果|状态赋值|保存|会话已核验|登记|提交调用|收到回执|结算|响应合计 B|短答轮询上界|时钟半宽 ms',observed)+
+            '<p>设备阶段相对点击处理起点，单位毫秒。状态赋值不代表实际呈现。短答上界从主机发起点击命令算到 HDC 读到结果，包含调试开销。'
+            '时钟半宽为六次请求推断的偏差交集半宽。未观测桌面确切受理时刻、首段产生、物理帧和模型独立时间。'
+            '第二轮已经存在一轮问答，目录和网络状态可能变化。不能用两次单样本推断分位数或因果提速。</p>'+
+            block('发送请求与网关分段',table('包|请求|状态|响应 B|设备 ms|网关核验 μs|网关处理 μs',requests))+
+            table('固定目录|配对数|行数|响应 B|本机中位 ms',comparison)+
+            '<p>本机独立 HTTP 网关，固定 150 条合成会话，交替请求同一页及其中一项，逐对核实目标完全一致。'
+            '保留原页偏移和唯一性，未缓存授权。不会减少服务器生成原页所需的全部工作。</p>')
+
+
 def preview_pressure():
     data = rows('preview-pressure-final')
     if not data:
@@ -1117,7 +1176,7 @@ def device_results(tag):
     sp = rows(base+'smartperf')
     if not installs:
         return '<p>未提供设备安装证据。</p>', {}
-    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', 'cand17', 'cand18', 'cand20', 'cand21', 'cand22', tag]))
+    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', 'cand17', 'cand18', 'cand20', 'cand21', 'cand22', 'cand23', tag]))
     startup, wake, health, matrix = [], [], [], {}
     def samples(data, label):
         return [r for r in data if r.get('label') == label]
@@ -1193,7 +1252,7 @@ def device_results(tag):
             '表内只统计成功上界，小于 20 个成功样本不报 P95。侧栏排除准备手势。详见 resume、stages、sidebar。</p>'+
             block('SmartPerf 分批中位数',table('包|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
                   '<p>各批采样窗口短，静止页面无持续刷新需求。帧率无法代表首帧延迟。</p>'))
-    return html + device_network(builds) + device_profiles() + read_pairs() + device_body() + device_quiet() + prefix_layout() + device_clicks() + device_images() + device_startup() + device_node() + device_path(), {'W0':matrix}
+    return html + device_network(builds) + device_profiles() + read_pairs() + device_body() + device_quiet() + prefix_layout() + device_clicks() + independent_delivery() + device_images() + device_startup() + device_node() + device_path(), {'W0':matrix}
 
 
 def main():

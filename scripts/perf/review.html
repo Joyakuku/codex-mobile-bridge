@@ -7,9 +7,9 @@
 <details><summary>T0–T15 取证边界</summary>
 <div class="scroll"><table><thead><tr><th>编号</th><th>观测点</th><th>目前有的证据</th><th>设备分段耗时</th></tr></thead><tbody>
 <tr><td>T0 / T1 / T2</td><td>点击、按压反馈、待确认摘要</td><td>独立真机夹具观察点击、状态和摘要可见事件及渲染后空闲回调。物理帧未知</td><td>见第 07 节</td></tr>
-<tr><td>T3 / T4</td><td>准备、出站</td><td>本机 CAS 先于唯一 POST。RCP 记录请求边界</td><td>未测</td></tr>
-<tr><td>T5 / T6</td><td>网关开始、身份与 CSRF 完成</td><td>详细档普通响应回传单调时刻，隔离 HTTP 验证</td><td>未测</td></tr>
-<tr><td>T7 / T8 / T9</td><td>业务受理、发送与收到回执</td><td>真机本地夹具测模拟受理与丢回执。隔离网关和模拟桌面见提交分段，真实业务受理另验</td><td>未测</td></tr>
+<tr><td>T3 / T4</td><td>准备、出站</td><td>本机 CAS 先于唯一 POST。RCP 记录请求边界</td><td>第 07 节普通包记录登记与提交调用，实际出站待测</td></tr>
+<tr><td>T5 / T6</td><td>网关开始、身份与 CSRF 完成</td><td>详细档普通响应回传单调时刻，隔离 HTTP 与独立会话验证</td><td>第 07 节网关分段</td></tr>
+<tr><td>T7 / T8 / T9</td><td>业务受理、发送与收到回执</td><td>真机本地夹具测模拟受理与丢回执。普通包独立对话另核对网关受理账本</td><td>已测 T9，业务确切受理时刻未测</td></tr>
 <tr><td>T10</td><td>看到可信状态</td><td>结算后提示。视觉帧未知</td><td>未测</td></tr>
 <tr><td>T11 / T12 / T13</td><td>上游首段、发现与接收</td><td>隔离网关测首段先于回执、持续订阅和终稿前断流重订。真实模型、工具与业务发现耗时未测</td><td>未测</td></tr>
 <tr><td>T14 / T15</td><td>首段与全部正文上屏</td><td>回放核对首段与终稿进入阅读窗口。真机独立组件核对首尾、复制及引用出口。真实业务帧未知</td><td>未测</td></tr>
@@ -35,7 +35,7 @@ el('deviceNet').onchange=device;device();
 <tr><td>A01 欢迎授权</td><td>PrivateNetwork、auth、DeviceBinding</td><td>来源与身份失效回归，首次授权未测</td></tr>
 <tr><td>A02 启动恢复</td><td>StartupReading、ArchiveDatabase、recent</td><td>冷启动候选、迟到回调与合成末段帧，普通包仅有可见事件</td></tr>
 <tr><td>A03 通知</td><td>notificationRead、目标跳转</td><td>目标校验，推送未测</td></tr>
-<tr><td>A04 目录管理</td><td>sessions、list、活动订阅</td><td>新建与切换，双栏显示未测</td></tr>
+<tr><td>A04 目录管理</td><td>sessions、list、活动订阅</td><td>普通包创建独立对话并打开，双栏显示未测</td></tr>
 <tr><td>A05 存储离线</td><td>OfflineArchive、history-transfer</td><td>旧块、损坏与恢复，数据库限页见存储故障，真机低存储未测</td></tr>
 <tr><td>A06 前后台</td><td>暂停代理、节点复探、订阅重建</td><td>代理与生命周期测试，系统冻结未测</td></tr>
 <tr><td>A07 阅读搜索</td><td>recent、older、range、body</td><td>前缀、变更、跟随、分组、搜索定位及锚点，长帧分布未测</td></tr>
@@ -59,7 +59,7 @@ el('deviceNet').onchange=device;device();
 <tr><td>06 DERP 归因</td><td>部分通过</td><td>仅有活跃节点路径采样，真实 DERP 耗时未测</td></tr>
 <tr><td>07 MB/s 归因</td><td>部分通过</td><td>第 07 节采集了 RCP 整秒窗口，不能解释全部线路峰值</td></tr>
 <tr><td>08 正文</td><td>通过 · 回放</td><td>真机复现非 BMP 长度误判，丢末块后补读与整篇操作通过。原始会话未归因</td></tr>
-<tr><td>09 发送</td><td>部分通过</td><td>核验次数、登记与归属已验证，T0–T15 未全部实测</td></tr>
+<tr><td>09 发送</td><td>部分通过</td><td>两次普通包独立会话实测均唯一受理并收到短答，T0–T15 未全部实测</td></tr>
 <tr><td>10 主动走查</td><td>部分通过</td><td>原位补读、下一条和图片复用，键盘与滚动待验</td></tr>
 <tr><td>11 实际收益</td><td>部分通过</td><td>第 01–02、07 节。负值为退化</td></tr>
 <tr><td>12 逐操作性能</td><td>部分通过</td><td>第 07 节</td></tr>
