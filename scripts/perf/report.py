@@ -540,7 +540,7 @@ def bench():
 
 def manifest():
     result = []
-    for label,rev,hap in [('基线',args.base,args.base_hap),('候选',args.candidate,args.hap)]:
+    for label,rev,hap in [('基线',args.base,args.base_hap),('候选 ' + (args.evidence or ''),args.candidate,args.hap)]:
         if not re.fullmatch('[0-9a-f]{7,40}',rev):
             raise ValueError('expected Git hash')
         result.append([label,rev,sha256(hap.read_bytes()).hexdigest() if hap else '未提供'])
@@ -577,8 +577,8 @@ def manifest():
                 reading.append([label,row['size'],row['first']['n'],row['first']['p50'],row['first']['p95'],
                                 row['paragraphs']['total']['p95'],row['openCode']['total']['p95']])
     return section('05　版本与回归',table('构建|源码提交|签名调试包 SHA-256',result)+
-                   '<p>版本号保持不变。构建校验包含证书、profile、资源与原生模块。安装与网关重启另见设备记录。Node 总集与鸿蒙集有重叠，不能相加。后端 source-only 未执行 Swift 和 Windows 原生夹具。</p>'+
-                   table('本地证据文件|状态|统计',tests)+
+                   '<p>版本号保持不变。构建校验包含证书、profile、资源与原生模块。此表只对应标出的构建。后续网关检查单列，回归工具构建的普通包、测量包及恢复状态见第 07 节。Node 总集与鸿蒙集有重叠，不能相加。后端 source-only 未执行 Swift 和 Windows 原生夹具。</p>'+
+                   table('本地证据文件|状态|统计',tests)+gateway_checks()+
                    (block('本机阅读投影 · Node 毫秒',
                          table('版本|消息|首屏 n|首屏 P50|首屏 P95|段落 P95|代码 P95',reading)+
                          '<p>每个规模预热 8 轮，段落和代码各 720 次。单次运行易受 CPU 调度与 GC 影响，不能换算为真机帧耗时。</p>') if reading else ''))
@@ -1343,10 +1343,96 @@ def device_startup():
             '设备阶段见 startup-ui.jsonl。加密库重开成本仍高，需结合普通包冷启动另验。</p>')
 
 
+def device_lab():
+    data = rows('matepad-wifi/skill-matrix')
+    if not data:
+        return ''
+    summary, versions = [], []
+    for run in data:
+        gateway, normal, measured = run['gateway'], run['normal'], run['measured']
+        if not re.fullmatch('[0-9a-f]{8}', gateway) or not all(
+                re.fullmatch('[0-9a-f]{64}', d) for d in (normal, measured)):
+            raise ValueError('invalid matrix build')
+        versions.append([gateway,normal,measured,'已核实' if run['verified'] is True else '未核实'])
+        for index in range(8):
+            pairs, failures, pending = [], 0, 0
+            for batch in run['records']:
+                if batch['index'] != index:
+                    continue
+                samples = [r for r in batch['samples'] if r[0]=='read']
+                pending += (10,10,10,10,10,10,5,6)[index]
+                failures += sum(r[3]!=3 for r in samples)
+                for i in range(1,len(samples),2):
+                    a,b = sorted(samples[i-1:i+1],key=lambda r:r[2])
+                    if a[1]!=b[1] or a[2]!=0 or b[2]!=1:
+                        raise ValueError('invalid matrix read pair')
+                    if a[3]==b[3]==3:
+                        pairs.append((a[4],b[4]))
+            left = numeric([a for a,b in pairs])
+            right = numeric([b for a,b in pairs])
+            if len(left)!=len(pairs) or len(right)!=len(pairs) or pending<len(pairs):
+                raise ValueError('invalid matrix timing')
+            summary.append([gateway,'S'+str(index) if index else 'W0',len(pairs),failures,pending-len(pairs),
+                            median(left) if left else '—',median(right) if right else '—',
+                            median(a-b for a,b in pairs) if pairs else '—',pct(left),pct(right)])
+    return ('<h3>鸿蒙性能回归 · 八档连续读取</h3>'+
+            table('网关|普通包 SHA-256|测量包 SHA-256|安装恢复及原测试终稿',versions)+
+            table('网关|档位|成功对|失败组|缺对|新建中位|复用中位|配对节省中位|新建 P95|复用 P95',summary)+
+            '<p>同一测量包内交替执行三次身份读取，单位毫秒。先后夹测 W0，S1 至 S7 为专用连接模拟。'
+            '两次 W0 合并显示。工具不测发送、业务正文、绘制或实际中继。不能将同包策略差异解释为版本收益。</p>')
+
+
+def rollout_reads():
+    summary = []
+    for phase, label in [('before','原实现'),('after','分块合并')]:
+        data = rows('member-rollout-'+phase)
+        if not data:
+            continue
+        for size in [32,1024,4096,8192]:
+            for route, title in [('input','输入时间'),('recent','最近一轮')]:
+                batch = [r for r in data if r['kib']==size and r['operation']==route]
+                if sorted(r['iteration'] for r in batch)!=list(range(20)):
+                    raise ValueError('incomplete history scan')
+                times = numeric([r['elapsed_us'] for r in batch])
+                summary.append([label,title,size,len(times),min(times),median(times),pct(times),max(times)])
+    if not summary:
+        return ''
+    return block('大行历史的反向读取 · 本机合成',
+                 '<p>单位微秒。每次清空输入时间对象缓存，保留系统页缓存，交替执行两个读取入口。'
+                 '核对完整字节、轮次和时间。未计入应用绘制或传输。</p>'+
+                 table('方式|读取|单行负载 KiB|样本|最小|中位|P95|最大',summary))
+
+
+def gateway_checks():
+    labels = [('member-directory','成员核对','gateway-directory'),('member-linear','长行合并','gateway-linear')]
+    checks = ['backend','desktop','harmony','go','boundaries','notes','paired']
+    summary = []
+    for prefix, name, mark in labels:
+        file = root/(prefix+'-revision')
+        if not file.exists():
+            continue
+        commit = file.read_text().strip()
+        if not re.fullmatch('[0-9a-f]{40}',commit):
+            raise ValueError('invalid gateway revision')
+        proof = root/'matepad-wifi'/(mark+'.json')
+        verified = proof.is_file() and json.loads(proof.read_text()) == dict(
+            owned=True, serve443=True, funnel=False, tasksEmpty=True, instanceChanged=True, healthy=True, sameSocket=True)
+        statuses = []
+        for key in checks:
+            path = root/(prefix+'-'+key)
+            rc = path.with_suffix('.rc')
+            statuses.append('未测' if not path.exists() or not path.stat().st_size or not rc.is_file() else
+                            '通过' if rc.read_text().strip()=='0' else '失败')
+        summary.append([name,commit[:8],*statuses,'通过' if verified else '未核实'])
+    return (table('网关改动|提交|后端|桌面|鸿蒙|Go 竞态|边界|笔记|合成 HTTP|重启与任务核验',summary)
+            if summary else '')
+
+
 def directory_lookup():
-    results, observations = [], []
+    results, observations, streams = [], [], []
     trials = rows('matepad-wifi/directory-trace')
-    for phase, name in [('before','原网关'), ('after','优化后')]:
+    for phase, name in [('before','A · 原网关'), ('after','A · 成员核对'),
+                        ('previous','B · 成员核对'), ('linear','B · 长行合并')]:
         data = rows('member-directory-'+phase)
         for projection, title in [(1,'成员'), (0,'整页')]:
             for change in [True,False]:
@@ -1359,8 +1445,19 @@ def directory_lookup():
                 results.append([name,title,'追加' if change else '预热',len(group),
                                 *[median(numeric([r[k] for r in group])) for k in ('visits','size','scan_us')],
                                 median(ms),pct(ms)])
-        records = [r for t in trials if t['phase']==phase and t['label']=='cand26'
-                   for op in t['operations'].values() for r in op['requests']]
+        label = 'cand26' if phase in ('before','after') else 'hpl'
+        selected = [t for t in trials if t['phase']==phase]
+        if any(t['label'] != label for t in selected):
+            raise ValueError('unexpected device build')
+        operations = [op for t in selected for op in t['operations'].values()]
+        records = [r for op in operations for r in op['requests']]
+        if any(r['route']=='sessions' and r['bytes'] not in (1349,36303) for r in records):
+            raise ValueError('unclassified directory response')
+        if selected:
+            timings = [dict(op.get('relative_ms', [])) for op in operations if op['kind']=='stream']
+            first = numeric([t.get('firstBytes') for t in timings])
+            streams.append([name,len(selected),len(timings),len(first),median(first) if first else '—',
+                            min(first,default='—'),max(first,default='—')])
         for route, size, title in [('sessions',1349,'成员'), ('sessions',36303,'整页'), ('auth',None,'身份'),
                                    ('recent',None,'最近页')]:
             match = [r for r in records if r['route']==route and (size is None or r['bytes']==size)]
@@ -1379,9 +1476,10 @@ def directory_lookup():
             '<p>合成目录 150 行，按同一主机页返回 101 行或其中一项。只向无关的约 6 MiB 历史追加。'
             '预热组在两次请求前先单独读完整页。每组 20 对，逐次核对返回内容一致。读取次数含元数据缓存命中。</p>'+
             table('版本|范围|无关历史|次数|时间读取次数|响应 B|读取合计 μs 中位|HTTP 中位 ms|P95 ms',results)+
-            '<p>同一普通包 cand26，WiFi，独立两轮对话。按响应大小识别固定成员与整页，仅统计带网关计时的成功请求。'
+            '<p>原始 WiFi，独立两轮对话。A 为 cand26，B 为 Skill 恢复的同源码普通包。各自组内同一包。按响应大小识别固定成员与整页，耗时仅统计带网关计时的成功请求。'
             '每组连续三次切回前台，非零 TLS 取自 RCP。请求存在重叠，未逐次配对，不能把网关处理差值当成整次恢复收益。</p>'+
-            table('版本|接口|请求|失败或缺计时|网关核验中位 μs|处理中位 μs|处理 P95 μs|处理最大 μs|设备中位 ms|设备 P95 ms|非零 TLS',observations))
+            table('版本|接口|请求|失败或缺计时|网关核验中位 μs|处理中位 μs|处理 P95 μs|处理最大 μs|设备中位 ms|设备 P95 ms|非零 TLS',observations)+
+            table('版本|批次|订阅|有首字节|首字节中位 ms|最小|最大',streams))
 
 
 def window_comparison():
@@ -1534,7 +1632,7 @@ def device_results(tag):
             block('SmartPerf 分批中位数',table('包|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
                   '<p>各批采样窗口短，静止页面无持续刷新需求。帧率无法代表首帧延迟。</p>'))
     online = {'W0':matrix}
-    return html + device_network(builds) + device_profiles() + read_pairs() + device_sessions(online) + device_streams(online) + device_body() + device_quiet() + prefix_layout() + device_clicks() + independent_delivery() + directory_lookup() + device_images() + device_startup() + device_node() + device_path(), online
+    return html + device_network(builds) + device_profiles() + device_lab() + read_pairs() + device_sessions(online) + device_streams(online) + device_body() + device_quiet() + prefix_layout() + device_clicks() + independent_delivery() + directory_lookup() + rollout_reads() + device_images() + device_startup() + device_node() + device_path(), online
 
 
 def main():

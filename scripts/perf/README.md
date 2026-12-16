@@ -268,3 +268,9 @@ QUIET1 到 END 字段依次为序号、前缀完整且禁止整答复制、首�
 ### 网关历史长行
 
 从当前版本取 `scripts/perf/rollout.py`，在包含对应版本 bridge/ 和空 .tmp/ 的两份隔离导出中分别运行。仅使用临时合成历史，逐轮核对输入时间与最近一轮完整字节。输出 member-rollout-before.jsonl 和 member-rollout-after.jsonl。每个大小各 20 次，进程内输入时间缓存逐次清空，不清除系统页缓存。同时重跑目录竞争，长行优化版本的结果另存为 member-directory-linear.jsonl。
+
+### 后续网关和同包复核
+
+用相同的 Skill 普通包复测 3f0bba79 与 a8ee337a，阶段为 previous、linear，label 为 hpl。每次核实独立会话的两个已受理记录、两份终稿和空输入，详细档记录三次回前台后关闭并清空，前后各四批。整页 36303 字节、成员 1349 字节仅用于本次固定数据。响应大小发生变化时先检查范围再分类。报告同时显示订阅首字节，不能把并发请求的耗时相加。长行本机夹具用后端环境执行 `python3 -B scripts/perf/rollout.py`，按版本保存为 member-rollout-before.jsonl、member-rollout-after.jsonl。另以 directory.py 采集 member-directory-linear.jsonl。
+
+项目已安装 harmony-perf-lab 时，可按该工具说明在独立测试页运行矩阵。确认已恢复普通包、测量入口消失、诊断关闭、两条固定终稿和原受理账本未变、编辑器空闲后，在 matepad-wifi/restored.jsonl 增加一行，after 为运行号，controlsRemoved、disabled、editor 为实际检查的布尔值。执行 `python3 -B scripts/perf/import_lab.py "$d" "$run" "$gateway"`，依次指定证据目录、16 位运行号与核实过的 8 位网关提交号。只接受单次完整采集，复用采集器的白名单重新解析所有数字行。重复导入相同结果不增加样本。未完成、重试与失败记录留在对应本机工具报告，不能用成功样本代替。该矩阵只验证同一包中独立与复用连接的三次身份读取。
