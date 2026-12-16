@@ -1202,7 +1202,7 @@ export struct NativeReadingPage {
       // The gateway version describes the upstream turn. A missing local
       // chunk can finish under that same version, even after a manual retry.
       if (!this.side && !result.liveLabel && (proof.sourceVersion !== result.sourceVersion ||
-          (sameReader && proof.page.rows.some((old: ReadingRow) => old.truncated &&
+          (sameReader && proof.page?.rows.some((old: ReadingRow) => old.truncated &&
             (old.originalQuestion || (old.role === 'assistant' && old.phase === 'final_answer')) &&
             page.rows.some((fresh: ReadingRow) => !fresh.truncated && fresh.key === old.key &&
               fresh.version === old.version && fresh.role === old.role && fresh.turn === old.turn))))) {
