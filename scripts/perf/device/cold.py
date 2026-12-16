@@ -5,6 +5,7 @@ import argparse
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('project', type=Path)
 parser.add_argument('--window', choices=['normal','prepare'], help='time from WindowStage, optionally preopen S3')
+parser.add_argument('--start-timeout', action='store_true', help='replace only the first silent node start with a timeout')
 args = parser.parse_args()
 project = args.project.resolve()
 ets = project / 'entry/src/main/ets'
@@ -23,6 +24,27 @@ def patch(path, before, after):
 
 
 index = 'pages/Index'
+if args.start_timeout:
+    if args.window:
+        parser.error('use a separate export for the timeout trial')
+    network = 'services/PrivateNetwork'
+    # Never start the real first node or change its actual status. The normal
+    # retry must establish its own connection and verify the original account.
+    patch(network, 'export class PrivateNetwork {',
+          'export class PrivateNetwork {\n  private simulateFirst: boolean = true;')
+    patch(network, "      let status = '';",
+          "      let status = '';\n      let simulatedPolls = 0;")
+    patch(network, '        status = native.privateNet(input);', """        if (this.simulateFirst && retryCold) {
+          this.simulateFirst = false;
+          simulatedPolls = 4;
+          status = 'starting';
+        } else { status = native.privateNet(input); }""")
+    patch(network, "        status = native.privateNet('status');", """        if (simulatedPolls > 0) {
+          simulatedPolls--;
+          status = simulatedPolls === 0 ? 'timeout' : 'starting';
+        } else { status = native.privateNet('status'); }""")
+    raise SystemExit(0)
+
 local = 'services/StartupReading'
 markers = ['库已打开','取绑定开始','取绑定结束','等待绑定结束','凭据核对结束','启动查询开始','启动查询结束',
            '解析快照结束','建立页面结束','候选回调结束']

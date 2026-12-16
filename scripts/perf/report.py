@@ -1429,12 +1429,12 @@ def device_lab():
     if not data:
         return ''
     summary, versions = [], []
-    for run in data:
+    for series, run in enumerate(data,1):
         gateway, normal, measured = run['gateway'], run['normal'], run['measured']
         if not re.fullmatch('[0-9a-f]{8}', gateway) or not all(
                 re.fullmatch('[0-9a-f]{64}', d) for d in (normal, measured)):
             raise ValueError('invalid matrix build')
-        versions.append([gateway,normal,measured,'已核实' if run['verified'] is True else '未核实'])
+        versions.append([series,gateway,normal,measured,'已核实' if run['verified'] is True else '未核实'])
         for index in range(8):
             pairs, failures, pending = [], 0, 0
             for batch in run['records']:
@@ -1453,12 +1453,12 @@ def device_lab():
             right = numeric([b for a,b in pairs])
             if len(left)!=len(pairs) or len(right)!=len(pairs) or pending<len(pairs):
                 raise ValueError('invalid matrix timing')
-            summary.append([gateway,'S'+str(index) if index else 'W0',len(pairs),failures,pending-len(pairs),
+            summary.append([series,gateway,'S'+str(index) if index else 'W0',len(pairs),failures,pending-len(pairs),
                             median(left) if left else '—',median(right) if right else '—',
                             median(a-b for a,b in pairs) if pairs else '—',pct(left),pct(right)])
     return ('<h3>鸿蒙性能回归 · 八档连续读取</h3>'+
-            table('网关|普通包 SHA-256|测量包 SHA-256|安装恢复及原测试终稿',versions)+
-            table('网关|档位|成功对|失败组|缺对|新建中位|复用中位|配对节省中位|新建 P95|复用 P95',summary)+
+            table('轮次|网关|普通包 SHA-256|测量包 SHA-256|安装恢复及原测试终稿',versions)+
+            table('轮次|网关|档位|成功对|失败组|缺对|新建中位|复用中位|配对节省中位|新建 P95|复用 P95',summary)+
             '<p>同一测量包内交替执行三次身份读取，单位毫秒。先后夹测 W0，S1 至 S7 为专用连接模拟。'
             '两次 W0 合并显示。工具不测发送、业务正文、绘制或实际中继。不能将同包策略差异解释为版本收益。</p>')
 
@@ -1626,6 +1626,78 @@ def device_cold_path():
     return ''.join(result)
 
 
+def startup_timeout():
+    data = rows('matepad-wifi/timeout-cold')
+    if not data:
+        return ''
+    tag = 'lab35'
+    digest = (root/('hap-'+tag)).read_text().strip()
+    revision = (root/('revision-'+tag)).read_text().strip()
+    if not re.fullmatch('[a-f0-9]{64}',digest) or not re.fullmatch('[a-f0-9]{40}',revision):
+        raise ValueError('invalid timeout trial build')
+    summary = []
+    for i,r in enumerate(data):
+        if r['label']!=tag or type(r['iteration']) is not int or r['iteration']!=i:
+            raise ValueError('invalid timeout trial')
+        times = [r.get(k) for k in ('节点启动','候选正文可见','节点启动超时','节点重新建立','发现节点就绪','原生身份核验')]
+        ok = (cold_verified(r) and all(type(t) is int and t>=0 for t in times) and
+              times[1]<times[2]<=times[3]<times[4]<times[5] and times[0]<times[2])
+        summary.append([i+1,'通过' if ok else '未核实',*[t if type(t) is int else '—' for t in times],
+                        times[-1]-times[3] if ok else '—'])
+    return ('<h3>真机静默启动超时注入 · '+tag+' · '+revision[:8]+'</h3>'+
+            '<p>测量包 SHA-256　<code>'+digest+'</code>。首个节点启动替换为四轮等待和一次超时。'
+            '随后使用真实私网、原绑定和两轮固定短答。仅验证恢复路径，不模拟 30 秒实际等待，无法推定自然失败原因。</p>'+
+            table('轮次|核对|开始 ms|本机正文|注入超时|重建|节点就绪|身份|重建至身份',summary))
+
+
+def cold_verified(row):
+    return all(row.get(k) is True for k in ('changed','confirmed','disabled'))
+
+
+def final_cold(tag):
+    data = [r for r in rows('matepad-wifi/final-cold') if r['label']==tag]
+    if not data:
+        return ''
+    if any(type(r['iteration']) is not int or r['iteration'] != i for i,r in enumerate(data)):
+        raise ValueError('duplicate or missing cold trial')
+    good = [r for r in data if cold_verified(r)]
+    offline = {r['iteration'] for r in data if r.get('offline') is True}
+    retries = [r for r in rows('matepad-wifi/retry-cold') if r['label']==tag]
+    recovered = set()
+    for r in retries:
+        i = r['iteration']
+        if (type(i) is not int or i not in offline or i in recovered or
+                type(r['upper_ms']) is not int or r['upper_ms']<0 or type(r['recovered']) is not bool):
+            raise ValueError('invalid retry observation')
+        if r['recovered']:
+            recovered.add(i)
+    summary = []
+    local = ['归档就绪','本机候选就绪','候选正文可见']
+    for key in local+['尝试连接电脑','发现节点就绪','原生身份核验','目录数据就绪','在线页已核对']:
+        times = [r[key] for r in good if (key in local or r['iteration'] not in offline)
+                 and type(r.get(key)) is int and r[key]>=0]
+        summary.append([key,len(times),len(data)-len(times),min(times,default='—'),
+                        median(times) if times else '—',pct(times),max(times,default='—')])
+    launches = [r for r in rows('matepad-wifi/launch') if r['label']==tag]
+    late = numeric([r['observed_ms'] for r in launches if r['idle'] is False])
+    recovery = [[i+1,'是' if data[i].get('changed') is True else '未核实',
+                 data[i]['候选正文可见'] if type(data[i].get('候选正文可见')) is int else '—',
+                 '已恢复' if i in recovered else '未确认',
+                 ' / '.join(fmt(r['upper_ms']) for r in retries if r['iteration']==i) or '—']
+                for i in sorted(offline)]
+    return ('<h3>普通包固定两轮短答 · '+escape(tag)+'</h3>'+
+            '<p>独立冷启动组共 '+str(len(data))+' 次，其中 '+str(len(good))+' 次确认进程更换、两轮问答匹配、编辑器空闲和诊断关闭。'
+            '逐次保数据覆盖后从原生页面初始化计时，正文取首个有文字的消息行进入可见区，未包含进程创建、桌面点击或物理显示。'
+            '目录与在线页从各自请求起点计时。与逐次列表有重叠，不相加。</p>'+
+            table('阶段|有记录|未核实或缺失|最小 ms|中位 ms|P95 ms|最大 ms',summary)+
+            '<p>首次停在离线页 '+str(len(offline))+' 次。手动重新连接后确认恢复 '+str(len(recovered))+
+            ' 次。重试不计入首次联网分布，未核实进程更换的记录仅单列。</p>'+
+            (table('第几次|进程变化已核实|本机正文 ms|手动重连|编辑器轮询上界 ms',recovery) if recovery else '')+
+            '<p>该版本另按无线调试轮询编辑器，含其他实验恢复普通包时的启动。共 '+str(len(launches))+
+            ' 次启动，第一轮轮询未见编辑器 '+str(len(late))+' 次，最长首轮未见时长 '+fmt(max(late,default='—'))+
+            ' ms。后续延长观察恢复也保留原记录。编辑器可见不能证明已受理。</p>')
+
+
 def device_results(tag):
     """Summarize only recognized builds and numeric observations from the device."""
     base = 'matepad-wifi/'
@@ -1636,13 +1708,17 @@ def device_results(tag):
     sp = rows(base+'smartperf')
     if not installs:
         return '<p>未提供设备安装证据。</p>', {}
-    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', 'cand17', 'cand18', 'cand20', 'cand21', 'cand22', 'cand23', 'cand24', 'cand25', 'cand26', tag]))
+    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', 'cand17', 'cand18', 'cand20', 'cand21', 'cand22', 'cand23', 'cand24', 'cand25', 'cand26', 'cand27', tag]))
     startup, wake, health, matrix = [], [], [], {}
     def samples(data, label):
         return [r for r in data if r.get('label') == label]
     def summary(v):
         return f'{fmt(median(v))} / {fmt(pct(v))}' if v else '—'
     def cold_samples(label):
+        fixed = samples(rows(base+'final-cold'),label)
+        if fixed:
+            return [(r.get('候选正文可见'),type(r.get('候选正文可见')) is int and
+                     r['候选正文可见']>=0 and cold_verified(r)) for r in fixed]
         timed = []
         for r in samples(stages, label):
             if r['phase'] != 'cold':
@@ -1682,7 +1758,7 @@ def device_results(tag):
         good = [numeric([n for n,ok in g if ok is True]) for g in groups]
         lost = [len(g)-len(v) for g,v in zip(groups,good)]
         matrix[op]=[' / '.join(str(len(g)) for g in groups),*map(summary,good),unit,
-                    ' / '.join(map(str,lost)), '有失败' if any(lost) else '已采样']
+                    ' / '.join(map(str,lost)), '有失败' if any(lost) else '已采样' if all(groups) else '单侧采样']
     gateway = root/base/'gateway.json'
     verified = gateway.is_file() and json.loads(gateway.read_text()) == dict(
         owned=True,serve443=True,funnel=False,temporaryOnly=True,instanceChanged=True,healthy=True,sameSocket=True)
@@ -1705,6 +1781,7 @@ def device_results(tag):
     html = ('<p>无线 HDC · HarmonyOS 7.0 · 60 Hz。base 和 cand10 在原网关上测量。'+
             ('随后核对临时侧聊并重启，健康和转发目标通过复核。后续包使用新网关。' if verified else '未确认网关重启。')+
             '冷启动逐次列出，汇总只计有候选可见记录的启动，单位为毫秒。目录、在线页分别从各自发起时计时。工作会话随测量变化，不能把差异直接归因于包版本。</p>'+
+            ''.join(final_cold(label) for label in builds)+startup_timeout()+
             table('包与次序|同签名保留安装|归档就绪|候选就绪|本机正文可见|节点就绪|身份|目录|在线页',startup)+cold_summary+device_cold_path()+window_comparison()+
             '<h3>连续回前台</h3>'+table('包|尝试|同进程|输入框出现|未出现|成功 P50 / P95 ms|最长失败观察 ms',wake)+
             '<p>Home 后等待 1.8 秒，启动原应用。定时读取控件树，计时包含无线调试开销。输入框存在不能证明允许发送。'
