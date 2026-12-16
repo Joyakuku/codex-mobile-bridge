@@ -85,3 +85,39 @@ patch(page,"          Text('本次保留最近", """          Flex({ wrap: FlexW
             })
           }.width('100%')
           Text('本次保留最近""")
+
+# Optional matched comparisons on the real transport. Keep changes out of
+# regular builds and never direct a real workspace request through a lab link.
+if sys.argv[2:] == ['--pairs']:
+    http = entry/'ets/services/GatewayHttp.ets'
+    lab = entry/'ets/services/NetworkLab.ets'
+    patch(http,'  private timeout: number;', '''  probeProxy: string = '';
+  probeHandshakes: number = 0;
+  probeBytes: number = 0;
+  private timeout: number;''')
+    patch(http,'    const proxy = PrivateNetwork.endpoint(base);',r'''    const normal = PrivateNetwork.endpoint(base);
+    if (this.probeProxy && (path !== '/api/auth' || body !== undefined || consume ||
+        !/^http:\/\/127\.0\.0\.1:[0-9]{4,5}$/.test(this.probeProxy))) { throw new Error('closed'); }
+    const proxy = this.probeProxy || normal;''')
+    patch(http,'collectTimeInfo: detail,','collectTimeInfo: true,')
+    patch(http,'      status = response.statusCode;', '''      status = response.statusCode;
+      if (path === '/api/auth') {
+        this.probeBytes += bytes;
+        if (!response.timeInfo) { this.probeHandshakes = -1; }
+        else if (this.probeHandshakes >= 0 && response.timeInfo.tlsHandshakeTimeMs > 0) { this.probeHandshakes++; }
+      }''')
+    patch(lab,'import { rcp }', "import { GatewayHttp, GatewayReadBatch } from './GatewayHttp';\nimport { rcp }")
+    patch(lab,'  private alive:',(here/'ReadPairs.ets.in').read_text()+'  private alive:')
+    patch(lab,'this.alive = false; this.close();','this.alive = false; this.readClient?.cancel(); this.close();')
+    code = lab.read_text()
+    start = code.index("      const first = await this.sample('cold');")
+    end = code.index("      if (this.port) { this.lines.push('dials,",start)
+    patch(lab,code[start:end],'''      if (!index) {
+        if (await this.sample('cold') < 0) { throw new Error('closed'); }
+        for (let i = 0; i < 12; i++) {
+          if (!this.alive || !current() || await this.sample('warm') < 0) { throw new Error('closed'); }
+        }
+        this.close();
+      }
+      await this.compare(index);
+''')
