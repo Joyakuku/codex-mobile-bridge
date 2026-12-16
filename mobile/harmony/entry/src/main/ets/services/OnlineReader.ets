@@ -1,3 +1,4 @@
+import { ArchiveValue } from './ArchiveDatabase';
 import { SessionAction, BranchPoint, deletionMatches } from './SessionAction';
 import { util } from '@kit.ArkTS';
 import { Digest } from './Digest';
@@ -1787,18 +1788,44 @@ export class OnlineReader {
       if (this.readingImages.get(key) === transfer) { this.readingImages.delete(key); }
     }
   }
+  private async savedPreview(key: string, artifact: boolean, current: () => boolean): Promise<PreviewBytes | null> {
+    try {
+      const row = await this.archive.serial(() => this.archive.readPreview(this.account, this.base, key)) as ArchiveValue[] | null;
+      if (!current() || !row || typeof row[0] !== 'string' || typeof row[1] !== 'string' ||
+          !['image/png', 'image/jpeg', 'image/webp'].includes(row[1]) || !(row[2] instanceof Uint8Array)) { return null; }
+      const digest = await Digest.sha256(row[2]);
+      if (!current() || row[0] !== '"' + (artifact ? 'sha256-' : '') + digest + '"') { return null; }
+      return { tag: row[0], mime: row[1], data: row[2] };
+    } catch { return null; }
+  }
+  private async removePreview(key: string): Promise<void> {
+    if (!key) { return; }
+    await this.archive.serial(async () => {
+      await this.archive.db.run('DELETE FROM preview_cache WHERE key=?', [key]);
+      return null;
+    }).catch(() => {});
+  }
   private async readImage(proof: ReaderSnapshot, path: string, cookie: string, artifact: boolean,
     current: () => boolean, matches: () => Promise<boolean>, cacheKey: string,
     reads: GatewayReadBatch): Promise<PreviewBytes | null> {
     const limit = 8 * 1024 * 1024;
-    const stored = proof.temporary ? undefined : this.previews.get(cacheKey);
+    const memory = proof.temporary ? undefined : this.previews.get(cacheKey);
+    let diskKey = '';
+    if (!proof.temporary && !proof.sideParent && proof.verifiedSession && proof.draftGateway) {
+      try {
+        diskKey = await Digest.sha256(new util.TextEncoder().encodeInto(JSON.stringify(
+          ['image-v1', this.base, this.account.gateway, this.account.identity, cacheKey])));
+      } catch { /* An unavailable cache cannot prevent an authorized read. */ }
+    }
+    const stored = memory || (diskKey && current() ? await this.savedPreview(diskKey, artifact, current) : null);
+    if (!current() || (!proof.temporary && this.previews.get(cacheKey) !== memory)) { return null; }
     // Revalidate the actual resource, including access, even when the chat version is unchanged.
     const extra: Record<string, string> = {};
     if (artifact && !proof.temporary) { extra['X-Bridge-Preview'] = 'revalidate'; }
     if (stored) { extra['If-None-Match'] = stored.tag; }
     const response = await this.http.request(this.base, path, cookie, limit, undefined, undefined, extra,
       undefined, reads);
-    if (!current() || (!proof.temporary && this.previews.get(cacheKey) !== stored)) { return null; }
+    if (!current() || (!proof.temporary && this.previews.get(cacheKey) !== memory)) { return null; }
     const header = (name: string): string => {
       const key = Object.keys(response.headers).find((field: string) => field.toLowerCase() === name);
       return key ? String(response.headers[key]) : '';
@@ -1808,19 +1835,39 @@ export class OnlineReader {
       /(?:^|,)\s*private\s*(?:,|$)/.test(policy) && !policy.includes('no-store');
     let data = response.data, mime = header('content-type').toLowerCase();
     if (response.status === 304) {
-      if (!allowed || !stored || tag !== stored.tag || data.length || this.previews.get(cacheKey) !== stored) {
-        this.previews.delete(cacheKey); return null;
+      if (!allowed || !stored || tag !== stored.tag || data.length || this.previews.get(cacheKey) !== memory) {
+        this.previews.delete(cacheKey); await this.removePreview(diskKey); return null;
       }
       data = stored.data; mime = stored.mime;
     } else {
-      if (!proof.temporary && (response.status !== 200 || !allowed)) { this.previews.delete(cacheKey); }
+      if (!proof.temporary && (response.status !== 200 || !allowed)) {
+        this.previews.delete(cacheKey); await this.removePreview(diskKey);
+      }
       if (response.status !== 200 || !data.length || data.length > limit ||
           !['image/png', 'image/jpeg', 'image/webp'].includes(mime)) { return null; }
     }
     if (!await matches() || !await this.bound() || !current()) { return null; }
     const image: PreviewBytes = { tag: tag, mime: mime, data: data };
     if (allowed) {
-      if (this.previews.get(cacheKey) !== stored) { return null; }
+      if (this.previews.get(cacheKey) !== memory) { return null; }
+      if (diskKey && response.status === 200) {
+        try {
+          const digest = await Digest.sha256(data);
+          if (tag === '"' + (artifact ? 'sha256-' : '') + digest + '"' && current()) {
+            await this.archive.serial(async () => {
+              await this.archive.keepPreview(this.account, this.base, diskKey, tag, mime, data, current);
+              return null;
+            });
+          } else { await this.removePreview(diskKey); }
+        } catch { /* Storage pressure must not hide a validated network image. */ }
+      } else if (diskKey && !memory) {
+        await this.archive.serial(async () => {
+          if (current()) { await this.archive.db.run('UPDATE preview_cache SET used=? WHERE key=? AND tag=?',
+            [Date.now(), diskKey, tag]); }
+          return null;
+        }).catch(() => {});
+      }
+      if (!current() || this.previews.get(cacheKey) !== memory) { return null; }
       this.previews.delete(cacheKey);
       this.previews.set(cacheKey, image);
       let used = 0;

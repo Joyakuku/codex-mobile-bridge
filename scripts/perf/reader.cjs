@@ -4,7 +4,7 @@ const {readFileSync}=require('node:fs');
 const {join}=require('node:path');
 const {stripTypeScriptTypes}=require('node:module');
 const {createContext,runInContext}=require('node:vm');
-const {randomUUID}=require('node:crypto');
+const {randomUUID,createHash}=require('node:crypto');
 const root='mobile/harmony/entry/src/main/ets';
 const base='fixture',id='00000000-0000-4000-8000-000000000001';
 const account='c'.repeat(64),session=JSON.stringify(['codex','local',id]);
@@ -16,7 +16,7 @@ const page={version:'page',sourceVersion:'f'.repeat(24),meta,index:rows,rows,has
 const catalog={sessions:[meta],complete:true,remoteHosts:[],unavailableHosts:[]};
 function load(dir){
   const read=path=>readFileSync(join(dir,root,path+'.ets'),'utf8').replace(/^import .*;$/gm,'').replaceAll('export ','');
-  const env=createContext({Uint8Array,Promise,util:{generateRandomUUID:randomUUID,TextEncoder:class{
+  const env=createContext({Uint8Array,Promise,Digest:{sha256:async data=>createHash('sha256').update(data).digest('hex')},util:{generateRandomUUID:randomUUID,TextEncoder:class{
     encodeInto(text){return Buffer.from(text);}
   }},DeviceBinding:{cookies:()=>'fixture',load:async()=>({name:'fixture',token:'fixture'}),credential:()=>({token:'fixture'})},
     childId:/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/,GatewayHttp:class{cancel(){} static begin(){return undefined;}}});

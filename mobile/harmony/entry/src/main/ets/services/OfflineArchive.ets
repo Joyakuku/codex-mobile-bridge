@@ -28,12 +28,15 @@ export class OfflineArchive {
     // object names once and still run the column migrations on every open.
     const existing = new Set<string>();
     try {
-      const objects = await this.db.rows("SELECT type,name FROM sqlite_master WHERE type IN ('table','index') LIMIT 256");
+      const objects = await this.db.rows("SELECT type,name FROM sqlite_master WHERE type IN ('table','index','trigger') LIMIT 256");
       for (const row of objects) { existing.add(String(row[0]) + ':' + String(row[1])); }
     } catch { /* Fall through to the idempotent DDL on older stores. */ }
     for (const sql of [
       'CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY,gateway TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,status TEXT NOT NULL,epoch INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0,UNIQUE(gateway,identity))',
       'CREATE TABLE IF NOT EXISTS routes(address TEXT PRIMARY KEY,account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE)',
+      'CREATE TABLE IF NOT EXISTS preview_cache(key TEXT PRIMARY KEY,address TEXT NOT NULL REFERENCES routes(address) ON DELETE CASCADE,account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,epoch INTEGER NOT NULL,revision TEXT NOT NULL,tag TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,used INTEGER NOT NULL)',
+      'CREATE TABLE IF NOT EXISTS preview_blocks(key TEXT NOT NULL REFERENCES preview_cache(key) ON DELETE CASCADE,part INTEGER NOT NULL,data BLOB NOT NULL,PRIMARY KEY(key,part))',
+      "CREATE TRIGGER IF NOT EXISTS preview_retire AFTER UPDATE OF status,epoch,revision ON accounts WHEN NEW.status<>'valid' OR OLD.epoch<>NEW.epoch OR OLD.revision<>NEW.revision BEGIN DELETE FROM preview_cache WHERE account=OLD.id; END",
       'CREATE TABLE IF NOT EXISTS launch_pages(address TEXT PRIMARY KEY REFERENCES routes(address) ON DELETE CASCADE,account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,epoch INTEGER NOT NULL,revision TEXT NOT NULL,synced INTEGER NOT NULL,content TEXT NOT NULL)',
       'CREATE TABLE IF NOT EXISTS startup_preferences(address TEXT PRIMARY KEY REFERENCES routes(address) ON DELETE CASCADE,account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,epoch INTEGER NOT NULL,format INTEGER NOT NULL,mode TEXT NOT NULL)',
       'CREATE TABLE IF NOT EXISTS sessions(account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,id TEXT NOT NULL,title TEXT NOT NULL,synced INTEGER NOT NULL,complete INTEGER NOT NULL,epoch INTEGER NOT NULL,PRIMARY KEY(account,id))',
@@ -54,7 +57,7 @@ export class OfflineArchive {
       'CREATE TABLE IF NOT EXISTS creation_receipts(account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,entry TEXT NOT NULL,host TEXT NOT NULL,attempt TEXT NOT NULL,PRIMARY KEY(account,entry,host))',
       'CREATE TABLE IF NOT EXISTS appearance(account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,content TEXT NOT NULL)'
     ]) {
-      const match = /^CREATE (TABLE|INDEX) IF NOT EXISTS ([a-z_]+)(?:\(| ON )/.exec(sql);
+      const match = /^CREATE (TABLE|INDEX|TRIGGER) IF NOT EXISTS ([a-z_]+)(?:\(| ON | AFTER )/.exec(sql);
       if (!match || !existing.has(match[1].toLowerCase() + ':' + match[2])) { await this.db.run(sql); }
     }
     const recordColumns = await this.db.rows('PRAGMA table_info(records)');
@@ -70,6 +73,59 @@ export class OfflineArchive {
     if (!partColumns.some(row => row[1] === 'next_offset')) { await this.db.run('ALTER TABLE parts ADD COLUMN next_offset INTEGER DEFAULT -2'); }
   }
 
+  // Only disposable, encrypted previews participate in this budget.
+  // Keep blocks below the native result set's per-row size limit.
+  private static readonly previewBlock: number = 256 * 1024;
+  private static readonly previewBudget: number = 64 * 1024 * 1024;
+  private static readonly previewCount: number = 256;
+  async readPreview(account: ArchiveAccount, address: string, key: string): Promise<ArchiveValue[] | null> {
+    const meta = await this.db.rows('SELECT p.tag,p.mime,p.size FROM preview_cache p ' +
+      'JOIN routes r ON r.address=p.address AND r.account=p.account JOIN accounts a ON a.id=r.account ' +
+      "WHERE p.key=? AND p.address=? AND p.account=? AND a.status='valid' AND a.gateway=? AND a.identity=? " +
+      'AND p.epoch=a.epoch AND p.revision=CAST(a.revision AS TEXT) AND p.epoch=? AND p.revision=?',
+      [key, address, account.id, account.gateway, account.identity, account.epoch, account.revision]);
+    if (meta.length !== 1) { return null; }
+    const size = meta[0][2] as number, block = OfflineArchive.previewBlock;
+    if (!Number.isSafeInteger(size) || size < 1 || size > 8 * 1024 * 1024) { return null; }
+    const rows = await this.db.rows('SELECT part,CASE WHEN length(data)<=? THEN data END FROM preview_blocks ' +
+      'WHERE key=? ORDER BY part LIMIT 33', [block, key]);
+    if (rows.length !== Math.ceil(size / block)) { return null; }
+    const data = new Uint8Array(size);
+    for (let i = 0; i < rows.length; i++) {
+      const bytes = rows[i][1];
+      if (rows[i][0] !== i || !(bytes instanceof Uint8Array) ||
+          bytes.length !== Math.min(block, size - i * block)) { return null; }
+      data.set(bytes, i * block);
+    }
+    return [meta[0][0], meta[0][1], data];
+  }
+  async keepPreview(account: ArchiveAccount, address: string, key: string, tag: string, mime: string,
+    data: Uint8Array, current: () => boolean): Promise<void> {
+    if (!current() || !data.length || data.length > 8 * 1024 * 1024) { return; }
+    const owner = await this.forAddress(address);
+    if (!owner || owner.status !== 'valid' || owner.epoch !== account.epoch || owner.revision !== account.revision ||
+        owner.id !== account.id || owner.identity !== account.identity || owner.gateway !== account.gateway || !current()) { return; }
+    await this.transaction(async () => {
+      await this.db.run('INSERT OR REPLACE INTO preview_cache(key,address,account,epoch,revision,tag,mime,size,used) ' +
+        'VALUES(?,?,?,?,?,?,?,?,?)', [key, address, account.id, account.epoch, account.revision, tag, mime, data.length, Date.now()]);
+      const block = OfflineArchive.previewBlock;
+      for (let offset = 0; offset < data.length; offset += block) {
+        if (!current()) { throw new Error('图片已关闭'); }
+        await this.db.run('INSERT INTO preview_blocks(key,part,data) VALUES(?,?,?)',
+          [key, offset / block, data.slice(offset, offset + block)]);
+      }
+      const order = await this.db.rows('SELECT key,size FROM preview_cache ORDER BY used DESC,rowid DESC');
+      let total = 0;
+      for (let i = 0; i < order.length; i++) {
+        const size = order[i][1] as number;
+        if (i >= OfflineArchive.previewCount || !Number.isSafeInteger(size) || size < 1 ||
+            total + size > OfflineArchive.previewBudget) {
+          await this.db.run('DELETE FROM preview_cache WHERE key=?', [order[i][0]]);
+        } else { total += size; }
+      }
+      if (!current()) { throw new Error('图片已关闭'); }
+    });
+  }
   async serial(work: () => Promise<Object | null>): Promise<Object | null> {
     const operation = this.tail.then(work); this.tail = operation.then(() => {}, () => {}); return operation;
   }

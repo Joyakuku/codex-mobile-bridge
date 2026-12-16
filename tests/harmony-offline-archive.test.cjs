@@ -6658,3 +6658,74 @@ test('A02 existing encrypted archive skips redundant DDL and reads a bound launc
   assert.equal(await load(),null);
  }finally{f.close();}
 });
+
+test('A12 persistent preview requires matching bytes, a live grant and a conditional response after reopening',async()=>{
+ const f=await fixture();
+ try{
+  const {reader,wire,respond,target,auth}=snapshotFixture(f);
+  wire.sourceVersion='a'.repeat(24);auth.draftIdentity='f'.repeat(64);
+  wire.rows[0].attachments=[{type:'toolImage',desktopId:'d'.repeat(64),name:'fixture.png'}];
+  const proof=await reader.recent(target()),row=proof.page.rows[0];
+  let bytes=crypto.randomBytes(600001),policy='private, immutable',full=0,hits=0;
+  const show=async()=>{
+   reader.previews.clear();
+   const child=reader.projectReader();
+   child.http.json=async(...args)=>args[1].includes('mode=watch')?{version:wire.sourceVersion}:respond(...args);
+   child.http.request=async(_base,_path,_cookie,_limit,_consume,_body,headers)=>{
+    const tag='"'+crypto.createHash('sha256').update(bytes).digest('hex')+'"';
+    const hit=headers?.['If-None-Match']===tag;
+    if(hit)hits++;else full++;
+    return {status:hit?304:200,headers:{'Content-Type':'image/png',ETag:tag,'Cache-Control':policy},data:hit?new Uint8Array():new Uint8Array(bytes)};
+   };
+   return child.previewImage(proof,row,0);
+  };
+  const count=()=>f.sql.prepare('SELECT count(*) n FROM preview_blocks').get().n;
+  assert(bytes.equals(await show()));assert.equal(count(),3);
+  await f.archive.init();assert(bytes.equals(await show()));assert.deepEqual([full,hits],[1,1]);
+  f.sql.exec('UPDATE preview_blocks SET data=zeroblob(length(data)) WHERE part=1');
+  assert(bytes.equals(await show()));assert.equal(full,2);
+  f.sql.exec('DELETE FROM preview_blocks WHERE part=1');
+  assert(bytes.equals(await show()));assert.equal(full,3);
+  bytes=crypto.randomBytes(120);
+  assert(bytes.equals(await show()));assert.equal(count(),1);assert.equal(full,4);
+  const priorIdentity=auth.sessionSync.identity;
+  auth.sessionSync.identity='gone';assert.equal(await show(),null);assert.deepEqual([full,hits],[4,1]);
+  auth.sessionSync.identity=priorIdentity;
+  policy='private, no-store';assert.equal(await show(),null);assert.equal(count(),0);
+  assert(bytes.equals(await show()));assert.equal(count(),0);
+  policy='private, immutable';assert(bytes.equals(await show()));assert.equal(count(),1);
+  await f.archive.status(f.account,'revoked');assert.equal(count(),0);assert.equal(await show(),null);
+ }finally{f.close();}
+});
+
+test('A12 cache migrations and rollback keep user records, bound eviction and roll back partial image writes',async()=>{
+ const f=await fixture();
+ try{
+  const base='https://gateway.example.ts.net';
+  await f.merge({turns:[{id:'question',questionTime:12,messages:[message('one','preserve',0)]}]});
+  await f.archive.composer(f.account,'composerWrite',{sessionId:f.session,revision:0,value:{draft:{text:'draft'},outbox:[{id:'pending'}]}});
+  const intact=async()=>{
+   assert.equal((await f.archive.page(f.account,f.session,{})).rows[0].text,'preserve');
+   assert.equal((await f.archive.composer(f.account,'composerRead',{sessionId:f.session})).value.outbox[0].id,'pending');
+   assert.equal(f.sql.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+   assert.deepEqual(f.sql.prepare('PRAGMA foreign_key_check').all(),[]);
+  };
+  const remove=()=>f.sql.exec('DROP TRIGGER preview_retire; DROP TABLE preview_blocks; DROP TABLE preview_cache');
+  remove();await intact();await f.archive.init();await f.archive.init();
+  const put=(key,n,active=()=>true)=>f.archive.keepPreview(f.account,base,key,'test','image/png',new Uint8Array(n),active);
+  const get=key=>f.archive.readPreview(f.account,base,key);
+  await put('first',21);
+  let calls=0;await assert.rejects(put('first',600000,()=>++calls<4));
+  assert.equal((await get('first'))[2].length,21);
+  f.context.Archive.previewCount=3;f.context.Archive.previewBudget=70;
+  await put('second',25);await put('third',24);
+  f.sql.exec("UPDATE preview_cache SET used=0 WHERE key='second'");
+  await put('fourth',20);assert.equal(await get('second'),null);
+  assert(await get('first'));assert(await get('third'));assert(await get('fourth'));
+  await put('fifth',60);assert.equal(f.sql.prepare('SELECT SUM(size) n FROM preview_cache').get().n,60);
+  await intact();remove();await intact();await f.archive.init();
+  await put('last',10);await f.archive.clear(f.account,100,110);
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM preview_blocks').get().n,0);
+  await intact();
+ }finally{f.close();}
+});
