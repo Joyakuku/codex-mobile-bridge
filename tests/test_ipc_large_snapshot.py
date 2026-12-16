@@ -236,6 +236,13 @@ class FrameBudgetTests(unittest.TestCase):
                 with self.subTest(chunk=chunk, suffix=suffix), self.assertRaises(ValueError):
                     self.history_string(rb'\u4e2d\n\t' * 30 + suffix, chunk)
 
+    def test_isolated_escapes_do_not_rescan_long_plain_spans(self):
+        with patch('bridge.clients.codex.ipc_json._ESCAPE_RUN') as runs:
+            runs.match.return_value = None
+            value = self.history_string((rb'\n' + b'a' * 65536) * 4, 1048576)
+            self.assertEqual(value.slice(65535, 65539), 'aa\na')
+            runs.match.assert_not_called()
+
     def test_dense_newlines_do_not_seek_for_each_character(self):
         import io
         class CountWrites(io.BytesIO):

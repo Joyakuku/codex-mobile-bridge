@@ -170,7 +170,9 @@ class FrameReader:
                 return StoredString(parts[0], self.storage, offset, size, chars, digest.hexdigest(), index)
             if marker != b'\\':
                 raise ValueError('Unescaped JSON control character')
-            if retain and high_surrogate is None:
+            # Isolated line breaks otherwise scan up to 64 KiB twice.
+            if (retain and high_surrogate is None and
+                    self.buffer.find(b'\\', self.pos + 1, self.pos + 256) >= 0):
                 # Decode a bounded run in one pass and spool it with one write.
                 # The scalar path below owns incomplete escapes at recv edges.
                 start = self.pos - 1
