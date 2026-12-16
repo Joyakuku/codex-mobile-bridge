@@ -58,6 +58,7 @@ struct TaskOutput {
 
 @Component
 export struct ProjectPanel {
+  @Prop liveSideVersion: string = '';
   watchQueue: (proof: ReaderSnapshot, hint: (valid: boolean) => void) => () => void = () => () => {};
   journal: (proof: ReaderSnapshot, operation: string, attempt: string, previous: ArchiveObject | null,
     next: ArchiveObject | null) => Promise<string> = async () => '';
@@ -864,7 +865,7 @@ export struct ProjectPanel {
           .enabled(this.active === 'terminal').accessibilityLevel(this.active === 'terminal' ? 'auto' : 'no-hide-descendants')
       }
       if (this.sideMounted && this.sideReader && this.proof) {
-        SidePanel({ watchQueue: this.watchQueue, journal: this.journal, presented: this.active === 'side' && this.presented, reader: this.sideReader, root: this.proof, lifecycle: this.sideLifecycle, follow: this.followSide, sideTransfer: this.sideTransfer, editableRoot: this.editableRoot, bookmark: this.bookmark,
+        SidePanel({ liveSideVersion: this.liveSideVersion, watchQueue: this.watchQueue, journal: this.journal, presented: this.active === 'side' && this.presented, reader: this.sideReader, root: this.proof, lifecycle: this.sideLifecycle, follow: this.followSide, sideTransfer: this.sideTransfer, editableRoot: this.editableRoot, bookmark: this.bookmark,
           display: this.display,
           visible: () => this.active === 'side' && this.visible(), close: this.close, reject: this.reject,
           directoryAction: (mode, command) => this.setDirectoryAction(mode, command),

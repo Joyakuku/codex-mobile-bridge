@@ -274,12 +274,17 @@ export class NativeCommands {
             !!child || !!closeVersion)) { return 'blocked'; }
       const body: ArchiveObject = { 'action': action, 'account': fresh.draftAccount, 'version': fresh.sideVersion };
       const attempt = util.generateRandomUUID();
+      let previousChildren: SideThread[] = [];
       let temporaryRecord: CommandLedger | null = null;
       if (ending || temporary) {
         const list = await this.reader.sideDirectory(fresh);
-        const found = list?.items.find((item: SideThread) => item.temporary);
-        if (!list || list.denied || list.message || (ending ? !found || found.closeVersion !== closeVersion ||
-            new SessionTarget(found.session).id !== child : !!found)) { return 'blocked'; }
+        const found = list?.items.find((item: SideThread) => item.temporary &&
+          (!ending || new SessionTarget(item.session).id === child));
+        if (!list || list.denied || list.message || (ending ? !found || found.closeVersion !== closeVersion :
+            !!found && !list.multipleTemporary)) { return 'blocked'; }
+        if (temporary && list.multipleTemporary) {
+          body['newTemporary'] = true; previousChildren = list.items;
+        }
         if (ending && found) {
           const scope = new ReaderSnapshot();
           scope.sideParent = fresh.verifiedSession; scope.parentAccount = fresh.draftAccount;
@@ -298,6 +303,7 @@ export class NativeCommands {
       }), async (wire: ArchiveObject): Promise<string> => {
         const id = wire['id'] as string;
         if (wire['host'] !== parent.host || wire['parentId'] !== parent.id || !childId.test(id) || id === parent.id ||
+            previousChildren.some((item: SideThread) => new SessionTarget(item.session).id === id) ||
             (ending ? id !== child || wire['closed'] !== true : (wire['temporary'] ?? false) !== temporary)) { return 'unknown'; }
         if (temporaryRecord) {
           await temporaryRecord.change((record: ArchiveObject): boolean => {

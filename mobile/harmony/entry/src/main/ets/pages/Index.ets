@@ -138,6 +138,7 @@ struct Index {
   private sideKey: string = '';
   private sideHint: (changed: boolean) => void = () => {};
   private editableSession: string = '';
+  @State private liveSideVersion: string = '';
   private receiveHint: (changed: boolean) => void = () => {};
   private workspaceCurrent: () => boolean = () => false;
   private archiveDisplay: Record<string, string> = {};
@@ -710,7 +711,7 @@ struct Index {
     if (!key) { return; }
     if (key === this.sideKey) { this.sideKey = ''; this.sideHint = () => {}; }
     else if (key === this.followKey) {
-      this.followKey = ''; this.editableSession = ''; this.editorProof = null; this.receiveHint = () => {};
+      this.followKey = ''; this.editableSession = ''; this.liveSideVersion = ''; this.editorProof = null; this.receiveHint = () => {};
 
     }
     else { return; }
@@ -736,6 +737,10 @@ struct Index {
       (!initial.draftAccount || initial.draftAccount === fresh.draftAccount) &&
       (!initial.directory || initial.directory === fresh.directory) &&
       (!this.migrationHold || reader.isolatedDrafts) ? session : '';
+    // The first online snapshot may precede desktop attachment. Only publish
+    // the version from the same verified editor, never a cached page.
+    this.liveSideVersion = this.editableSession && fresh.sideChats && fresh.draftAccount === initial.draftAccount &&
+      fresh.draftGateway === initial.draftGateway && fresh.directory === initial.directory ? fresh.sideVersion : '';
   }
   private follow(session: string, changed: (valid: boolean) => void, side: boolean = false,
     proof?: ReaderSnapshot, attempt: string = '', child?: OnlineReader, unavailable?: () => void): () => void {
@@ -763,6 +768,7 @@ struct Index {
       this.editableSession = proof.canCompose && reader.allowsEditor() &&
         (!this.migrationHold || reader.isolatedDrafts && proof.binding && proof.page?.session === session &&
           !!proof.draftAccount && !!proof.draftGateway) ? session : '';
+      this.liveSideVersion = this.editableSession && proof.sideChats ? proof.sideVersion : '';
     }
     const listen = (): void => {
       if (!valid()) { return; }
@@ -778,7 +784,7 @@ struct Index {
         if (!live()) { return; }
         if (identityRejected) { this.rejectReader(); return; }
         if (denied && side) { this.stopFollowing(key); unavailable?.(); return; }
-        if (denied) { this.editableSession = ''; }
+        if (denied) { this.editableSession = ''; this.liveSideVersion = ''; }
         changed(false);
       }, () => report('原生订阅首帧'), report);
       this.streams.set(key, stream); stream.start();
@@ -1029,7 +1035,7 @@ struct Index {
           (this.startingChat && this.launchChat && !this.failure && !this.recordsOpen && !this.diagnostics && !this.choosingComputer)) {
         Column() {
           Column() {
-            WorkspacePage({ initialSession: this.initialSession, readingOnly: this.cover,
+            WorkspacePage({ liveSideVersion: this.liveSideVersion, initialSession: this.initialSession, readingOnly: this.cover,
               awaitingConnection: !this.workspaceOpen, launchOffline: this.launchOffline,
               connectionTap: () => {
                 if (this.workspaceOpen || !this.launchChat) { return; }

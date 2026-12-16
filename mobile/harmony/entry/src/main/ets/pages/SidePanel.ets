@@ -1,8 +1,9 @@
 import { SurfaceMessage } from './VisualFrame';
 import { Approval } from '../services/Approval';
 import { ArchiveObject } from '../services/OfflineArchive';
+import { SessionSubscription } from '../services/SessionSubscription';
 import { SideTransfer } from '../services/SideTransfer';
-import { OnlineReader, ReaderSnapshot, SessionTarget, SideThread } from '../services/OnlineReader';
+import { OnlineReader, ReaderSnapshot, SessionTarget, SideDirectory, SideThread } from '../services/OnlineReader';
 import { ProjectBookmark, SidePosition } from '../services/ProjectTools';
 import { NativeReadingPage } from './ReadingPage';
 import { ActionButton, ReadingAction } from './ActionButton';
@@ -58,7 +59,7 @@ export struct SidePanel {
   reader: OnlineReader | null = null;
   root: ReaderSnapshot | null = null;
   bookmark: ProjectBookmark = new ProjectBookmark();
-  @Prop presented: boolean = true;
+  @Prop @Watch('presentationChanged') presented: boolean = true;
   @Prop display: Record<string, string> = {};
   visible: () => boolean = () => false;
   close: () => void = () => {};
@@ -72,20 +73,30 @@ export struct SidePanel {
     visible: () => boolean) => Promise<string> = async () => 'blocked';
   @State @Watch('publishAction') changing: string = '';
   @State hasTemporary: boolean = false;
-  @State canManage: boolean = false;
+  @State multipleTemporary: boolean = false;
+  @State private endingSession: string = '';
+  @Prop liveSideVersion: string = '';
+  @State directoryVerified: boolean = false;
+  private canManage(): boolean {
+    return this.directoryVerified && !!this.liveSideVersion && !!this.root && this.editableRoot(this.root.verifiedSession);
+  }
   @State private options: string = '';
   @State private confirmedEnd: boolean = false;
   private available(): boolean {
-    return this.presented && this.canManage && !this.proof && !this.opening && !this.loading && !this.changing;
+    return this.presented && this.canManage() && !this.proof && !this.opening && !this.loading && !this.changing;
   }
   private chooseCreation(): void {
     if (!this.available() || !this.visible()) { return; }
-    if (this.hasTemporary) { this.manage('create'); return; }
     this.options = this.options === 'new' ? '' : 'new';
   }
   private creationChoice(temporary: boolean): void {
-    if (this.options !== 'new' || !this.available() || !this.visible() || this.hasTemporary) { return; }
+    if (this.options !== 'new' || !this.available() || !this.visible()) { return; }
     this.options = '';
+    if (temporary && this.hasTemporary && !this.multipleTemporary) {
+      const current = this.threads.temporary();
+      if (current) { this.open(current); }
+      return;
+    }
     this.manage(temporary ? 'create-temporary' : 'create');
   }
   private temporaryOptions(thread: SideThread): void {
@@ -100,28 +111,29 @@ export struct SidePanel {
     this.manage('end-temporary', thread);
   }
   private async manage(action: string, thread?: SideThread): Promise<void> {
-    const root = this.root, reader = this.reader, ticket = this.generation;
+    const root = this.root, reader = this.reader, ticket = this.generation, version = this.liveSideVersion;
     const ending = action === 'end-temporary', temporary = action === 'create-temporary';
-    const current = (): boolean => ticket === this.generation && this.visible() && !this.opening && !this.loading &&
+    const current = (): boolean => version === this.liveSideVersion && ticket === this.generation && this.presented && this.visible() && !this.opening && !this.loading &&
       this.reader === reader && !this.proof && this.root === root && !!root && this.editableRoot(root.verifiedSession);
-    if (!root || !reader || !root.sideVersion || this.changing || !this.canManage || !current() ||
-        (!ending && !temporary && action !== 'create') || (temporary && this.threads.temporary()) ||
+    if (!root || !reader || !version || this.changing || !this.canManage() || !current() ||
+        (!ending && !temporary && action !== 'create') || (temporary && this.hasTemporary && !this.multipleTemporary) ||
         (ending && (!thread?.temporary || !thread.closeVersion || this.threads.current(thread) !== thread))) { return; }
+    this.endingSession = ending ? thread?.session || '' : '';
     this.options = ''; this.confirmedEnd = false; this.changing = action; this.error = '';
     let outcome = 'blocked';
     try {
       const choice = await this.getUIContext().getPromptAction().showDialog({
-        title: ending ? '结束临时侧聊？' : temporary ? '新建临时侧聊？' : '新建侧聊？',
+        title: ending ? '结束临时侧聊？' : temporary ? '新建临时侧聊？' : '新建普通侧聊？',
         message: (ending ? thread?.title || '临时侧聊' : root.page?.title || '主聊') + '\n' + (ending ?
           '将清除这条临时侧聊的记录、附件和草稿。主聊不受影响。' :
           temporary ? '沿用主聊的工作目录和模型。结束或网关重启后，临时记录会被清除。' :
-          '沿用主聊的工作目录和模型，单独保存聊天记录。'),
+          '沿用主聊的工作目录和模型。记录与电脑端共享，可在同一主聊的「摘要」中查看。'),
         buttons: [{ text: '取消', color: $r('app.color.accent') }, { text: ending ? '结束并清除' : '新建',
           color: ending ? $r('app.color.danger') : $r('app.color.accent') }] });
       if (choice.index !== 1 || !current()) { return; }
       const fresh = await reader.recent(root.verifiedSession, root.listOffset);
       if (!current()) { return; }
-      if (!fresh?.sideChats || !fresh.canCompose || fresh.denied || fresh.sideVersion !== root.sideVersion ||
+      if (!fresh?.sideChats || !fresh.canCompose || fresh.denied || fresh.sideVersion !== version ||
           fresh.verifiedSession !== root.verifiedSession || fresh.draftGateway !== root.draftGateway ||
           fresh.draftAccount !== root.draftAccount || fresh.directory !== root.directory) {
         this.error = '主聊设置或连接已变化，请重新打开主聊。'; return;
@@ -129,23 +141,23 @@ export struct SidePanel {
       if (temporary || ending) {
         const list = await reader.sideDirectory(fresh);
         if (!current()) { return; }
-        const found = list?.items.find((item: SideThread) => item.temporary);
+        const found = list?.items.find((item: SideThread) => item.temporary && (!ending || item.session === thread?.session));
         if (!list || list.message || list.denied || (ending ? !found || !thread ||
-            !thread.matches(found) || thread.closeVersion !== found.closeVersion : !!found)) {
+            !thread.matches(found) || thread.closeVersion !== found.closeVersion : !!found && !list.multipleTemporary)) {
           this.error = '临时侧聊已变化，请刷新列表。'; return;
         }
       }
       outcome = await this.lifecycle(fresh, action, thread ? new SessionTarget(thread.session).id : '',
         thread?.closeVersion || '', current);
     } catch { return; }
-    finally { if (ticket === this.generation) { this.changing = ''; } }
+    finally { if (ticket === this.generation) { this.changing = ''; this.endingSession = ''; this.refreshDirectory(); } }
     if (ticket !== this.generation) { return; }
     if (outcome === 'blocked') { this.error = '未执行，请核对连接和待确认消息。'; return; }
     await this.list();
     if (this.proof || this.error || this.root !== root || this.generation !== ticket + 1) { return; }
     if (outcome === 'unknown') { this.error = '结果待确认，请核对侧聊列表。未自动重试。'; return; }
     if (ending) {
-      this.confirmedEnd = outcome === 'closed' && !this.threads.temporary();
+      this.confirmedEnd = outcome === 'closed' && !!thread && !this.threads.findSession(thread.session, true);
       this.error = this.confirmedEnd ? '临时侧聊已结束。' : '请刷新并核对临时侧聊。';
       return;
     }
@@ -191,6 +203,71 @@ export struct SidePanel {
   @State error: string = '';
   directoryAction: (mode: string, command: () => void) => void = () => {};
   private attached: boolean = false;
+  private directoryStream: SessionSubscription | null = null;
+  private refreshReader: OnlineReader | null = null;
+  private refreshPending: boolean = false;
+  private directoryVisible(): boolean {
+    return this.attached && this.presented && this.visible() && !this.proof && !this.opening;
+  }
+  private stopDirectory(): void {
+    this.directoryStream?.cancel(); this.directoryStream = null;
+    this.refreshReader?.cancel(); this.refreshReader = null; this.refreshPending = false;
+  }
+  private presentationChanged(): void {
+    if (!this.presented) { this.stopDirectory(); return; }
+    if (!this.directoryVisible()) { return; }
+    if (this.loading || this.changing) { this.refreshPending = true; return; }
+    this.list();
+  }
+  private watchDirectory(): void {
+    const root = this.root, reader = this.reader;
+    if (!root || !reader || !this.directoryVisible() || !reader.allowsStream(root) || this.directoryStream) { return; }
+    const active = (): boolean => this.directoryVisible() && this.root === root && this.reader === reader &&
+      this.directoryStream === stream;
+    const stream: SessionSubscription = new SessionSubscription(reader, root, active, (valid: boolean) => {
+      if (!active() || !valid) { return; }
+      // The first frame also closes the gap between the read and subscription.
+      this.refreshPending = true; this.refreshDirectory();
+    }, (denied: boolean, rejected: boolean) => {
+      if (!active()) { return; }
+      this.stopDirectory();
+      if (rejected) { this.reject(); }
+      else if (denied) { this.directoryVerified = false; this.threads.replace([]); this.error = '请重新核对主聊连接'; }
+    }, () => {}, () => {}, true);
+    this.directoryStream = stream;
+    stream.start();
+  }
+  private showDirectory(result: SideDirectory): void {
+    this.threads.replace(result.items);
+    this.hasTemporary = !!this.threads.temporary();
+    this.multipleTemporary = result.multipleTemporary;
+    this.directoryVerified = !result.message;
+  }
+  private async refreshDirectory(): Promise<void> {
+    if (!this.refreshPending || !this.directoryVisible() || this.loading || this.changing ||
+        this.refreshReader || !this.reader || !this.root) { return; }
+    this.refreshPending = false;
+    const reader = this.reader.projectReader(), ticket = this.generation;
+    this.refreshReader = reader;
+    try {
+      const result = await reader.sideDirectory(this.root);
+      if (this.refreshReader !== reader || !this.directoryVisible() || ticket !== this.generation) { return; }
+      if (this.changing) { this.refreshPending = true; return; }
+      if (result?.identityRejected) { this.stopDirectory(); this.reject(); return; }
+      if (result?.denied) {
+        this.stopDirectory(); this.threads.replace([]); this.directoryVerified = false;
+        this.error = '无法核对主聊，请返回会话列表重新打开'; return;
+      }
+      if (!result || result.message) { this.error = '侧聊列表未更新，请刷新后重试'; return; }
+      if (this.error === '侧聊列表未更新，请刷新后重试') { this.error = ''; }
+      if (this.options !== 'new') { this.options = ''; }
+      this.showDirectory(result); this.watchDirectory();
+    } catch {
+      if (this.refreshReader === reader && ticket === this.generation) { this.error = '侧聊列表未更新，请刷新后重试'; }
+    } finally {
+      if (this.refreshReader === reader) { this.refreshReader = null; this.refreshDirectory(); }
+    }
+  }
   private publishAction(): void {
     if (!this.attached) { return; }
     const opening = this.opening, ticket = this.generation;
@@ -204,10 +281,10 @@ export struct SidePanel {
   aboutToAppear(): void {
     this.attached = true;
     this.registerBack(() => this.back());
-    this.list(true);
+    if (this.presented) { this.list(true); }
   }
   aboutToDisappear(): void {
-    this.attached = false; this.directoryAction('', () => {});
+    this.stopDirectory(); this.attached = false; this.directoryAction('', () => {});
     this.generation++; this.reader?.cancel(); this.child?.cancel(); this.child = null;
     this.registerBack(() => {});
   }
@@ -222,21 +299,20 @@ export struct SidePanel {
     this.bookmark.side = new SidePosition();
     this.options = ''; this.confirmedEnd = false;
     this.proof = null; this.opening = ''; this.error = reason;
-    if (reason) { this.canManage = false; this.hasTemporary = false; this.threads.replace([]); } else { this.list(); }
+    if (reason) { this.directoryVerified = false; this.hasTemporary = false; this.threads.replace([]); } else { this.list(); }
   }
   private async list(resume: boolean = false): Promise<void> {
     if (!this.reader || !this.root || this.loading || this.changing || this.opening || this.proof) { return; }
     const ticket = ++this.generation;
-    this.options = ''; this.confirmedEnd = false; this.loading = true; this.error = ''; this.canManage = false;
+    this.refreshReader?.cancel(); this.refreshReader = null; this.refreshPending = false;
+    this.options = ''; this.confirmedEnd = false; this.loading = true; this.error = ''; this.directoryVerified = false;
     try {
       const result = await this.reader.sideDirectory(this.root);
       if (ticket !== this.generation) { return; }
       this.threads.replace([]);
-      if (result?.identityRejected) { this.reject(); return; }
-      if (!result || result.denied) { this.error = '无法核对主聊，请返回会话列表重新打开'; return; }
-      this.threads.replace(result.items); this.error = result.message;
-      this.hasTemporary = !!this.threads.temporary();
-      this.canManage = !result.message && !!this.root.sideVersion && this.editableRoot(this.root.verifiedSession);
+      if (result?.identityRejected) { this.stopDirectory(); this.reject(); return; }
+      if (!result || result.denied) { this.stopDirectory(); this.error = '无法核对主聊，请返回会话列表重新打开'; return; }
+      this.showDirectory(result); this.error = result.message;
       const position = this.bookmark.side;
       if (resume && position.session && !result.message) {
         const thread = result.items.find((item: SideThread) => !item.archived && item.session === position.session &&
@@ -249,15 +325,17 @@ export struct SidePanel {
           this.error = position.temporary ? '原临时侧聊已失效，未重新创建。' : '原侧聊已变化，请重新选择。';
         }
       }
+      if (!result.message && ticket === this.generation) { this.watchDirectory(); }
     } catch {
       if (ticket === this.generation) { this.threads.replace([]); this.error = '无法读取侧聊，请刷新后重试'; }
-    } finally { if (ticket === this.generation) { this.loading = false; } }
+    } finally { if (ticket === this.generation) { this.loading = false; this.refreshDirectory(); } }
   }
   private async open(selected: SideThread, resume: boolean = false): Promise<void> {
     const thread = this.threads.current(selected);
     if (!this.visible() || !this.reader || !this.root || this.proof || this.opening || this.changing || this.loading ||
         !thread || thread.archived) { return; }
     const ticket = ++this.generation;
+    this.stopDirectory();
     this.options = ''; this.confirmedEnd = false; this.opening = thread.session; this.error = '';
     try {
       const child = this.reader.sideReader(this.root, thread);
@@ -286,7 +364,7 @@ export struct SidePanel {
     } finally {
       if (ticket === this.generation) {
         this.opening = '';
-        if (!this.proof) { this.child?.cancel(); this.child = null; }
+        if (!this.proof) { this.child?.cancel(); this.child = null; this.watchDirectory(); }
       }
     }
   }
@@ -320,7 +398,7 @@ export struct SidePanel {
               SurfaceMessage({ message: this.error, error: !this.confirmedEnd }).padding(PageMetrics.control)
             }
           }
-          if (this.canManage) {
+          if (this.canManage()) {
             ListItem() {
               Column() {
                 Button({ type: ButtonType.Normal }) {
@@ -331,18 +409,17 @@ export struct SidePanel {
                       '正在新建临时侧聊' : '新建侧聊').fontSize(TypeScale.body).lineHeight(TypeScale.bodyLine)
                       .fontWeight(TypeScale.bodyWeight).fontColor($r('app.color.accent'))
                       .wordBreak(WordBreak.BREAK_ALL).layoutWeight(1)
-                    if (!this.hasTemporary) {
-                      SymbolGlyph(this.options === 'new' ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
-                        .fontSize(TypeScale.inlineIcon).fontColor([$r('app.color.subtle')]).accessibilityLevel('no')
-                    }
+                    SymbolGlyph(this.options === 'new' ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+                      .fontSize(TypeScale.inlineIcon).fontColor([$r('app.color.subtle')]).accessibilityLevel('no')
                   }.width('100%')
                 }.width('100%').constraintSize({ minHeight: PageMetrics.touch }).padding(PageMetrics.control)
                   .backgroundColor(Color.Transparent).borderRadius(PageMetrics.corner).enabled(this.available())
-                  .accessibilityText(this.hasTemporary ? '新建侧聊' : this.options === 'new' ?
+                  .accessibilityText(this.options === 'new' ?
                     '收起新建侧聊选项' : '新建侧聊，选择保存方式').onClick(() => this.chooseCreation())
-                if (this.options === 'new' && !this.hasTemporary) {
-                  this.creationOption(false, '普通侧聊', '单独保存对话记录')
-                  this.creationOption(true, '临时侧聊', '结束或网关重启后清除记录')
+                if (this.options === 'new') {
+                  this.creationOption(false, '普通侧聊', '与电脑端共享，保留对话记录')
+                  this.creationOption(true, '临时侧聊', this.hasTemporary && !this.multipleTemporary ?
+                    '当前网关仅支持一条，打开已有临时侧聊' : '结束或网关重启后清除记录')
                 }
               }.width('100%')
             }
@@ -352,7 +429,7 @@ export struct SidePanel {
               Column({ space: PageMetrics.small }) {
                 Text('还没有侧聊').fontSize(TypeScale.body).lineHeight(TypeScale.bodyLine)
                   .fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
-                Text(this.canManage ? '侧聊沿用主聊的工作目录和模型，消息各自独立。' : '当前主聊仅可阅读。')
+                Text(this.canManage() ? '侧聊沿用主聊的工作目录和模型，消息各自独立。' : '当前主聊仅可阅读。')
                   .fontSize(TypeScale.note).lineHeight(TypeScale.noteLine).fontColor($r('app.color.subtle'))
                   .wordBreak(WordBreak.BREAK_ALL)
               }.width('100%').alignItems(HorizontalAlign.Start)
@@ -386,14 +463,14 @@ export struct SidePanel {
                       (thread.archived ? '，已归档' : this.opening === thread.session ? '，正在核对侧聊' : ''))
                     .enabled(!thread.archived && !this.loading && !this.opening && !this.changing)
                     .onClick(() => { this.open(thread); })
-                  if (this.canManage && thread.temporary && !thread.archived && thread.closeVersion) {
+                  if (this.canManage() && thread.temporary && !thread.archived && thread.closeVersion) {
                     ReadingAction({ label: this.options === thread.session ? '收起临时侧聊操作' : '临时侧聊操作',
                       icon: this.options === thread.session ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'), available: this.available(),
                       action: () => this.temporaryOptions(thread) })
                   }
                 }.width('100%')
-                if (this.canManage && thread.temporary && !thread.archived && thread.closeVersion &&
-                    (this.options === thread.session || this.changing === 'end-temporary')) {
+                if (this.canManage() && thread.temporary && !thread.archived && thread.closeVersion &&
+                    (this.options === thread.session || this.endingSession === thread.session)) {
                   ActionButton({ label: this.changing === 'end-temporary' ? '正在结束' : '结束临时侧聊',
                     danger: true, quiet: true, available: this.available(), action: () => this.requestEnd(thread) })
                 }

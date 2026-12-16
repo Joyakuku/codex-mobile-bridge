@@ -7,10 +7,17 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync('mobile/harmony/entry/src/main/ets/pages/SidePanel.ets', 'utf8');
 const controller = source.split('  build() {')[0].replace(/^import .*;$/gm, '').replace('@Component', '')
-  .replace('export struct SidePanel', 'class SidePanel').replace(/@(State|Prop) /g, '')
+  .replace("@Watch('presentationChanged') ", '').replace('export struct SidePanel', 'class SidePanel').replace(/@(State|Prop) /g, '')
   .replaceAll("@Watch('publishAction') ", '') + '}';
 const SidePanel = vm.runInNewContext(stripTypeScriptTypes(controller) + '\nSidePanel', {
-  ProjectBookmark: class {}, SidePosition: class {}
+  ProjectBookmark: class {}, SidePosition: class {},
+  SessionSubscription: class {
+    constructor(reader, root, active, hint, finish, observed, progress, directory) {
+      Object.assign(this, {reader, active, hint, finish, directory});
+    }
+    start() { this.reader.subscribe(this); }
+    cancel() { this.stopped = true; }
+  }
 });
 const thread = (session, type = 'saved') => ({
   session, parent: 'parent', title: session, archived: type === 'archived',
@@ -26,7 +33,7 @@ function directory(rows = []) {
   panel.root = { verifiedSession: 'parent', sideVersion: 'b'.repeat(24) };
   panel.editableRoot = session => session === 'parent';
   panel.visible = () => true;
-  panel.canManage = true; panel.threads.replace(rows);
+  panel.liveSideVersion = panel.root.sideVersion; panel.directoryVerified = true; panel.threads.replace(rows);
   panel.hasTemporary = !!panel.threads.temporary();
   panel.close = () => calls.push('hide');
   panel.manage = (action, selected) => calls.push([action, selected?.session]);
@@ -53,8 +60,11 @@ test('A11 new side choices are explicit and Back dismisses only the open choice 
     panel.back(); assert.equal(calls[1], 'hide');
   }
   const { panel, calls } = directory([thread('temp', 'temporary')]);
-  panel.chooseCreation(); panel.creationChoice(true);
-  assert.deepEqual(calls, [['create', undefined]]);
+  panel.chooseCreation(); assert.equal(panel.options, 'new'); assert.deepEqual(calls, []);
+  panel.creationChoice(false); assert.deepEqual(calls, [['create', undefined]]);
+  panel.multipleTemporary = true;
+  panel.chooseCreation(); panel.creationChoice(true); panel.creationChoice(true);
+  assert.deepEqual(calls, [['create', undefined], ['create-temporary', undefined]]);
 });
 
 test('A08 A11 temporary end requires its own selected row, rejects stale and hidden actions after a refresh', async () => {
@@ -78,11 +88,59 @@ test('A08 A11 archived, expired, busy and read-only records cannot expose a dest
     const item = Object.assign(thread('temp', 'temporary'), change), { panel, calls } = directory([item]);
     panel.temporaryOptions(item); assert.equal(panel.options, ''); panel.requestEnd(item); assert.deepEqual(calls, []);
   }
-  for (const state of [{ canManage: false }, { presented: false }, { changing: 'create' }, { opening: 'other' }, { loading: true }]) {
+  for (const state of [{ directoryVerified: false }, { liveSideVersion: '' }, { presented: false }, { changing: 'create' }, { opening: 'other' }, { loading: true }]) {
     const item = thread('temp', 'temporary'), { panel, calls } = directory([item]); Object.assign(panel, state);
     panel.temporaryOptions(item); panel.chooseCreation(); assert.equal(panel.options, ''); assert.deepEqual(calls, []);
   }
   const { panel, calls } = directory([thread('temp', 'temporary')]);
-  panel.expire(true); assert.equal(panel.canManage, false); assert.equal(panel.hasTemporary, false);
+  panel.expire(true); assert.equal(panel.canManage(), false); assert.equal(panel.hasTemporary, false);
   panel.chooseCreation(); assert.deepEqual(calls, []);
+});
+
+test('A11 visible directory follows desktop additions, coalesces changes and ignores late responses after hide', async () => {
+  const {panel} = directory();
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const subscriptions = [], pending = [];
+  let rows = [], cancelled = 0;
+  panel.bookmark.side = {};
+  panel.reader = {
+    allowsStream: () => true, cancel() {},
+    async sideDirectory() { return {items: rows, message: '', multipleTemporary: true}; },
+    projectReader: () => ({
+      sideDirectory: () => new Promise(resolve => pending.push(resolve)),
+      cancel() { cancelled++; }
+    })
+  };
+  panel.reader.subscribe = stream => subscriptions.push(stream);
+  panel.aboutToAppear(); await tick();
+  assert.equal(subscriptions.length, 1);
+  const stream = subscriptions[0];
+  assert(stream.active() && stream.directory);
+  panel.chooseCreation(); stream.hint(true); stream.hint(true); stream.hint(true);
+  assert.equal(pending.length, 1);
+  const saved = thread('from-desktop');
+  pending.shift()({items:[saved],message:''}); await tick();
+  assert.equal(panel.threads.getData(0), saved);
+  assert.equal(panel.options, 'new'); assert.equal(pending.length, 1);
+  panel.presented = false; panel.presentationChanged();
+  assert.equal(cancelled, 1); assert(stream.stopped && !stream.active());
+  pending.shift()({items:[],message:''}); await tick();
+  assert.equal(panel.threads.getData(0), saved);
+  rows = [thread('second')];
+  panel.presented = true; panel.presentationChanged(); await tick();
+  assert.equal(panel.threads.getData(0), rows[0]); assert.equal(subscriptions.length, 2);
+  stream.hint(true); stream.finish(true,true); assert.equal(pending.length, 0);
+  const next = subscriptions[1];
+  panel.reader.sideReader = () => ({cancel(){}, recent:async()=>({page:{},sideParent:'parent',
+    verifiedSession:'second',temporary:false})});
+  await panel.open(rows[0]); assert(next.stopped); assert(panel.proof);
+  panel.leave(''); await tick(); assert.equal(subscriptions.length,3);
+  panel.aboutToDisappear(); assert(subscriptions[2].stopped);
+});
+
+test('A11 old gateways still offer both choices and explicitly reuse their single temporary slot', () => {
+  const item = thread('first','temporary'), {panel,calls} = directory([item]);
+  panel.open = row => calls.push(row);
+  panel.chooseCreation(); panel.creationChoice(true);
+  assert.deepEqual(calls,[item]);
 });

@@ -3547,10 +3547,10 @@ function nativeSidePanel(f,reader,root,bookmark){
  if(!f.context.SidePanel){
   const source=fs.readFileSync('mobile/harmony/entry/src/main/ets/pages/SidePanel.ets','utf8')
    .split('  build() {')[0].replace(/^import .*;\r?\n/gm,'').replace('@Component','')
-   .replace('export struct SidePanel','class SidePanel').replace(/@(State|Prop) /g,'').replaceAll("@Watch('publishAction') ",'');
+   .replace("@Watch('presentationChanged') ", '').replace('export struct SidePanel','class SidePanel').replace(/@(State|Prop) /g,'').replaceAll("@Watch('publishAction') ",'');
   vm.runInContext(stripTypeScriptTypes(source+'}')+'\nglobalThis.SidePanel=SidePanel;',f.context);
  }
- const panel=new f.context.SidePanel();panel.reader=reader;panel.root=root;panel.bookmark=bookmark;
+ const panel=new f.context.SidePanel();panel.reader=reader;panel.root=root;panel.liveSideVersion=root.sideVersion;panel.bookmark=bookmark;
  panel.visible=()=>true;return panel;
 }
 
@@ -3952,7 +3952,7 @@ test('A08 A11 side list confirms each create or end once, checks idle version an
    let confirm,visible=true;
    side.visible=()=>visible;side.editableRoot=key=>key===root.verifiedSession;
    side.getUIContext=()=>({getPromptAction:()=>({showDialog:()=>new Promise(resolve=>confirm=resolve)})});
-   await side.list();assert(side.canManage);assert.equal(side.hasTemporary,ending);
+   await side.list();assert(side.canManage());assert.equal(side.hasTemporary,ending);
    const methods=fs.readFileSync('mobile/harmony/entry/src/main/ets/pages/Index.ets','utf8');
    const start=methods.indexOf('  private async sideLifecycle(');
    vm.runInContext(stripTypeScriptTypes('class Host {'+methods.slice(start,methods.indexOf('  private controlBusy:',start))+'}')+
@@ -7121,5 +7121,68 @@ test('A07 explicit open and delta refresh use the same page member without narro
   requests.length=0;
   await reader.recent(target(),100,{verified(){assert.fail('not newest');}},false,()=>{});
   assert.equal(requests[1],path);
+ }finally{f.close();}
+});
+
+test('A11 side directory stream is parent scoped, capability gated and rechecks the live directory',async()=>{
+ const f=await fixture();
+ try {
+  const {panel,root,auth,catalog,read,parent}=await sideFixture(f);
+  const monitor=panel.projectReader();monitor.http.json=read;
+  Object.assign(auth,{csrf:'s'.repeat(32),updateTopics:['session']});
+  const calls=[];
+  const start=()=>monitor.watchSession(root,{request:async(...args)=>{calls.push(JSON.parse(args[5]));return {status:200};}},
+   ()=>{},()=>{},true);
+  assert.equal(await start(),501);auth.updateTopics.push('side-directory');
+  assert.equal(await start(),200);
+  assert.deepEqual(calls,[{specs:[{kind:'side-directory',provider:'codex',entry:'',host:'local',id:parent}]}]);
+  catalog.sessions[0].cwd='/moved';
+  assert.equal(await start(),403);assert.equal(calls.length,1);
+ }finally{f.close();}
+});
+
+test('A11 only distinct validated temporary siblings may extend the original single-slot directory',async()=>{
+ const f=await fixture();
+ try {
+  const {panel,root,state,parent}=await sideFixture(f);
+  const first={id:crypto.randomUUID(),temporary:true,host:'local',parentId:parent};
+  const second={...first,id:crypto.randomUUID()};
+  const formal=state.directory.chats[0];
+  const load=async (chats,extra,enabled=true)=>{
+   Object.assign(state.directory,{chats,multipleTemporary:enabled,additionalTemporary:extra});
+   return panel.sideDirectory(root);
+  };
+  const valid=await load([first,formal],[second]);
+  assert(valid.multipleTemporary);assert.equal(valid.items.length,3);
+  for(const args of [[[first],[first]],[[first],[second],false],[[formal],[second]],[[first],[formal]],
+    [[first],[{...second,parentId:crypto.randomUUID()}]],[[first],[{...second,archived:true}]],
+    [[first],Array.from({length:8},()=>({...first,id:crypto.randomUUID()}))]]){
+   const result=await load(...args);assert(result.message);assert.equal(result.items.length,0);
+  }
+ }finally{f.close();}
+});
+
+test('A11 a cold read-only root regains both creation options only after same-editor verification',async()=>{
+ const f=await fixture();
+ try {
+  const {panel,root,reader}=await sideFixture(f);
+  root.canCompose=false;root.sideVersion='';reader.allowsStream=()=>false;
+  const {listener,follow}=followFixture(f,reader),off=follow(root);
+  const side=nativeSidePanel(f,panel,root,{side:{}});
+  side.editableRoot=id=>listener.editableSession===id;
+  await side.list();assert(!side.canManage());
+  const fresh={...root,canCompose:true,sideVersion:'b'.repeat(24)};
+  const update=proof=>{listener.verifyEditor(root,proof);side.liveSideVersion=listener.liveSideVersion;};
+  for(const changed of [{draftAccount:'0'.repeat(64)},{binding:{}},{directory:'/other'},{denied:true},{sideChats:false}]){
+   update({...fresh,...changed});assert(!side.canManage());
+  }
+  update(fresh);assert(side.canManage());
+  side.chooseCreation();assert.equal(side.options,'new');
+  let confirm;
+  side.getUIContext=()=>({getPromptAction:()=>({showDialog:()=>new Promise(resolve=>confirm=resolve)})});
+  let attempts=0;side.lifecycle=async()=>{attempts++;return 'blocked';};
+  const pending=side.manage('create');update({...fresh,sideVersion:'e'.repeat(24)});confirm({index:1});
+  await pending;assert.equal(attempts,0);
+  off();update(fresh);assert(!side.canManage());
  }finally{f.close();}
 });

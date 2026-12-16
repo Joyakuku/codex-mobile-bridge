@@ -53,6 +53,7 @@ class DirectorySource implements IDataSource {
 
 @Component
 export struct WorkspacePage {
+  @Prop liveSideVersion: string = '';
   watchQueue: (proof: ReaderSnapshot, hint: (valid: boolean) => void) => () => void = () => () => {};
   journal: (proof: ReaderSnapshot, operation: string, attempt: string, previous: ArchiveObject | null,
     next: ArchiveObject | null) => Promise<string> = async () => '';
@@ -1337,7 +1338,7 @@ export struct WorkspacePage {
           }
           Column() {
             ForEach([this.selection], (key: string) => {
-              ProjectPanel({ landscape: this.widthVp > this.heightVp, display: this.values, watchQueue: this.watchQueue, journal: this.journal, reader: this.projectReader, terminalSlot: this.terminalSlot,
+              ProjectPanel({ liveSideVersion: this.liveSideVersion, landscape: this.widthVp > this.heightVp, display: this.values, watchQueue: this.watchQueue, journal: this.journal, reader: this.projectReader, terminalSlot: this.terminalSlot,
                 presented: this.panelOpen && !this.settings && !this.menuItem && !this.details && !this.transferring, proof: this.proof, bookmark: this.bookmark, download: this.download,
                 sideLifecycle: this.sideLifecycle, followSide: this.followSide, sideTransfer: this.sideTransfer, editableRoot: this.editable,
                 visible: () => this.selection === key && this.panelOpen && !this.settings && !this.menuItem && !this.details && !this.transferring,

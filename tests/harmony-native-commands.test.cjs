@@ -64,7 +64,7 @@ async function fixture(t) {
       if (data.inspectBatch) data.inspectBatch('writer', checks);
       data.verifications=(data.verifications||0)+1; return {...data.live}; },
     async sideWriteProof() { return {...data.side}; },
-    async sideDirectory() { return { items: data.items || [], denied: false, message: '' }; },
+    async sideDirectory() { return { items: data.items || [], multipleTemporary: data.multipleTemporary, denied: false, message: '' }; },
     async commandAccess(fresh, cookie, operation, checks) {
       if (data.inspectBatch) data.inspectBatch('auth', checks);
       if (!data.access || cookie !== data.cookie || fresh.denied) throw Error('no grant');
@@ -233,7 +233,9 @@ test('A11 temporary side text stays in memory, hide retains draft, confirmed end
   assert(!JSON.stringify(f.sql.prepare('SELECT content FROM composer').all()).includes('只在内存'));
   const again=f.sideEditor(); await again.open('',''); assert.equal(again.fields.text,'只在内存'); await again.release();
   const version='7'.repeat(24);
-  f.items=[{temporary:true,session:f.side.verifiedSession,closeVersion:version}];
+  f.items=[{temporary:true,session:key(randomUUID()),closeVersion:'2'.repeat(24)},
+    {temporary:true,session:f.side.verifiedSession,closeVersion:version}];
+  f.multipleTemporary=true;
   f.respond=async()=>({closed:true,host:'local',parentId:f.root,id:f.child});
   assert.equal(await f.commands().sideLifecycle(f.proof,'end-temporary',f.child,version),'closed');
   const after=f.sideEditor(); await after.open('',''); assert.equal(after.fields.text,''); await after.release();
@@ -590,4 +592,24 @@ test('A08 preflight scope ends before claim and on every early exit, never reach
       ({stale:1,waiting:2,failed:2,denied:3})[outcome] || 5));
   }
   assert.equal(f.posts().length,2);
+});
+
+test('A11 new temporary sibling requires explicit support and a fresh creation receipt', async t => {
+  const f=await fixture(t), next=randomUUID();
+  f.items=[{temporary:true,session:f.side.verifiedSession}];
+  f.respond=async()=>({temporary:true,host:'local',parentId:f.root,id:next});
+  const create=()=>f.commands().sideLifecycle(f.proof,'create-temporary','','');
+  assert.equal(await create(),'blocked'); assert.equal(f.posts().length,0);
+  f.multipleTemporary=true;
+  assert.equal(await create(),key(next));
+  assert.equal(f.posts().length,1); assert.equal(f.posts()[0].body.newTemporary,true);
+});
+
+test('A11 receiving an old child for a new temporary intent is uncertain and cannot be replayed',async t=>{
+  const f=await fixture(t);
+  f.items=[{temporary:true,session:f.side.verifiedSession}]; f.multipleTemporary=true;
+  f.respond=async()=>({temporary:true,host:'local',parentId:f.root,id:f.child});
+  const create=()=>f.commands().sideLifecycle(f.proof,'create-temporary','','');
+  assert.equal(await create(),'unknown'); assert.equal(await create(),'blocked');
+  assert.equal(f.posts().length,1);
 });

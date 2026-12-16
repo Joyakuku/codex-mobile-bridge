@@ -17,10 +17,12 @@ export class SessionSubscription {
   private timer: number = -1;
   private stopped: boolean = false;
   private attempts: number = 0;
+  private sideDirectory: boolean;
 
   constructor(reader: OnlineReader, proof: ReaderSnapshot, current: () => boolean,
     hint: (valid: boolean) => void, finish: (denied: boolean, identityRejected: boolean) => void, observed: () => void,
-    progress: (stage: string) => void = () => {}) {
+    progress: (stage: string) => void = () => {}, sideDirectory: boolean = false) {
+    this.sideDirectory = sideDirectory;
     this.reader = reader.projectReader(); this.proof = proof; this.current = current;
     this.hint = hint; this.finish = finish; this.observed = observed; this.progress = progress;
   }
@@ -81,6 +83,6 @@ export class SessionSubscription {
       // definite 401/403 and never renew the watchdog for malformed bytes.
       if (invalid) { return; }
       try { frames.feed(data); } catch { invalid = true; this.hint(false); }
-    }).then((status: number) => this.ended(epoch, status)).catch(() => this.ended(epoch, 0));
+    }, this.sideDirectory).then((status: number) => this.ended(epoch, status)).catch(() => this.ended(epoch, 0));
   }
 }

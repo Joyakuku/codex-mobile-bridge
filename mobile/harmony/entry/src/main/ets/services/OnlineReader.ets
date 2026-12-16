@@ -492,10 +492,17 @@ export class SideThread {
     const root = new SessionTarget(parent);
     if (data['parentId'] !== root.id || !Array.isArray(data['chats'])) { throw new Error('侧聊目录已变化'); }
     const items: SideThread[] = [], seen = new Set<string>();
+    const main = data['chats'] as ArchiveObject[];
+    const extra = data['additionalTemporary'];
+    if (extra !== undefined && (data['multipleTemporary'] !== true || !Array.isArray(extra) ||
+        (extra as ArchiveObject[]).length > 7)) { throw new Error('临时侧聊目录无效'); }
+    const all = main.concat((extra || []) as ArchiveObject[]);
     let temporary = false;
-    for (const row of data['chats'] as ArchiveObject[]) {
+    for (let index = 0; index < all.length; index++) {
+      const row = all[index];
       const thread = new SideThread(parent, row);
-      if (seen.has(thread.session) || (temporary && thread.temporary)) { throw new Error('侧聊目录有重复项'); }
+      if (seen.has(thread.session) || (index < main.length ? temporary && thread.temporary :
+          !temporary || !thread.temporary || thread.archived)) { throw new Error('侧聊目录有重复项或来源不符'); }
       seen.add(thread.session); temporary = temporary || thread.temporary; items.push(thread);
     }
     return items;
@@ -520,6 +527,7 @@ export class SideThread {
 }
 
 export class SideDirectory {
+  multipleTemporary: boolean = false;
   items: SideThread[] = [];
   denied: boolean = false;
   identityRejected: boolean = false;
@@ -587,7 +595,9 @@ export class OnlineReader {
   // Called on an independent child reader only after the document has
   // reserved this exact scope. Recheck the binding and catalog on each dial.
   async watchSession(proof: ReaderSnapshot, stream: GatewayHttp, ready: () => void,
-    consume: (data: ArrayBuffer) => void): Promise<number> {
+    consume: (data: ArrayBuffer) => void, sideDirectory: boolean = false): Promise<number> {
+    const topic = sideDirectory ? 'side-directory' : 'session';
+    if (sideDirectory && (this.side || !this.permitsSide(proof))) { return 403; }
     const ticket = this.generation, cookie = DeviceBinding.cookies(this.base);
     const current = (): boolean => this.generation === ticket && this.selected() && this.account.status === 'valid' &&
       !!cookie && DeviceBinding.cookies(this.base) === cookie && this.allowsStream(proof);
@@ -603,7 +613,7 @@ export class OnlineReader {
       if (path === '/api/auth') {
         csrf = value(data, 'csrf');
         supported = data['online'] !== false && Array.isArray(data['updateTopics']) &&
-          (data['updateTopics'] as string[]).includes('session');
+          (data['updateTopics'] as string[]).includes(topic);
       }
       return data;
     };
@@ -627,7 +637,7 @@ export class OnlineReader {
       }
       if (identity.directory !== proof.directory || !await this.bound() || !current()) { return 403; }
       const family = target.provider.split(':')[0];
-      const spec: ArchiveObject = { 'kind': 'session', 'provider': family,
+      const spec: ArchiveObject = { 'kind': topic, 'provider': family,
         'entry': target.entry === family ? '' : target.entry, 'host': target.host, 'id': target.id };
       // Release the short-lived checks before opening the independent SSE transport.
       reads.finish?.();
@@ -1615,7 +1625,9 @@ export class OnlineReader {
           !await this.root(parent, identity, get) || identity.directory !== proof.directory) {
         result.denied = true; result.identityRejected = identity.identityRejected; return result;
       }
-      const items = SideThread.list(proof.verifiedSession, await get(list));
+      const directory = await get(list);
+      const items = SideThread.list(proof.verifiedSession, directory);
+      result.multipleTemporary = directory['multipleTemporary'] === true;
       if (!await this.bound() || !current()) { result.denied = true; return result; }
       result.items = items; result.message = ''; return result;
     } catch (error) {
