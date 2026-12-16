@@ -200,3 +200,13 @@ git rev-parse 3645ca93 > "$d/delivery-revision"
 ```
 
 delivery-revision 只在上述三个版本及独立编码证据齐全时创建。网关改动不涉及归档格式和设备安装包。回退按 3645ca93、2265eec8、594ae33a 顺序撤回，保留原来的 IPC 大帧、原始正文、控制字段和文件授权测试。重启前再次核验服务、进程、监听端口、Serve 路径和任务影响。
+
+## 回执与实时订阅交错
+
+```bash
+for mode in events reconnect; do
+  PYTHON="$(command -v python3)" node scripts/perf/delivery.cjs 20 "$mode" > "$d/delivery-$mode-clean.jsonl"
+done
+```
+
+在独立桌面测试基础上，打开真实临时网关的 POST /api/updates，使用 SessionSubscription 与 SessionFrames 解析分片。适配器暂留写响应，先发布首段，在收到失效提示并核对权威页后再交付或丢弃回执。reconnect 在终稿之前关闭事件流，断流时发布终稿，通知控制器流已结束，等待重新核验和新初始事件。拒绝旧连接迟到回调。每次退出等待所有夹具观察线程结束，再清理数据库。events 中的 read 是夹具读取事件的时间，不能推断服务端写出时刻。测试显式在事件后立即刷新，不包含页面 120 毫秒的合并窗口、屏幕绘制或真实网络。

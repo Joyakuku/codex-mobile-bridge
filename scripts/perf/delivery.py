@@ -52,6 +52,55 @@ class Trial:
         self.receipt = None
         self.stage = 0
 
+        self.stream = None
+        self.observers = set()
+        stack.callback(self.retire)
+
+    def retire(self):
+        self.disconnect()
+        self.http.server.updates.close()
+        for observer in self.observers:
+            observer.join(timeout=2)
+            require(not observer.is_alive())
+
+    def disconnect(self):
+        if self.stream:
+            broker = self.http.server.updates
+            with broker.lock:
+                self.observers.update(source.thread for source in broker.sources.values())
+            response, connection = self.stream
+            self.stream = None
+            response.close()
+            connection.close()
+        return dict(closed=clock())
+
+    def subscribe(self, packet):
+        require(not self.stream and packet['csrf'] == self.headers['X-CSRF-Token'])
+        require(packet['subscribe'] == {'specs': [
+            dict(kind='session', provider='codex', entry='', host='local', id=THREAD)]})
+        connection = self.http.private_connection(4)
+        try:
+            connection.request('POST', '/api/updates', json.dumps(packet['subscribe']),
+                               {**self.headers, 'Origin': self.http.origin, 'Content-Type': 'application/json'})
+            response = connection.getresponse()
+            require(response.status == 200 and response.getheader('Content-Type') == 'text/event-stream')
+            self.stream = response, connection
+            return self.event()
+        except Exception:
+            connection.close()
+            raise
+
+    def event(self):
+        response, _ = self.stream
+        for _ in range(3):
+            line = response.readline(130)
+            require(response.readline(3) == b'\n')
+            if line == b': heartbeat\n':
+                continue
+            require(line == b'data: {"changed":[0],"unavailable":[]}\n')
+            return dict(frame=line.decode('ascii') + '\n', read=clock())
+        raise ValueError('no change event')
+
     def request(self, packet):
         path = packet['path']
         url = urlsplit(path)
@@ -143,6 +192,12 @@ def serve():
                 stack.close()
                 current = Trial(stack)
                 reply = dict(id=THREAD, sync=current.sync)
+            elif 'subscribe' in packet:
+                reply = current.subscribe(packet)
+            elif 'disconnect' in packet:
+                reply = current.disconnect()
+            elif 'event' in packet:
+                reply = current.event()
             elif 'final' in packet:
                 reply = current.publish(packet['final'])
             elif 'finish' in packet:
