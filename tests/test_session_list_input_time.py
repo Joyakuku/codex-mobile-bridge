@@ -46,6 +46,37 @@ class InputTime(unittest.TestCase):
         self.append('event_msg', {'type':'item_completed','thread_id':'one','item':{'type':'UserMessage'},'completed_at_ms':1795316700000})
         self.assertEqual(self.read(),1795316700000)
 
+    def test_reverse_lines_keep_every_byte_and_split_crlf_across_blocks(self):
+        from io import BytesIO
+        from bridge.features.sessions.store import _reverse_lines
+        for end in [b'', b'\n', b'\r\n']:
+            for size in [0, 1, 65534, 65535, 65536, 65537, 65536*3]:
+                data = b'\nfirst\r\n\nsecond\rthird\r\n' + b'x'*size + end
+                lines = list(_reverse_lines(BytesIO(data), len(data), split_cr=True))
+                self.assertEqual(lines, list(reversed(data.splitlines(keepends=True))))
+                self.assertEqual(b''.join(reversed(list(_reverse_lines(BytesIO(data), len(data))))), data)
+        with self.assertRaises(OSError):
+            list(_reverse_lines(BytesIO(b'short'), 100))
+
+    def test_recent_turn_start_in_first_block_with_large_tail_and_parent_boundary(self):
+        first = b'{"type":"event_msg","payload":{"type":"task_started"}}\r\n'
+        tail = b'{"type":"response_item","value":"' + ('文🌏'*40000).encode() + b'"}\n'
+        data = first+tail
+        self.path.write_bytes(data+first+tail.rstrip())
+        self.assertEqual(self.store._recent_lines(self.path, 1), (data.rstrip(), False, 1))
+        self.assertEqual(self.store._recent_lines(self.path, 1, len(data)), (data, True, 1))
+        self.assertEqual(self.store._recent_lines(self.path, 2), (data+data.rstrip(), True, 2))
+        self.assertEqual(self.store._recent_lines(self.path, 1, 0), (b'', True, 0))
+        with self.assertRaises(ValueError):
+            self.store._recent_lines(self.path, 1, len(data)-1)
+
+    def test_reverse_scan_ignores_malformed_events_and_keeps_long_native_input(self):
+        self.append('event_msg', {'type':'user_message', 'message':'文🌏'*100000})
+        with self.path.open('ab') as stream:
+            stream.write(b'["user_message"]\n{"type":"event_msg","payload":{"type":"item_completed","item":1}}\n')
+            stream.write(b'{"type":"event_msg","payload":{"type":"user_message"')
+        self.assertEqual(self.read(), '2026-11-22T03:04:05Z')
+
     def test_replacement_missing_clock_and_untrusted_paths_do_not_reuse_old_time(self):
         self.append('event_msg', {'type':'user_message'})
         self.assertIsNotNone(self.read())

@@ -59,6 +59,38 @@ def recorded_turn_label(payload):
     return {'model': payload.get('model') or settings.get('model'), 'effort': effort}
 
 
+def _reverse_lines(stream, end, *, split_cr=False):
+    """Assemble a long JSONL record only once, even across many read blocks."""
+    fragments = []
+    while end:
+        size = min(end, 65536)
+        end -= size
+        stream.seek(end)
+        data = stream.read(size)
+        if len(data) != size:
+            raise OSError('history changed during read')
+        # Carry the first fragment into the preceding block. Split only on LF
+        # here so a CRLF spanning blocks stays intact. Keep original bytes.
+        lines = data.split(b'\n')
+        if len(lines) == 1 and end:
+            fragments.append(data)
+            continue
+        if fragments:
+            fragments.append(lines[-1])
+            lines[-1] = b''.join(reversed(fragments))
+            fragments.clear()
+        for index in range(len(lines)-1, -1, -1):
+            line = lines[index]
+            if index < len(lines)-1:
+                line += b'\n'
+            if index == 0 and end:
+                fragments.append(line)
+            elif split_cr and b'\r' in line:
+                yield from reversed(line.splitlines(keepends=True))
+            elif line:
+                yield line
+
+
 def _records(lines):
     for line in lines:
         try:
@@ -524,31 +556,27 @@ class SessionStore:
                     if identity in self.input_time_cache:
                         self.input_time_cache.move_to_end(identity)
                         return self.input_time_cache[identity]
-                position, pending, found, value = before.st_size, b'', False, None
-                while position and not found:
-                    length = min(position, 64 * 1024)
-                    position -= length
-                    stream.seek(position)
-                    lines = (stream.read(length) + pending).split(b'\n')
-                    pending = lines.pop(0)
-                    if not position:
-                        lines.insert(0, pending); pending = b''
-                    for line in reversed(lines):
-                        if b'"user_message"' not in line and b'"item_completed"' not in line:
-                            continue
-                        try:
-                            event = json.loads(line)
-                        except (ValueError, UnicodeError):
-                            continue
-                        payload = event.get('payload')
-                        if event.get('type') != 'event_msg' or not isinstance(payload, dict) or payload.get('thread_id', thread_id) != thread_id:
-                            continue
-                        if payload.get('type') == 'user_message':
-                            found, value = True, event.get('timestamp')
-                        elif payload.get('type') == 'item_completed' and (payload.get('item') or {}).get('type') == 'UserMessage':
-                            found, value = True, payload.get('completed_at_ms', event.get('timestamp'))
-                        if found:
-                            break
+                value = None
+                for line in _reverse_lines(stream, before.st_size):
+                    if b'"user_message"' not in line and b'"item_completed"' not in line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except (ValueError, UnicodeError):
+                        continue
+                    if not isinstance(event, dict) or event.get('type') != 'event_msg':
+                        continue
+                    payload = event.get('payload')
+                    if not isinstance(payload, dict) or payload.get('thread_id', thread_id) != thread_id:
+                        continue
+                    if payload.get('type') == 'user_message':
+                        value = event.get('timestamp')
+                        break
+                    item = payload.get('item')
+                    if (payload.get('type') == 'item_completed' and isinstance(item, dict)
+                            and item.get('type') == 'UserMessage'):
+                        value = payload.get('completed_at_ms', event.get('timestamp'))
+                        break
                 after = os.fstat(stream.fileno())
                 if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
                         after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
@@ -815,26 +843,22 @@ class SessionStore:
             if turn_limit is None:
                 stream.seek(0)
                 return stream.read(position), True, 0
-            parts, pending, starts = [], b'', 0
-            while position:
-                size = min(position, 65536)
-                position -= size
-                stream.seek(position)
-                chunk = stream.read(size) + pending
-                lines = chunk.splitlines(keepends=True)
-                pending = lines.pop(0) if position else b''
-                for line in reversed(lines):
-                    parts.append(line)
-                    if b'"task_started"' not in line:
-                        continue
-                    try:
-                        record = json.loads(line)
-                    except ValueError:
-                        continue
-                    if record.get('type') == 'event_msg' and record.get('payload', {}).get('type') == 'task_started':
-                        starts += 1
-                        if starts >= turn_limit:
-                            return b''.join(reversed(parts)), position == 0 and len(parts) == len(lines), starts
+            parts, starts = [], 0
+            for line in _reverse_lines(stream, position, split_cr=True):
+                parts.append(line)
+                if b'"task_started"' not in line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except (ValueError, UnicodeError):
+                    continue
+                payload = record.get('payload') if isinstance(record, dict) else None
+                if (isinstance(payload, dict) and record.get('type') == 'event_msg'
+                        and payload.get('type') == 'task_started'):
+                    starts += 1
+                    if starts >= turn_limit:
+                        raw = b''.join(reversed(parts))
+                        return raw, len(raw) == position, starts
             return b''.join(reversed(parts)), True, starts
 
     @staticmethod

@@ -264,3 +264,7 @@ QUIET1 到 END 字段依次为序号、前缀完整且禁止整答复制、首�
 用后端测试环境运行 `python3 -B scripts/perf/directory.py`，仅在临时私有网关读合成目录。每组交替比较整页和成员，每个变化样本都向非目标历史追加一行，无变化样本前以整页预热。每版产生 80 条数字记录，分别保存为 member-directory-before.jsonl 和 member-directory-after.jsonl。比较相同 projection、changed、pair，核对目标完整行、输入时间读取次数、累计读取微秒和端到端 HTTP 微秒。该耗时不含平板连接。独立会话的普通包复核在同一 WiFi 下每组切回前台三次，按 trace.py 采集并清空详细诊断，写入 matepad-wifi/directory-trace.jsonl，phase 分别为 before 与 after。只记录当前操作的阶段与数字，重启安全检查见项目私网说明。
 
 在 `cold.py` 的独立导出上加 `--window normal` 或 `--window prepare` 复测窗口创建至本机正文可见。后者仅提前申请同一上下文的 S3 加密库连接，不提前读表或绑定。交替顺序，使用相同 iteration 的 lab32 和 lab33，记录到 matepad-wifi/window-path.jsonl。首轮编辑器轮询是否超时另记在 launch.jsonl，不能用后续成功覆盖。正文可见按 ArkUI 可见区回调计时，窗口创建之前的成本和物理显示均未测得。该策略仅供隔离导出，未进入普通包。
+
+### 网关历史长行
+
+从当前版本取 `scripts/perf/rollout.py`，在包含对应版本 bridge/ 和空 .tmp/ 的两份隔离导出中分别运行。仅使用临时合成历史，逐轮核对输入时间与最近一轮完整字节。输出 member-rollout-before.jsonl 和 member-rollout-after.jsonl。每个大小各 20 次，进程内输入时间缓存逐次清空，不清除系统页缓存。同时重跑目录竞争，长行优化版本的结果另存为 member-directory-linear.jsonl。
