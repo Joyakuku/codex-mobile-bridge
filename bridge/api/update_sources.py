@@ -116,6 +116,18 @@ def source_for(server, spec, owner):
         def enabled():
             manager.require_enabled(provider)
 
+    if kind == 'side-directory':
+        def directory():
+            if (server.auth.config.get('mode') == 'none' or not target.local or
+                    codex(host) is not target):
+                raise PermissionError('Side chats require an authenticated local directory')
+            # No history, owner lookup or global database timestamp. Unrelated
+            # desktop turns must not invalidate this parent's visible directory.
+            rows = target.store.attached_children(identifier)
+            return ([(row['id'], row.get('name') or row.get('title'), row.get('archived'),
+                      row.get('cwd')) for row in rows], target.side_chats.directory_entries(identifier))
+        return directory, None, 2
+
     if kind == 'session':
         if provider == 'codex':
             temporary = target.side_chats.find(identifier) if hasattr(target, 'side_chats') else None

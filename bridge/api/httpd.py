@@ -1545,8 +1545,10 @@ class Handler(BaseHTTPRequestHandler):
                 if action == 'end-temporary' or (action in ('create', 'create-temporary') and 'version' in body):
                     ending = action == 'end-temporary'
                     expected = {'action', 'account', 'version'} | ({'closeVersion', 'id'} if ending else {'creationId'})
+                    if action == 'create-temporary' and body.get('newTemporary') is True:
+                        expected.add('newTemporary')
                     if (not write or set(query) != {'host'} or query['host'] != [bridge.host] or
-                            set(body) != expected or not all(isinstance(v, str) for v in body.values()) or
+                            set(body) != expected or not all(isinstance(body[k], str) for k in expected - {'newTemporary'}) or
                             not re.fullmatch(r'[a-f0-9]{64}', body['account']) or
                             not re.fullmatch(r'[a-f0-9]{24}', body['version']) or
                             not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',

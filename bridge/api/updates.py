@@ -20,7 +20,7 @@ PROVIDERS = {'codex', 'claude', 'deepseek', 'zcode', 'antigravity'}
 KINDS = {
     'clients': set(), 'notifications': set(), 'quota-continuation': set(), 'display-preferences': set(), 'activity': {'hosts'},
     'list': {'provider', 'entry'},
-    **{kind: {'provider', 'entry', 'host', 'id'} for kind in ('session', 'queue', 'agents')},
+    **{kind: {'provider', 'entry', 'host', 'id'} for kind in ('session', 'queue', 'agents', 'side-directory')},
     'terminal': {'provider', 'entry', 'host', 'id', 'terminal', 'mode'},
 }
 
@@ -62,6 +62,9 @@ def parse_specs(body):
         if (not _string(host, 256) or not _string(sid, 512) or
                 (provider == 'codex' and (not UUID.fullmatch(sid) or entry and entry != host)) or
                 (provider != 'codex' and host != 'local') or
+                (kind == 'side-directory' and (provider != 'codex' or
+                    not (host == 'local' or re.fullmatch(r'codex:[0-9a-f]{32}', host) and entry == host) or
+                    not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', sid))) or
                 (kind == 'queue' and provider != 'codex') or
                 (kind == 'agents' and provider not in ('codex', 'antigravity'))):
             raise ValueError('Invalid update session scope')
@@ -115,6 +118,8 @@ def serve(handler, write, auth, *, specs=None):
             except (ValueError, RecursionError):
                 _ws_close(handler, 1008)
                 return
+        if any(spec['kind'] == 'side-directory' for spec in specs) and server.auth.config.get('mode') == 'none':
+            return _ws_close(handler, 1008) if ws else handler.output(403, {'error': '侧边聊天需要启用网关密码保护'})
         if any(spec['kind'] == 'terminal' for spec in specs) and server.auth.config.get('mode') == 'none':
             return _ws_close(handler, 1008) if ws else handler.output(403, {'error': '终端需要启用网关密码保护'})
         token = handler.token()

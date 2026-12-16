@@ -31,7 +31,7 @@ class TemporarySession:
         value['submissions'] = [{**row, 'attachments': [item['name'] for item in row['attachments']]}
                                 for row in value['submissions'] if row['status'] in ('queued', 'unknown')]
         writable = value['connected']
-        return {**value, 'title': '临时侧边聊天', 'temporary': True, 'host': self.host,
+        return {**value, 'title': chat.directory_title, 'temporary': True, 'host': self.host,
                 'draftAccountIdentity': 'temporary:' + identifier,
                 'hostLabel': self.host_label, 'connectionError': value.get('error'),
                 'attachedParent': {'id': chat.parent, 'host': self.host, 'title': '主聊天', 'available': True},

@@ -150,6 +150,7 @@ def check_runtime(executable, directory):
 class SideChat:
     def __init__(self, executable, home, parent, cwd, settings, runtime_factory=SideRuntime):
         self.parent, self.id = parent, None
+        self.directory_title = '临时侧聊'
         self.lock = threading.RLock()
         self.condition = threading.Condition(self.lock)
         self.sequence, self.viewers, self.touched = 0, 0, time.monotonic()
@@ -623,30 +624,40 @@ class SideChats:
 
     def find(self, identifier):
         with self.lock:
-            return next((chat for chat in self.chats.values() if chat.id == identifier), None)
+            return self.chats.get(identifier)
 
-    def directory_entry(self, parent):
-        """Read identity and idle version together without projecting history."""
+    def directory_entries(self, parent):
+        """Keep the oldest live child first for clients with one temporary slot."""
         with self.lock:
-            chat = self.chats.get(parent)
-            if not chat or chat.closed:
-                return None
-            version = chat.close_version()
-            return {'id': chat.id, **({'closeVersion': version} if version else {})}
+            rows = []
+            for chat in self.chats.values():
+                if chat.parent != parent or chat.closed:
+                    continue
+                version = chat.close_version()
+                rows.append({'id': chat.id, 'title': chat.directory_title,
+                             **({'closeVersion': version} if version else {})})
+            return rows
+
+    def _child(self, parent, identifier=None):
+        if identifier is None:
+            return next((chat for chat in self.chats.values() if chat.parent == parent), None)
+        chat = self.chats.get(identifier) if isinstance(identifier, str) else None
+        return chat if chat and chat.parent == parent else None
 
     def operate(self, parent, action, body, snapshot=None, settings=None, catalog_reader=None):
         with self.lock:
-            chat = self.chats.get(parent)
+            chat = self._child(parent, body.get('id'))
             if action == 'read':
                 return chat.view() if chat else {'id': None, 'connected': False, 'turns': [], 'requests': []}
             if action == 'create':
                 token = str(uuid.UUID(str(body.get('creationId', ''))))
                 if token in self.creations:
                     original_parent, child = self.creations[token]
-                    if original_parent != parent or not chat or chat.id != child:
+                    chat = self._child(parent, child)
+                    if original_parent != parent or not chat:
                         raise ValueError('此次创建的侧边聊天已关闭，请重新打开标签后新建')
                     return chat.view()
-                if chat:
+                if chat and body.get('newTemporary') is not True:
                     return chat.view()
                 if self.host != 'local':
                     raise ValueError('此预览暂支持网关电脑上的聊天，SSH 远程工作区尚未接入侧边聊天')
@@ -660,9 +671,14 @@ class SideChats:
                     self.checked = True
                     self._checked_executable = executable
                 chat = self.factory(executable, self.home, parent, snapshot['cwd'], settings)
+                if chat.id in self.chats or chat.id == parent:
+                    chat.close()
+                    raise SideChatError('无法核对临时侧聊编号')
                 chat.file_directory = tempfile.TemporaryDirectory(prefix='side-files-', dir=self.directory)
                 chat.uploads = Uploads(chat.file_directory.name)
-                self.chats[parent] = chat
+                ordinal = 1 + sum(source == parent for source, _ in self.creations.values())
+                chat.directory_title = '临时侧聊' if ordinal == 1 else f'临时侧聊 {ordinal}'
+                self.chats[chat.id] = chat
                 self.creations[token] = (parent, chat.id)
                 return chat.view()
             if not chat or chat.id != body.get('id'):
@@ -672,7 +688,7 @@ class SideChats:
                     chat.close(expected=body['closeVersion'])
                 else:
                     chat.close()
-                self.chats.pop(parent)
+                self.chats.pop(chat.id)
                 return {'closed': True}
         if action == 'skills':
             return catalog_reader.get_kind('skills', chat.state['cwd'], query=body.get('query', ''), offset=body.get('offset', 0), limit=200, refresh=body.get('refresh') is True, ids=body.get('selected', []))
@@ -702,7 +718,7 @@ class SideChats:
 
     def attachment(self, parent, child, operation, *args):
         with self.lock:
-            chat = self.chats.get(parent)
+            chat = self._child(parent, child)
             if self.host != 'local' or not chat or chat.id != child or chat.closed:
                 raise ValueError('此侧边聊天已关闭或已失效，请刷新标签')
             with chat.actions:

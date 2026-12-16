@@ -1,6 +1,7 @@
 """Exercise authenticated updates over the gateway's actual HTTP listener."""
 import base64
 import http.client
+import json
 import os
 import socket
 import struct
@@ -137,6 +138,56 @@ class UpdateSubscriptionTests(unittest.TestCase):
         for field in ('enabled', 'threadId', 'excluded'):
             with self.assertRaises(ValueError):
                 parse_specs({'specs': [{'kind': 'quota-continuation', field: True}]})
+
+    def test_side_directory_tracks_only_attached_metadata_and_never_activates(self):
+        from bridge.api.updates import parse_specs
+        from bridge.api.update_sources import source_for
+        topic = dict(kind='side-directory', provider='codex', host='local', entry='', id=support.THREAD)
+        for invalid in [dict(host='ssh'), dict(provider='claude'), dict(id='bad'), dict(action='create')]:
+            with self.assertRaises(ValueError):
+                parse_specs({'specs': [dict(topic, **invalid)]})
+        rows = []
+        target = SimpleNamespace(local=True, store=SimpleNamespace(attached_children=lambda parent:
+            [dict(row) for row in rows if row['attachedParentId'] == parent]),
+            side_chats=SimpleNamespace(directory_entries=lambda parent: []))
+        server = SimpleNamespace(bridge=SimpleNamespace(for_host=lambda _: target), desktop_sessions=None,
+                                 auth=SimpleNamespace(config={'mode':'password'}))
+        spec, = parse_specs({'specs': [topic]})
+        probe, _, _ = source_for(server, spec, 'device')
+        empty = probe()
+        rows.append(dict(id='sibling', attachedParentId='other', title='other'))
+        self.assertEqual(empty, probe())
+        rows.append(dict(id='new', attachedParentId=support.THREAD, title='saved'))
+        created = probe()
+        self.assertNotEqual(empty, created)
+        rows[-1]['title'] = 'renamed'
+        self.assertNotEqual(created, probe())
+        rows.pop()
+        self.assertEqual(empty, probe())
+        server.auth.config['mode'] = 'none'
+        with self.assertRaises(PermissionError):
+            probe()
+
+    def test_side_directory_stream_reports_desktop_changes_without_payloads(self):
+        topic = dict(kind='side-directory', provider='codex', host='local', entry='', id=support.THREAD)
+        rows = []
+        target = self.server.bridge
+        target.local = True
+        target.store = SimpleNamespace(attached_children=lambda parent: list(rows))
+        target.side_chats = SimpleNamespace(directory_entries=lambda parent: [])
+        auth = self.login()
+        payload = {'specs': [topic]}
+        self.assertEqual(self.request('POST', '/api/updates', payload, {'Cookie': auth['Cookie']})[0], 403)
+        conn = self.private_connection(6)
+        self.addCleanup(conn.close)
+        conn.request('POST', '/api/updates', json.dumps(payload), {**auth, 'Origin': self.origin,
+                     'Content-Type': 'application/json'})
+        response = conn.getresponse()
+        self.addCleanup(response.close)
+        self.assertEqual(response.status, 200)
+        for _ in range(2):
+            self.assertEqual(json.loads(self.next_event(response)[6:]), {'changed': [0], 'unavailable': []})
+            rows.append(dict(id='desktop-child', title='private title', cwd='/private'))
 
     def test_authenticated_topic_capabilities_match_the_subscription_validator(self):
         from bridge.api.updates import KINDS

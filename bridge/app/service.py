@@ -3655,11 +3655,12 @@ class Bridge:
             rows = self.store.attached_children(thread_id)
             for row in rows:
                 row.update(host=self.host, title=row.get('name') or row.get('title') or '未命名聊天')
-            child = self.side_chats.directory_entry(thread_id)
-            if child:
-                rows.insert(0, {**child, 'host': self.host, 'parentId': thread_id,
-                                'title': '临时侧边聊天', 'temporary': True})
-            return {'parentId': thread_id, 'chats': rows}
+            temporary = [dict(item, host=self.host, parentId=thread_id, temporary=True)
+                         for item in self.side_chats.directory_entries(thread_id)]
+            # Older readers reject two temporary rows in chats. Keep their
+            # original slot stable, and negotiate extra children separately.
+            return {'parentId': thread_id, 'chats': temporary[:1] + rows,
+                    'multipleTemporary': True, 'additionalTemporary': temporary[1:]}
         if action == 'end-temporary':
             self._side_snapshot(thread_id, body)
             if not body.get('closeVersion'):
@@ -7326,7 +7327,7 @@ class Bridge:
         if temporary:
             from bridge.features.sessions.temporary_session import TemporarySession
             with self.side_chats.lock:
-                session = self.side_chats.chats.get(parent)
+                session = self.side_chats.chats.get(child)
                 if (not session or session.id != child or session.parent != parent or
                         body['account'] != 'temporary:' + child):
                     raise ValueError('原临时侧聊已失效')

@@ -276,11 +276,12 @@ class SideChatServiceTests(unittest.TestCase):
         self.assertEqual(self.fixture.state, before)
 
     def test_directory_never_projects_temporary_history(self):
-        child = Mock(id=str(uuid.uuid4()), closed=False)
+        child = Mock(id=str(uuid.uuid4()), closed=False, directory_title='临时侧聊')
+        child.parent = support.THREAD
         child.view.side_effect = AssertionError('directory must not normalize history')
-        with patch.dict(self.bridge.side_chats.chats, {support.THREAD: child}), \
+        with patch.dict(self.bridge.side_chats.chats, {child.id: child}), \
              patch.object(self.bridge.store, 'attached_children', side_effect=lambda _: []):
-            self.assertIsNone(self.bridge.side_chats.directory_entry(str(uuid.uuid4())))
+            self.assertEqual(self.bridge.side_chats.directory_entries(str(uuid.uuid4())), [])
             result = self.bridge.side_chat(support.THREAD, 'phone', 'list', {})
             self.assertEqual(result['chats'][0]['id'], child.id)
             child.closed = True
@@ -302,6 +303,19 @@ class SideChatHttpTests(unittest.TestCase):
     tearDown = support.HttpTests.tearDown
     request = support.HttpTests.request
     login = support.HttpTests.login
+
+    def test_multiple_requires_versioned_explicit_temporary_creation(self):
+        path = '/api/sessions/' + support.THREAD + '/side-chat?host=local'
+        auth = self.login()
+        self.server.bridge.side_chat = Mock(return_value={'ok': True})
+        body = dict(action='create-temporary', account='c' * 64, version='a' * 24,
+                    creationId=str(uuid.uuid4()), newTemporary=True)
+        for invalid in [dict(body, newTemporary=flag) for flag in (1, False, None, 'true')] + [
+                dict(body, action='create'), {k: v for k, v in body.items() if k != 'version'}]:
+            self.assertEqual(self.request('POST', path, invalid, auth)[0], 400)
+        self.server.bridge.side_chat.assert_not_called()
+        self.assertEqual(self.request('POST', path, body, auth)[0], 200)
+        self.assertIs(self.server.bridge.side_chat.call_args.args[-1]['newTemporary'], True)
 
     def test_auth_csrf_and_closed_schema(self):
         path = '/api/sessions/'+support.THREAD+'/side-chat'
@@ -481,12 +495,12 @@ class SideAttachmentTests(unittest.TestCase):
         self.assertEqual(user['text'], '')
         self.assertEqual(user['attachments'][0]['id'], identifier)
         # Some app-server versions emit only assistant items for turn/start.
-        chat = self.manager.chats[self.parent]
+        chat = self.manager.find(self.child)
         chat.state['turns'][0]['items'] = [item for item in chat.state['turns'][0]['items'] if item['type'] != 'userMessage']
         restored = chat.view()['turns'][0]['messages'][0]
         self.assertEqual(restored['role'], 'user')
         self.assertEqual(restored['attachments'][0]['id'], identifier)
-        chat = self.manager.chats[self.parent]
+        chat = self.manager.find(self.child)
         inputs = chat.runtime.calls[-1][1]['input']
         self.assertEqual(inputs[1]['type'], 'localImage')
         self.assertEqual(inputs[1]['path'], artifact['localPath'])
@@ -509,7 +523,7 @@ class SideAttachmentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.manager.operate(other, 'send', {'id': child, 'text': 'read', 'submissionId': str(uuid.uuid4()), 'attachments': [identifier]})
         self.manager.operate(self.parent, 'send', {'id': self.child, 'text': 'read', 'submissionId': str(uuid.uuid4()), 'attachments': [identifier]})
-        inputs = self.manager.chats[self.parent].runtime.calls[-1][1]['input']
+        inputs = self.manager.find(self.child).runtime.calls[-1][1]['input']
         self.assertEqual(len(inputs), 1)
         self.assertIn('# Files mentioned by the user:', inputs[0]['text'])
         self.assertIn('## notes.txt: ', inputs[0]['text'])

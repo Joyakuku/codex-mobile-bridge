@@ -79,8 +79,8 @@ class RuntimeConsumerTests(unittest.TestCase):
                              [str(self.old), str(self.new)])
 
     @staticmethod
-    def side_chat(*_):
-        chat = SimpleNamespace(id=str(uuid.uuid4()))
+    def side_chat(executable, home, parent, cwd, settings):
+        chat = SimpleNamespace(id=str(uuid.uuid4()), parent=parent)
         chat.view = lambda: {'id': chat.id}
         chat.close = lambda: chat.file_directory.cleanup()
         return chat

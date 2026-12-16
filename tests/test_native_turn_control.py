@@ -657,7 +657,7 @@ class SideControl(unittest.TestCase):
         if temporary:
             session = SideChat('fixture', '/home', parent, '/example',
                                dict(model='fixture', modelProvider='fixture'), RuntimeFixture)
-            self.bridge.side_chats.chats[parent] = session
+            self.bridge.side_chats.chats[session.id] = session
             session.runtime.emit('turn/started', turn={'id': 'turn', 'status': 'inProgress'})
             source = TemporarySession(self.bridge, session)
         else:
@@ -1087,6 +1087,36 @@ class SideLifecycle(unittest.TestCase):
             self.assertEqual(fork.call_args.args[2:4], ('/example', self.parent))
             self.assertEqual(fork.call_args.args[5]['model'], 'fixture')
         self.rpc.assert_not_called()
+
+    def test_multiple_temporary_children_keep_legacy_default_and_distinct_receipts(self):
+        import uuid
+        self.prepare()
+        first = self.perform('create-temporary', self.create)
+        create = dict(self.create, creationId=str(uuid.uuid4()), newTemporary=True)
+        second = self.perform('create-temporary', create)
+        self.assertNotEqual(first['id'], second['id'])
+        self.assertEqual(self.perform('create-temporary', create), second)
+        listing = self.perform('list', {})
+        self.assertTrue(listing['multipleTemporary'])
+        self.assertEqual(listing['chats'][0]['id'], first['id'])
+        other, = listing['additionalTemporary']
+        self.assertEqual(other['id'], second['id'])
+        self.assertEqual(self.perform('read', {})['id'], first['id'])
+        self.assertEqual(self.perform('create-temporary', dict(self.create, creationId=str(uuid.uuid4()))), first)
+        earlier = self.bridge.side_chats.find(first['id'])
+        later = self.bridge.side_chats.find(second['id'])
+        self.assertIsNot(earlier.uploads, later.uploads)
+        end = dict(account=create['account'], version=create['version'], id=second['id'],
+                   closeVersion=listing['chats'][0]['closeVersion'])
+        with self.assertRaises(ValueError):
+            self.perform('end-temporary', end)
+        self.assertFalse(later.closed)
+        self.assertTrue(self.perform('end-temporary', dict(end, closeVersion=other['closeVersion']))['closed'])
+        self.assertTrue(later.closed)
+        self.assertFalse(earlier.closed)
+        with self.assertRaises(ValueError):
+            self.perform('create-temporary', create)
+        self.assertEqual(self.perform('list', {})['chats'][0]['id'], first['id'])
 
     def test_only_unchanged_idle_instance_may_be_ended(self):
         self.prepare()
