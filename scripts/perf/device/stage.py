@@ -52,7 +52,7 @@ patch(page,'  private showInfo(license:', '''  private lab: NetworkLab | null = 
   private stopLab(): void {
     this.lab?.stop(); this.lab = null; this.measuring = false;
   }
-  private async measure(index: number): Promise<void> {
+  private async measureNetwork(index: number): Promise<void> {
     if (this.measuring || !this.online || !this.foreground || this.readingOnly || !this.settings ||
         this.section !== '本次运行耗时' || (index !== 0 && !this.measured)) { return; }
     this.measuring = true; this.content = '正在测量专用测试连接';
@@ -81,7 +81,7 @@ patch(page,"if (this.section) { this.section = '';", "if (this.section) { this.s
 patch(page,"          Text('本次保留最近", """          Flex({ wrap: FlexWrap.Wrap }) {
             ForEach(['W0','S1','S2','S3','S4','S5','S6','S7'], (name: string, index: number) => {
               ActionButton({ label: name, secondary: true, available: !this.measuring,
-                action: () => { this.measure(index); } })
+                action: () => { this.measureNetwork(index); } })
             })
           }.width('100%')
           Text('本次保留最近""")
