@@ -768,6 +768,32 @@ def device_images():
             '删除缓存、升级中断、旧版回读、撤权和保留草稿均用独立副本验证。</p>')
 
 
+def device_path():
+    stats = []
+    for source, name in [('peer-validation', '隔离测量期间'), ('peer-path', '普通包 WiFi')]:
+        data = rows('matepad-wifi/'+source)
+        if not data:
+            continue
+        if any(r.get('path') not in ('unknown','direct','peerRelay','relayIndicated')
+               or any(r.get(k) is not None and (type(r[k]) is not int or r[k]<0) for k in ('rx','tx'))
+               or type(r.get('elapsedMs')) is not int or r['elapsedMs']<0 for r in data):
+            raise ValueError('invalid peer counters')
+        active = [r for r in data if (r.get('rx') or 0)+(r.get('tx') or 0)>0]
+        stats.append([name, len(data), len(active), sum(r['path']=='direct' for r in active),
+                      sum(r['path']=='peerRelay' for r in active),sum(r['path']=='relayIndicated' for r in active),
+                      sum(r['path']=='unknown' for r in data),sum(r.get('rx') or 0 for r in active),
+                      sum(r.get('tx') or 0 for r in active),max((round((r.get('tx') or 0)*1000/r['elapsedMs'])
+                          for r in active if r['elapsedMs']>=800),default='—')])
+    if not stats:
+        return ''
+    return ('<h3>Linux 活跃对端路径</h3>'+
+            table('窗口|间隔|有流量|活跃直连|节点中继|中继指示|未知间隔|收 B|发 B|峰值发 B/s',stats)+
+            '<p>仅观察系统 Tailscale 每秒状态，唯一在线活跃对端匹配鸿蒙节点。相邻快照的地址状态均支持直连，'
+            '才将有流量的区间计入活跃直连。中继指示不能证明实际业务经过 DERP。'
+            '计数是节点总量，不能与 RCP 相加，亦不能区分单个请求或排除秒内切换。'
+            '隔离测量仅在 lab17 部分时段采集。普通包采样独立。峰值只计有效间隔至少 800 ms 的区间。</p>')
+
+
 def device_startup():
     records = rows('matepad-wifi/startup-ui')
     if not records:
@@ -825,7 +851,11 @@ def device_results(tag):
         if not installed:
             continue
         ok = all(all(i.get(key) is True for key in ('signature','retained','success')) for i in installed)
-        startup.append([label,'通过' if ok else '失败',*observed(label)])
+        cold = [r['stages'] for r in samples(stages,label) if r['phase']=='cold']
+        for i, group in enumerate(cold or [[]], 1):
+            values = [next(iter(numeric([r.get(k) for r in group])), '—') for k in
+                      ('归档就绪','本机候选就绪','候选正文可见','发现节点就绪','原生身份核验','目录数据就绪','在线页已核对')]
+            startup.append([label+' · '+str(i),'通过' if ok else '失败',*values])
         runs = samples(resumes,label)
         times = numeric([r['ticks'][-1][0] for r in runs if r['ticks'][-1][2] is True])
         failed = numeric([r['ticks'][-1][0] for r in runs if r['ticks'][-1][2] is False])
@@ -853,15 +883,15 @@ def device_results(tag):
         owned=True,serve443=True,funnel=False,temporaryOnly=True,instanceChanged=True,healthy=True,sameSocket=True)
     html = ('<p>无线 HDC · HarmonyOS 7.0 · 60 Hz。base 和 cand10 在原网关上测量。'+
             ('随后核对临时侧聊并重启，健康和转发目标通过复核。后续包使用新网关。' if verified else '未确认网关重启。')+
-            '冷启动各取第一份，单位为毫秒。目录、在线页分别从各自发起时计时。工作会话随测量变化，不能把差异直接归因于包版本。</p>'+
-            table('包|同签名保留安装|本机正文可见|节点就绪|身份|目录|在线页',startup)+
+            '冷启动逐次列出，汇总矩阵各取第一份，单位为毫秒。目录、在线页分别从各自发起时计时。工作会话随测量变化，不能把差异直接归因于包版本。</p>'+
+            table('包与次序|同签名保留安装|归档就绪|候选就绪|本机正文可见|节点就绪|身份|目录|在线页',startup)+
             '<h3>连续回前台</h3>'+table('包|尝试|同进程|输入框出现|未出现|成功 P50 / P95 ms|最长失败观察 ms',wake)+
             '<p>Home 后等待 1.8 秒，启动原应用。定时读取控件树，计时包含无线调试开销。输入框存在不能证明允许发送。'
             '原版和 cand10 第二轮均在身份恢复后停留在重试页。暂停时重建工具行误清屏已用独立夹具复现。未将目录失败推断为线路中断。'
             '表内只统计成功上界，小于 20 个成功样本不报 P95。侧栏排除准备手势。详见 resume、stages、sidebar。</p>'+
             block('SmartPerf 分批中位数',table('包|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
                   '<p>各批采样窗口短，静止页面无持续刷新需求。帧率无法代表首帧延迟。</p>'))
-    return html + device_network(builds) + device_profiles() + read_pairs() + device_body() + device_clicks() + device_images() + device_startup(), {'W0':matrix}
+    return html + device_network(builds) + device_profiles() + read_pairs() + device_body() + device_clicks() + device_images() + device_startup() + device_path(), {'W0':matrix}
 
 
 def main():
