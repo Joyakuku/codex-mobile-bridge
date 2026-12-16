@@ -6998,3 +6998,63 @@ test('A07 the visible paragraph survives the transition from a long interrupted 
   assert.equal(page.source.getData(page.source.totalCount()-1).answer,full.text);
  }finally{page?.aboutToDisappear();f.close();}
 });
+
+test('A12 validated memory hits protect a hot preview under disk pressure without a write per tap',async()=>{
+ const f=await fixture();
+ try{
+  const {reader,wire,respond,target,auth}=snapshotFixture(f);
+  wire.sourceVersion='a'.repeat(24);auth.draftIdentity='f'.repeat(64);
+  const files=[1,2,3].map(n=>Buffer.alloc(64,n));
+  const ids=files.map(bytes=>crypto.createHash('sha256').update(bytes).digest('hex'));
+  wire.rows[0].attachments=ids.map(desktopId=>({type:'toolImage',desktopId,name:'fixture.png'}));
+  const proof=await reader.recent(target()),row=proof.page.rows[0];
+  f.context.Archive.previewCount=2;
+  let full=0;
+  const show=async i=>{
+   const child=reader.projectReader();
+   child.http.json=async(...args)=>args[1].includes('mode=watch')?{version:wire.sourceVersion}:respond(...args);
+   child.http.request=async(_base,path,_cookie,_limit,_consume,_body,headers)=>{
+    assert(path.includes(ids[i]));
+    const tag='"'+ids[i]+'"',hit=headers?.['If-None-Match']===tag;
+    if(!hit)full++;
+    return {status:hit?304:200,headers:{'Content-Type':'image/png',ETag:tag,'Cache-Control':'private, immutable'},
+     data:hit?new Uint8Array():new Uint8Array(files[i])};
+   };
+   assert(files[i].equals(await child.previewImage(proof,row,i)));
+  };
+  await show(0);await show(1);
+  const changed=()=>f.sql.prepare('SELECT total_changes() AS n').get().n;
+  const before=changed();
+  for(let i=0;i<10;i++)await show(0);
+  assert(changed()-before<=1);
+  await show(2);reader.previews.clear();
+  await show(0);assert.equal(full,3,'the recently validated preview was evicted');
+  await show(1);assert.equal(full,4);
+ }finally{f.close();}
+});
+
+test('A12 malformed single-block entries and over-budget batches never displace valid small previews',async()=>{
+ const f=await fixture();
+ try{
+  const base='https://gateway.example.ts.net';
+  const put=(key,n)=>f.archive.keepPreview(f.account,base,key,'test','image/png',new Uint8Array(n),()=>true);
+  const get=key=>f.archive.readPreview(f.account,base,key);
+  await put('tiny',17);
+  f.sql.exec("UPDATE preview_blocks SET part=1 WHERE key='tiny'");
+  assert.equal(await get('tiny'),null);
+  await put('tiny',17);
+  f.sql.exec("UPDATE preview_blocks SET data=zeroblob(18) WHERE key='tiny'");
+  assert.equal(await get('tiny'),null);
+  await put('tiny',17);
+  for(let i=0;i<140;i++)await put('small'+i,1);
+  f.context.Archive.previewCount=3;
+  f.context.Archive.previewBudget=4;
+  f.sql.exec("UPDATE preview_cache SET size=-1 WHERE key='small139'");
+  await put('last',2);
+  assert.deepEqual(f.sql.prepare('SELECT key FROM preview_cache ORDER BY used DESC,rowid DESC').all().map(v=>v.key),
+   ['last','small138','small137']);
+  assert.equal((await get('last'))[2].length,2);
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM preview_blocks').get().n,3);
+  assert.deepEqual(f.sql.prepare('PRAGMA foreign_key_check').all(),[]);
+ }finally{f.close();}
+});

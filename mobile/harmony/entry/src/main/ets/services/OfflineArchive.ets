@@ -90,8 +90,17 @@ export class OfflineArchive {
   // Only disposable, encrypted previews participate in this budget.
   // Keep blocks below the native result set's per-row size limit.
   private static readonly previewBlock: number = 256 * 1024;
-  private static readonly previewBudget: number = 64 * 1024 * 1024;
-  private static readonly previewCount: number = 256;
+  private static readonly previewBudget: number = 128 * 1024 * 1024;
+  private static readonly previewCount: number = 512;
+  private newestPreview: string = '';
+  // Used only to rank disposable copies. Consecutive validations of the
+  // newest copy cannot change the order, including after a memory hit.
+  async touchPreview(key: string, tag: string): Promise<void> {
+    if (this.newestPreview === key) { return; }
+    await this.db.run('UPDATE preview_cache SET used=MAX(?,(SELECT MAX(used)+1 FROM preview_cache)) WHERE key=? AND tag=?',
+      [Date.now(), key, tag]);
+    this.newestPreview = key;
+  }
   async readPreview(account: ArchiveAccount, address: string, key: string): Promise<ArchiveValue[] | null> {
     const meta = await this.db.rows('SELECT p.tag,p.mime,p.size FROM preview_cache p ' +
       'JOIN routes r ON r.address=p.address AND r.account=p.account JOIN accounts a ON a.id=r.account ' +
@@ -104,6 +113,11 @@ export class OfflineArchive {
     const rows = await this.db.rows('SELECT part,CASE WHEN length(data)<=? THEN data END FROM preview_blocks ' +
       'WHERE key=? ORDER BY part LIMIT 33', [block, key]);
     if (rows.length !== Math.ceil(size / block)) { return null; }
+    if (rows.length === 1) {
+      const first = rows[0][1];
+      return rows[0][0] === 0 && first instanceof Uint8Array && first.length === size ?
+        [meta[0][0], meta[0][1], first] : null;
+    }
     const data = new Uint8Array(size);
     for (let i = 0; i < rows.length; i++) {
       const bytes = rows[i][1];
@@ -113,6 +127,26 @@ export class OfflineArchive {
     }
     return [meta[0][0], meta[0][1], data];
   }
+  private async trimPreviews(): Promise<void> {
+    // Most writes fit. Avoid copying the whole directory into ArkTS on each insert.
+    const totals = await this.db.rows('SELECT COUNT(*),TOTAL(size),MIN(size),MAX(size) FROM preview_cache');
+    if ((totals[0][0] as number) <= OfflineArchive.previewCount && (totals[0][1] as number) <= OfflineArchive.previewBudget &&
+        (totals[0][2] as number) >= 1 && (totals[0][3] as number) <= 8 * 1024 * 1024) { return; }
+    const order = await this.db.rows('SELECT rowid,size FROM preview_cache ORDER BY used DESC,rowid DESC');
+    let total = 0, count = 0;
+    const remove: ArchiveValue[] = [];
+    for (const row of order) {
+      const size = row[1] as number;
+      if (count >= OfflineArchive.previewCount || !Number.isSafeInteger(size) || size < 1 ||
+          size > 8 * 1024 * 1024 || total + size > OfflineArchive.previewBudget) {
+        remove.push(row[0]);
+      } else { total += size; count++; }
+    }
+    while (remove.length) {
+      const batch = remove.splice(0, 128);
+      await this.db.run('DELETE FROM preview_cache WHERE rowid IN (' + batch.map(() => '?').join(',') + ')', batch);
+    }
+  }
   async keepPreview(account: ArchiveAccount, address: string, key: string, tag: string, mime: string,
     data: Uint8Array, current: () => boolean): Promise<void> {
     if (!current() || !data.length || data.length > 8 * 1024 * 1024) { return; }
@@ -121,24 +155,18 @@ export class OfflineArchive {
         owner.id !== account.id || owner.identity !== account.identity || owner.gateway !== account.gateway || !current()) { return; }
     await this.transaction(async () => {
       await this.db.run('INSERT OR REPLACE INTO preview_cache(key,address,account,epoch,revision,tag,mime,size,used) ' +
-        'VALUES(?,?,?,?,?,?,?,?,?)', [key, address, account.id, account.epoch, account.revision, tag, mime, data.length, Date.now()]);
+        'VALUES(?,?,?,?,?,?,?,?,MAX(?,COALESCE((SELECT MAX(used)+1 FROM preview_cache),0)))',
+        [key, address, account.id, account.epoch, account.revision, tag, mime, data.length, Date.now()]);
       const block = OfflineArchive.previewBlock;
       for (let offset = 0; offset < data.length; offset += block) {
         if (!current()) { throw new Error('图片已关闭'); }
         await this.db.run('INSERT INTO preview_blocks(key,part,data) VALUES(?,?,?)',
           [key, offset / block, data.slice(offset, offset + block)]);
       }
-      const order = await this.db.rows('SELECT key,size FROM preview_cache ORDER BY used DESC,rowid DESC');
-      let total = 0;
-      for (let i = 0; i < order.length; i++) {
-        const size = order[i][1] as number;
-        if (i >= OfflineArchive.previewCount || !Number.isSafeInteger(size) || size < 1 ||
-            total + size > OfflineArchive.previewBudget) {
-          await this.db.run('DELETE FROM preview_cache WHERE key=?', [order[i][0]]);
-        } else { total += size; }
-      }
+      await this.trimPreviews();
       if (!current()) { throw new Error('图片已关闭'); }
     });
+    this.newestPreview = key;
   }
   async serial(work: () => Promise<Object | null>): Promise<Object | null> {
     const operation = this.tail.then(work); this.tail = operation.then(() => {}, () => {}); return operation;

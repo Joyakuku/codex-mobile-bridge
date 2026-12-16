@@ -1867,10 +1867,9 @@ export class OnlineReader {
             });
           } else { await this.removePreview(diskKey); }
         } catch { /* Storage pressure must not hide a validated network image. */ }
-      } else if (diskKey && !memory) {
+      } else if (diskKey) {
         await this.archive.serial(async () => {
-          if (current()) { await this.archive.db.run('UPDATE preview_cache SET used=? WHERE key=? AND tag=?',
-            [Date.now(), diskKey, tag]); }
+          if (current()) { await this.archive.touchPreview(diskKey, tag); }
           return null;
         }).catch(() => {});
       }
