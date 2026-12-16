@@ -64,9 +64,9 @@ code{overflow-wrap:anywhere}small{color:#506c73}details+details{border-top:1px s
 #flow{max-height:370px;overflow:auto;margin-top:14px}a{color:#006c62}nav a{margin-right:20px;font-weight:600}
 @media(max-width:700px){.grid{grid-template-columns:1fr;gap:0}section,.card{padding:15px}main,header>div{padding:12px}table{min-width:680px}.track{grid-template-columns:75px 1fr 76px;gap:4px}}
 </style><header><div><span>LINUX　/　HARMONYOS　 ·　""" + escape(run) + """</span>
-<h1>正文恢复、发送与私网等待</h1><p>隔离实验记录 · 本机数据 · 无外部资源</p></div></header><main>
+<h1>正文恢复、发送与私网等待</h1><p>隔离实验与设备观测 · 本机数据 · 无外部资源</p></div></header><main>
 <nav><a href="#body">正文</a><a href="#net">网络</a><a href="#trace">请求</a><a href="#device">真机矩阵</a><a href="#audit">验收</a></nav>
-<p class="alert">设备受阻 · 本轮 HDC 未发现 MatePad Mini，未覆盖安装。W0 与 S1–S7 真机指标均未测。实际业务直连、DERP 和峰值 MB/s 来源未知，无法确认中继影响。真实蜂窝另验。</p>"""
+<p class="alert">原始 WiFi 与隔离模拟单独统计，设备覆盖范围见第 07 节。实际业务直连、DERP 和用户观察到的 MB/s 峰值来源未知，无法确认中继影响。真实蜂窝另验。</p>"""
 
 
 def growth_chart(versions):
@@ -160,7 +160,7 @@ def payload(report):
     savings = 100*(1-growth[1][3]/growth[0][3])
     report += f"""<div class="grid"><div class="card">完整且复制模型一致<b>{counts[1]} / {len(after)}</b>基线 {counts[0]} / {len(before)}</div>
     <div class="card">32 步增长 · 文本字节降幅<b>{savings:.1f}%</b>含问题与预览，未含 HTTP 头</div>
-    <div class="card">真机对照覆盖<b>未测</b>签名校验与安装分开记录</div></div><div id="body"></div>"""
+    <div class="card">真机保留数据安装<b>{sum(i.get("success") is True and i.get("retained") is True for i in rows("matepad-wifi/installation"))} 次</b>详见原始 WiFi 分组</div></div><div id="body"></div>"""
     sizes = sorted(set(i['points'] for i in after))
     if any(type(item[key]) is not int for item in before+after for key in ('points','raw','requests','gzipCandidate')):
         raise ValueError('invalid size counters')
@@ -405,7 +405,7 @@ def bench():
         meta = f"累计 {soak[-1]['observed']:,} 个分片事件。"+meta+'。堆和 RSS 单位为字节，open 为每轮结束存活模拟请求数。'
     return section('04　诊断开销与资源观察',table('环境|模式|批数|中位 ms|P95 ms|最大 ms',results)+
                    '<p>Unix 套接字每次新连，预热 5 对后随机交替。Node 注入内存 RCP，每批 2500 次请求与分片解析，批间显式 GC。'+meta+
-                   '短时测试无法验证设备长期内存、温度和长帧。RCP、Go 节点、模型等待与工具耗时没有实机采样。</p>')
+                   '短时测试无法验证设备长期内存、温度和长帧。模型等待与工具耗时没有实机采样。</p>')
 
 
 def manifest():
@@ -447,11 +447,118 @@ def manifest():
                 reading.append([label,row['size'],row['first']['n'],row['first']['p50'],row['first']['p95'],
                                 row['paragraphs']['total']['p95'],row['openCode']['total']['p95']])
     return section('05　版本与回归',table('构建|源码提交|签名调试包 SHA-256',result)+
-                   '<p>版本号保持不变。构建校验包含证书、profile、资源与原生模块。未安装、未替换运行网关。Node 总集与鸿蒙集有重叠，不能相加。后端 source-only 未执行 Swift 和 Windows 原生夹具。</p>'+
+                   '<p>版本号保持不变。构建校验包含证书、profile、资源与原生模块。安装与网关重启另见设备记录。Node 总集与鸿蒙集有重叠，不能相加。后端 source-only 未执行 Swift 和 Windows 原生夹具。</p>'+
                    table('本地证据文件|状态|统计',tests)+
                    (block('本机阅读投影 · Node 毫秒',
                          table('版本|消息|首屏 n|首屏 P50|首屏 P95|段落 P95|代码 P95',reading)+
                          '<p>每个规模预热 8 轮，段落和代码各 720 次。单次运行易受 CPU 调度与 GC 影响，不能换算为真机帧耗时。</p>') if reading else ''))
+
+
+def device_network(builds):
+    intervals, completed, requests = [], [], []
+    for run in rows('matepad-wifi/network'):
+        label, phase = run['label'], run['phase']
+        if label not in builds or phase not in ('visible', 'warm-detail', 'sidebar'):
+            continue
+        name = label + ' · ' + {'visible':'阅读与设置','warm-detail':'两次恢复','sidebar':'侧栏'}[phase]
+        rx = run['rcp_receive']
+        fields = [rx[k] for k in ('seconds','received_bytes','peak_Bps','longest_at_least_1_MBps_s')]
+        if len(numeric(fields)) != 4 or not 1 <= fields[0] <= 30:
+            raise ValueError('invalid receive summary')
+        bins = rx['windows']
+        if len(bins) != fields[0] or sum(b['bytes'] for b in bins) != fields[1] or max(b['bytes'] for b in bins) != fields[2]:
+            raise ValueError('inconsistent device totals')
+        if sum(rx['by_route'].values()) != fields[1]:
+            raise ValueError('invalid route total')
+        intervals.append([name,*fields,*[rx['by_route'].get(k,0) for k in ('sessions','process','recent','overflow')]])
+        records = [r for op in run['operations'].values() for r in op['requests']]
+        sampled = [r for r in records if 'offset_us' in r]
+        if len(records) != run['requests'] or run['ignored_lines']:
+            raise ValueError('invalid request summary')
+        clock = numeric([op.get('uncertainty_us') for op in run['operations'].values()])
+        completed.append([name,len(records),len(sampled),sum(r['raw_bytes'] for r in sampled),
+                          sum(r['encoded_bytes'] for r in sampled),run['handler_connections'],
+                          run['repeated_handler_samples'],max(clock,default='—')])
+        for key in ('auth','sessions','process','watch','recent','updates','other'):
+            group = [r for r in records if r['route']==key]
+            if group:
+                sizes = [r['bytes'] for r in group]
+                requests.append([name,key,len(group),sum(sizes),min(sizes),max(sizes),
+                                 median(r['elapsed_ms'] for r in group),sum(r['status']!=200 for r in group)])
+    if not intervals:
+        return ''
+    return ('<h3>短时详细诊断 · 原始 WiFi</h3>'+
+            table('包与场景|整秒|接收 B|峰值 B/s|连续 ≥1 MB/s 秒|目录 B|工具 B|最近页 B|未分列 B',intervals)+
+            '<p>含开关设置、侧栏和订阅流量。每秒前 8 个请求之外的字节归入未分列。表中仅摘录主要类别。不能按相同大小判定重复。'
+            '计数截止 RCP 接收回调，未包含协议、HDC 或线路开销。</p>'+
+            table('包与场景|保留请求|网关关联|原始 B|编码 B|连接|后续响应|操作校时最大半宽 μs',completed)+
+            '<p>请求环形表和整秒窗口可能覆盖不同时间，不能相加。原始和编码仅统计与网关关联的响应。'
+            '连接只统计 Serve 到处理器。无操作号或跨越长时间的请求不做操作校时。</p>'+
+            block('按请求查看流量与耗时',table('场景|接口|次数|接收 B|最小 B|最大 B|中位 ms|非 200',requests)))
+
+
+def device_results(tag):
+    """Summarize only recognized builds and numeric observations from the device."""
+    base = 'matepad-wifi/'
+    installs = rows(base+'installation')
+    stages = rows(base+'stages')
+    resumes = rows(base+'resume')
+    slides = rows(base+'sidebar')
+    sp = rows(base+'smartperf')
+    if not installs:
+        return '<p>未提供设备安装证据。</p>', {}
+    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', tag]))
+    startup, wake, health, matrix = [], [], [], {}
+    def samples(data, label):
+        return [r for r in data if r.get('label') == label]
+    def summary(v):
+        return f'{fmt(median(v))} / {fmt(pct(v))}' if v else '—'
+    def observed(label):
+        cold = next((r['stages'] for r in samples(stages,label) if r['phase']=='cold'), [])
+        return [next(iter(numeric([r.get(k) for r in cold])), '—') for k in
+                ('候选正文可见','发现节点就绪','原生身份核验','目录数据就绪','在线页已核对')]
+    for label in builds:
+        installed = samples(installs,label)
+        if not installed:
+            continue
+        ok = all(all(i.get(key) is True for key in ('signature','retained','success')) for i in installed)
+        startup.append([label,'通过' if ok else '失败',*observed(label)])
+        runs = samples(resumes,label)
+        times = numeric([r['ticks'][-1][0] for r in runs if r['ticks'][-1][2] is True])
+        failed = numeric([r['ticks'][-1][0] for r in runs if r['ticks'][-1][2] is False])
+        wake.append([label,len(runs),sum(r['same'] is True for r in runs),len(times),len(failed),
+                     summary(times),max(failed,default='—')])
+        for record in samples(sp,label):
+            series = record['samples']
+            if series:
+                health.append([label,len(series)]+[round(median(v),2) if v else '—' for v in
+                    [numeric([r.get(k) for r in series]) for k in ('pss','ProcCpuUsage','fps','soc_thermal')]])
+    for op,source,unit in [
+        ('冷启动',lambda l: [(v,True) for v in numeric([observed(l)[0]])],'候选正文可见'),
+        ('前后台恢复',lambda l: [(r['ticks'][-1][0],r['ticks'][-1][2]) for r in samples(resumes,l)],'输入框轮询上界'),
+        ('打开侧栏',lambda l: [(r['upper_ms'],r['success']) for r in samples(slides,l)
+                                if r['action']=='open' and 'iteration' in r],'手势和轮询上界')]:
+        groups = [source(l) for l in ('base',tag)]
+        if not any(groups):
+            continue
+        good = [numeric([n for n,ok in g if ok is True]) for g in groups]
+        lost = [len(g)-len(v) for g,v in zip(groups,good)]
+        matrix[op]=[' / '.join(str(len(g)) for g in groups),*map(summary,good),unit,
+                    ' / '.join(map(str,lost)), '有失败' if any(lost) else '已采样']
+    gateway = root/base/'gateway.json'
+    verified = gateway.is_file() and json.loads(gateway.read_text()) == dict(
+        owned=True,serve443=True,funnel=False,temporaryOnly=True,instanceChanged=True,healthy=True,sameSocket=True)
+    html = ('<p>无线 HDC · HarmonyOS 7.0 · 60 Hz。base 和 cand10 在原网关上测量。'+
+            ('随后核对临时侧聊并重启，健康和转发目标通过复核。后续包使用新网关。' if verified else '未确认网关重启。')+
+            '冷启动各取第一份，单位为毫秒。目录、在线页分别从各自发起时计时。工作会话随测量变化，不能把差异直接归因于包版本。</p>'+
+            table('包|同签名保留安装|本机正文可见|节点就绪|身份|目录|在线页',startup)+
+            '<h3>连续回前台</h3>'+table('包|尝试|同进程|输入框出现|未出现|成功 P50 / P95 ms|最长失败观察 ms',wake)+
+            '<p>Home 后等待 1.8 秒，启动原应用。定时读取控件树，计时包含无线调试开销。输入框存在不能证明允许发送。'
+            '原版和 cand10 第二轮均在身份恢复后停留在重试页。暂停时重建工具行误清屏已用独立夹具复现。未将目录失败推断为线路中断。'
+            '表内只统计成功上界，小于 20 个成功样本不报 P95。侧栏排除准备手势。详见 resume、stages、sidebar。</p>'+
+            block('SmartPerf 分批中位数',table('包|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
+                  '<p>各批采样窗口短，静止页面无持续刷新需求。帧率无法代表首帧延迟。</p>'))
+    return html + device_network(builds), {'W0':matrix}
 
 
 def main():
@@ -459,7 +566,9 @@ def main():
         raise ValueError('expected measurement date')
     versions = manifest()
     html = payload(header(args.date))+network()+trace()+bench()+versions+sending()+supplement()
-    html += Path(__file__).with_name('review.html').read_text()
+    devices, matrix = device_results(args.evidence)
+    html += (Path(__file__).with_name('review.html').read_text()
+             .replace('<!--devices-->', devices).replace('/*matrix*/{}', json.dumps(matrix)))
     (root/'report.html').write_text(html+'</main></html>')
 
 
