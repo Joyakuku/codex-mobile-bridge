@@ -972,6 +972,57 @@ def device_images():
             '删除缓存、升级中断、旧版回读、撤权和保留草稿均用独立副本验证。</p>')
 
 
+def device_node():
+    data = rows('matepad-wifi/node-ui')
+    if not data:
+        return ''
+    summary, policies = [], []
+    versions = {'lab24':'全程', 'lab25':'仅拨号'}
+    for run in data:
+        label = run['label']
+        if label not in versions:
+            raise ValueError('unknown node experiment')
+        revision = (root/('revision-'+label)).read_text().strip()
+        digest = (root/('hap-'+label)).read_text().strip()
+        if not re.fullmatch(r'[a-f0-9]{40}',revision) or not re.fullmatch(r'[a-f0-9]{64}',digest):
+            raise ValueError('missing node provenance')
+        if not run['clean'] or len(run['rows'])!=20:
+            summary.append([label,revision[:8],'中止',len(run['rows'])]+['—']*10)
+            continue
+        for i,r in enumerate(run['rows']):
+            if (len(r)!=12 or any(type(v)!=int or v<0 or v>60000 for v in r) or
+                    r[0]!=i or r[1]!=[350,50,50,350][i%4] or r[2]!=1 or
+                    r[4:10]!=sorted(r[4:10]) or r[10]<1 or r[11]<1):
+                raise ValueError('invalid node timing')
+        for delay in (350,50):
+            group = [r for r in run['rows'] if r[1]==delay]
+            measures = [[r[4],r[5]-r[4],r[6]-r[5],r[7]-r[6],r[9]-r[8],r[11],r[3]] for r in group]
+            lags = [m[4] for m in measures]
+            summary.append([label,revision[:8],versions[label]+' '+str(delay),len(group)]+
+                           [median(v) for v in zip(*measures)]+[min(lags),max(lags),sum(r[10]-1 for r in group)])
+    replay = rows('node-actual')
+    if replay:
+        if Counter((r['label'],r['i'],r['variant']) for r in replay)!=Counter(
+                (run['label'],i,v) for run in data if run['clean'] for i in range(20) for v in range(2)):
+            raise ValueError('unpaired node replay')
+        for variant,name in enumerate(('固定 350','拨号 50')):
+            group = [r for r in replay if r['variant']==variant]
+            for key in ('lag','polls'):
+                if any(type(r[key])!=int or not 0<=r[key]<=1000 for r in group):
+                    raise ValueError('invalid node replay')
+            policies.append([name,len(group)]+[measure([r[k] for r in group])
+                             for k in ('lag','polls') for measure in (median,pct,max)])
+    return ('<h3>真机 WiFi · 进程内重新建立节点</h3>'+
+            table('包|源码|查询间隔 ms|n|读存储|Start|等 Running|解析与 TCP|发布到发现|查询次数|到代理就绪|发现最小|发现最大|额外拨号总数',summary)+
+            '<p>各阶段以毫秒中位数列出，每组十次，发现最小及最大指发布到发现的范围。每四次按 350、50、50、350 毫秒交错。'
+            '首次探测仅连接已选电脑的 443，不读取业务。每次关闭节点，数据取自 node-ui.jsonl。'
+            'Go 端从代理就绪到 ArkTS 读到状态是可直接测得的发现延迟。'
+            '节点启动和首次 TCP 探测存在秒级波动。不能将总时长差全部归因于查询间隔。lab25 较短间隔组从启动到代理就绪用时更长，未证明端到端加速。未确认每次请求的实际直连或中继路径。</p>'+
+            (block('固定已测节点时间线 · ArkTS 回放',table('策略|n|发现中位 ms|P95|最大|查询中位|P95|最大',policies)+
+                   '<p>对每次实际节点进入 Running 与代理发布的时间点，分别运行两版打开逻辑，比较发现延迟与本机查询次数。'
+                   '回放使用确定性计时器，未模拟线程调度和应用冷启动，不能合并到真机样本。</p>') if policies else ''))
+
+
 def device_path():
     stats = []
     for source, name in [('peer-validation', '隔离测量期间'), ('peer-path', '普通包 WiFi')]:
@@ -1040,7 +1091,7 @@ def device_results(tag):
     sp = rows(base+'smartperf')
     if not installs:
         return '<p>未提供设备安装证据。</p>', {}
-    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', 'cand17', 'cand18', 'cand20', tag]))
+    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', 'cand17', 'cand18', 'cand20', 'cand21', tag]))
     startup, wake, health, matrix = [], [], [], {}
     def samples(data, label):
         return [r for r in data if r.get('label') == label]
@@ -1116,7 +1167,7 @@ def device_results(tag):
             '表内只统计成功上界，小于 20 个成功样本不报 P95。侧栏排除准备手势。详见 resume、stages、sidebar。</p>'+
             block('SmartPerf 分批中位数',table('包|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
                   '<p>各批采样窗口短，静止页面无持续刷新需求。帧率无法代表首帧延迟。</p>'))
-    return html + device_network(builds) + device_profiles() + read_pairs() + device_body() + device_quiet() + prefix_layout() + device_clicks() + device_images() + device_startup() + device_path(), {'W0':matrix}
+    return html + device_network(builds) + device_profiles() + read_pairs() + device_body() + device_quiet() + prefix_layout() + device_clicks() + device_images() + device_startup() + device_node() + device_path(), {'W0':matrix}
 
 
 def main():
