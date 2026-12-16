@@ -101,3 +101,52 @@ patch(lab, code[code.index("    const upload ="):code.index("    const start = t
       'Cache-Control': 'no-store' });
 """)
 patch(lab, ' || (large && bytes !== 491666)', '')
+
+if sys.argv[2:] == ['--stream']:
+    subscription = ets/'services/SessionSubscription.ets'
+    if subscription.resolve() != subscription:
+        raise SystemExit('linked subscription')
+    patch(reader, "import { NetworkLab }", "import { SessionSubscription } from './SessionSubscription';\nimport { NetworkLab }")
+    patch(reader, '    lab.read = async' + (here/'SessionRead.ets.in').read_text().split('    lab.read = async')[1],
+          (here/'StreamRead.ets.in').read_text())
+    patch(lab, (here/'SessionLink.ets.in').read_text(), (here/'StreamLink.ets.in').read_text())
+    patch(lab, 'this.read = null;', 'this.dial = null;')
+    # Only the explicitly reserved child is passed through. Do not change other subscriptions.
+    patch(reader, '  private labProjection:', '''  labClient(): GatewayHttp | null {
+    return this.http.testSession ? this.http : null;
+  }
+  private labProjection:''')
+    patch(subscription, 'this.reader = reader.projectReader();', '''const labClient = reader.labClient();
+    this.reader = labClient ? reader : reader.projectReader();
+    if (labClient) {
+      this.transport.testSession = labClient.testSession;
+      this.transport.testPort = labClient.testPort;
+      this.transport.testMonitor = labClient;
+    }''')
+    patch(http, "  testSession: string = '';", """  testSession: string = '';
+  testSingle: boolean = false;
+  testStreams: number = 0;
+  testMonitor: GatewayHttp | null = null;""")
+    patch(http, 'const batch = body === undefined', 'const batch = !this.testSingle && body === undefined')
+    code = http.read_text()
+    start = code.index('      const allowed = path ===')
+    end = code.index('    const proxy = checking', start)
+    patch(http, code[start:end], r'''      if (!cookie || (this.testPort && !/^http:\/\/127\.0\.0\.1:[0-9]{4,5}$/.test(this.testPort))) {
+        throw new Error('closed');
+      }
+      if (this.testMonitor) {
+        const expected = JSON.stringify({ 'specs': [{ 'kind': 'session', 'provider': 'codex',
+          'entry': '', 'host': 'local', 'id': this.testSession } as Record<string, string>] } as Record<string, Object>);
+        if (path !== '/api/updates' || body !== expected || !consume || Object.keys(extra).length !== 1 ||
+            !/^[a-zA-Z0-9_-]{32,128}$/.test(extra['X-CSRF-Token']) ||
+            this.testSession !== this.testMonitor.testSession || this.testPort !== this.testMonitor.testPort) {
+          throw new Error('closed');
+        }
+        this.testMonitor.testStreams++;
+      } else {
+        if ((path !== '/api/auth' && path !== this.testList && path !== this.testList + '&member=' + this.testSession) ||
+            body !== undefined || consume || Object.keys(extra).length) { throw new Error('closed'); }
+        this.testCalls++;
+      }
+    }
+''')

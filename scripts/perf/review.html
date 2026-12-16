@@ -22,11 +22,12 @@
 </details></section>
 <section id="device"><h2>07　MatePad Mini · 原始 WiFi 与分档验证</h2>
 <!--devices--><p>同 WiFi 保持原样。P95 目标为缓存会话 200 ms、内存切换 100 ms、侧栏 150 ms、发送反馈 100 ms、本地状态 150 ms，缓存图片首显争取 100 ms。</p>
+<p>表内单位为毫秒。在线重开和增量刷新仅测阅读器，订阅仅测首个有效变更。三行均为同一测量包交错对照，包名见口径列。界面可见及上游受理仍单列。少于 20 个成功样本时 P95 留空。</p>
 <label>设备网络 <select id="deviceNet"><option>W0</option><option>S1</option><option>S2</option><option>S3</option><option>S4</option><option>S5</option><option>S6</option><option>S7</option></select></label>
 <div class="scroll"><table><thead><tr><th>档位与操作</th><th>基线 / 候选 n</th><th>基线 P50 / P95</th><th>候选 P50 / P95</th><th>口径</th><th>失败 / 超时</th><th>状态</th></tr></thead><tbody id="deviceRows"></tbody></table></div>
 <script>
 const measured=/*matrix*/{};
-function device(){const list=el('deviceRows');list.replaceChildren();for(const op of '冷启动 热启动 打开侧栏 打开历史会话 重复打开会话 内存切换 点击发送反馈 本地发送状态 上游受理消息 首段正文出现 正文完整补齐 Markdown打开 首次图片加载 重复图片加载 前后台恢复 网络重连'.split(' ')){
+function device(){const list=el('deviceRows');list.replaceChildren();for(const op of '冷启动 热启动 打开侧栏 打开历史会话 重复打开会话 内存切换 点击发送反馈 本地发送状态 上游受理消息 首段正文出现 正文完整补齐 Markdown打开 首次图片加载 重复图片加载 前后台恢复 网络重连 在线重开 在线增量刷新 订阅至有效提示'.split(' ')){
 const row=document.createElement('tr');const net=el('deviceNet').value;for(const value of [net+' · '+op,...(measured[net]?.[op]||['未测','未测','未测','—','未测','未测'])]){const cell=document.createElement('td');cell.textContent=value;row.append(cell)}list.append(row)}}
 el('deviceNet').onchange=device;device();
 </script>
@@ -37,7 +38,7 @@ el('deviceNet').onchange=device;device();
 <tr><td>A03 通知</td><td>notificationRead、目标跳转</td><td>目标校验，推送未测</td></tr>
 <tr><td>A04 目录管理</td><td>sessions、list、活动订阅</td><td>普通包创建独立对话并打开，双栏显示未测</td></tr>
 <tr><td>A05 存储离线</td><td>OfflineArchive、history-transfer</td><td>旧块、损坏与恢复，数据库限页见存储故障，真机低存储未测</td></tr>
-<tr><td>A06 前后台</td><td>暂停代理、节点复探、订阅重建</td><td>代理与生命周期测试，系统冻结未测</td></tr>
+<tr><td>A06 前后台</td><td>暂停代理、节点复探、订阅重建</td><td>普通包回前台、独立会话订阅和模拟切断，系统冻结未测</td></tr>
 <tr><td>A07 阅读搜索</td><td>recent、older、range、body</td><td>前缀、变更、跟随、分组、搜索定位及锚点，长帧分布未测</td></tr>
 <tr><td>A08 输入与询问</td><td>send、delivery、reply-request</td><td>输入隔离、技能与审批，键盘未测</td></tr>
 <tr><td>A09 回执队列</td><td>message-management、delivery</td><td>未知只核对，真实竞争未测</td></tr>
@@ -55,7 +56,7 @@ el('deviceNet').onchange=device;device();
 <tr><td>02 选型与来源</td><td>部分通过</td><td>scripts/perf/README.md，部分华为动态文档未获取</td></tr>
 <tr><td>03 操作与接口</td><td>部分通过</td><td>第 07 节覆盖功能入口，非每条路由的实机观测</td></tr>
 <tr><td>04 两端诊断</td><td>部分通过</td><td>主侧聊、开页及订阅拨号已有独立操作号，关联请求和网关一跳连接。未贯通实际传输和绘制</td></tr>
-<tr><td>05 W0 与七档</td><td>部分通过</td><td>第 02 节仅为 Linux TCP，第 07 节单列真机校准、连接复用、独立会话重开与刷新。未覆盖所有业务</td></tr>
+<tr><td>05 W0 与七档</td><td>部分通过</td><td>第 02 节仅为 Linux TCP，第 07 节单列真机校准、连接复用、独立会话重开、刷新和订阅。未覆盖所有业务</td></tr>
 <tr><td>06 DERP 归因</td><td>部分通过</td><td>仅有活跃节点路径采样，真实 DERP 耗时未测</td></tr>
 <tr><td>07 MB/s 归因</td><td>部分通过</td><td>第 07 节采集了 RCP 整秒窗口，不能解释全部线路峰值</td></tr>
 <tr><td>08 正文</td><td>通过 · 回放</td><td>真机复现非 BMP 长度误判，丢末块后补读与整篇操作通过。原始会话未归因</td></tr>

@@ -830,7 +830,103 @@ def device_body():
             '此实验不包含实际网络、在线身份核验或用户原始消息。详见 matepad-wifi/body-ui.jsonl。</p>')
 
 
-def device_sessions():
+def device_streams(matrix):
+    data = rows('matepad-wifi/stream-pairs')
+    wake = []
+    for batch in rows('matepad-wifi/stream-resume'):
+        tag = batch['label']
+        if not re.fullmatch('cand[0-9]+', tag):
+            raise ValueError('invalid resume sample')
+        for op in batch['operations'].values():
+            if op['kind'] != 'stream':
+                continue
+            times = dict(op['relative_ms'])
+            reads = [r for r in op['requests'] if r['route'] in ('auth','sessions')]
+            tls = [r['rcp_ms'][2] for r in reads if r.get('rcp_ms')]
+            wake.append([tag, len(reads), sum(r['bytes'] for r in reads if r['route']=='sessions'),
+                         sum(n>0 for n in tls) if len(tls)==len(reads) else '—',
+                         times.get('subscribeStart','—'), times.get('firstBytes','—')])
+    if not data and not wake:
+        return ''
+    sections = []
+    for tag in sorted({r['label'] for r in data}):
+        if not re.fullmatch('lab[0-9]+', tag):
+            raise ValueError('invalid stream tag')
+        rev = (root/('revision-'+tag)).read_text().strip()
+        digest = (root/('hap-'+tag)).read_text().strip()
+        if not re.fullmatch('[a-f0-9]{40}', rev) or not re.fullmatch('[a-f0-9]{64}', digest):
+            raise ValueError('invalid stream provenance')
+        normal, faults, missing, counts = [], [], [], []
+        for phase in ['W0','S1','S2','S3','S4','S5','S6','S7']:
+            batches = [b for b in data if b['label']==tag and b['phase']==phase]
+            if not batches:
+                continue
+            warm, groups = [], []
+            for repeat, batch in enumerate(batches,1):
+                attempts = {}
+                for row in batch['samples']:
+                    if row[0]=='warm' and row[3]==200:
+                        warm.extend(numeric([row[2]]))
+                    if row[0]!='stream':
+                        continue
+                    if len(row)!=17 or any(type(x) is not int or not -3<=x<=10**9 for x in row[1:]) or row[2] not in range(3):
+                        raise ValueError('invalid stream row')
+                    if row[1]==-1:
+                        faults.append([phase,repeat,row[3],row[7],row[15],row[16],row[8],row[13],row[14]])
+                        continue
+                    group = attempts.setdefault(row[1],{})
+                    if row[1]<0 or row[2] in group:
+                        raise ValueError('duplicate stream strategy')
+                    group[row[2]]=row
+                    if row[3]!=1 or row[14] or row[8]!=2 or row[13]!=1:
+                        missing.append([phase,repeat,row[1]+1,row[2],row[3],row[4],row[7],row[8],row[13],row[14]])
+                groups.extend(attempts.values())
+            valid = [g for g in groups if len(g)==3 and all(r[3]==1 for r in g.values())]
+            def compare(field, aggregate=median):
+                if not valid:
+                    return '—'
+                return ' / '.join(fmt(aggregate([g[i][field] for g in valid])) for i in range(3))
+            def tally(failures_only):
+                return ' / '.join(str(sum(i in g and (not failures_only or g[i][3]!=1) for g in groups)) for i in range(3))
+            saved = [g[0][7]-g[2][7] for g in valid]
+            normal.append([phase,median(warm) if warm else '—',tally(False),tally(True),len(valid),
+                           compare(5),compare(7),compare(7,pct),median(saved) if saved else '—',
+                           f'{min(saved)} … {max(saved)}' if saved else '—'])
+            counts.append([phase,compare(8),compare(9),compare(10),compare(11),compare(12),compare(13),compare(6)])
+            if groups:
+                matrix.setdefault(phase,{})['订阅至有效提示'] = [
+                    ' / '.join(str(sum(i in g for g in groups)) for i in (0,2)),
+                    *[f'{fmt(median(v))} / {fmt(pct(v))}' if v else '—'
+                      for v in [[g[i][7] for g in valid] for i in (0,2)]],
+                    tag+' 整页分开与成员复用，三种策略配对',
+                    ' / '.join(str(sum(i in g and g[i][3]!=1 for g in groups)) for i in (0,2)),
+                    '有失败或缺组' if len(groups)!=len(valid) else '已采样']
+            recovered = [r for r in faults if r[0]==phase]
+            if recovered:
+                elapsed = [r[5] for r in recovered if r[2]==1 and r[5]>=0]
+                matrix.setdefault(phase,{})['网络重连'] = ['未测 / '+str(len(recovered)), '未测',
+                    f'{fmt(median(elapsed))} / {fmt(pct(elapsed))}' if elapsed else '—',
+                    tag+' 断开至自动重订阅收到变更', '未测 / '+str(len(recovered)-len(elapsed)),
+                    '有失败' if len(elapsed)<len(recovered) else '仅候选']
+        sections.append(block(tag+' · 三种订阅准备方式 · '+rev[:8],
+            '<p>SHA-256　<code>'+digest+'</code></p>'+
+            table('网络|暖校准|尝试|失败|完整组|准备中位|变更中位|变更 P95|节省中位|节省范围',normal)+
+            table('网络|短 GET|身份 B|目录 B|短请求 TLS|成员投影|订阅 POST|首个完整帧 ms',counts)+
+            (table('网络|批次|结果|初始变更 ms|断流至重拨 ms|断流至新变更 ms|短 GET|订阅 POST|失效提示',faults) if faults else '')+
+            (table('网络|批次|异常组|策略|结果|耗时|有效变更|短 GET|订阅 POST|失效提示',missing) if missing else '')))
+    return ('<h3>真机订阅 · 断流后自动重连</h3>'+
+            '<p>先列普通包原始 WiFi 前后台恢复。详细档记录从拨号开始到发起订阅、收到首批字节的时间。首字节可能只是心跳。每版三例，不据此推断速度变化。</p>'+
+            table('普通包|短 GET|目录 B|短请求 TLS|准备 ms|首字节 ms',wake)+
+            '<p>下方每组按顺序轮换三种策略，表内固定为整页分开连接、成员分开连接、成员复用连接。异常表保留出现暂时失效后最终成功的样本。'
+            '只在准备阶段复用。每次都重新核对身份、当前成员和目录。独立 POST 只订阅钉住的本机测试会话。'
+            '统计从启动订阅到首个有效变更提示的毫秒数，不以心跳或首字节代替。暖校准为同批开始时的小响应。'
+            '时延比较只取三种策略均成功的组。节省按同组第一种减第三种，负数代表变慢。</p>'
+            '<p>S7 额外在首个变更后切断并立即恢复专用链路，等待原生控制器自动重拨和新变更。'
+            '结果 1 为成功，0 为未获事件或超时，负值为拒绝、取消或注入失败。'
+            '这是订阅重新建立的证据，后续权威正文读取和上屏另计。没有对真实会话提交消息或模拟真实中继。</p>'+''.join(sections))
+
+
+def device_sessions(matrix):
     data = rows('matepad-wifi/session-pairs')
     if not data:
         return ''
@@ -863,6 +959,7 @@ def device_sessions():
                         failures.append([phase,v[1]+1,v[2],v[3],v[4],v[5],v[6],v[13]])
             for fresh in [0,1]:
                 attempts, good, missing = 0, [], 0
+                totals, errors = [0,0], [0,0]
                 for b in batches:
                     pairs = {}
                     for v in b['samples']:
@@ -873,6 +970,8 @@ def device_sessions():
                         if v[2] in pair:
                             raise ValueError('duplicate session strategy')
                         pair[v[2]]=v
+                        totals[v[2]]+=1
+                        errors[v[2]]+=v[4]!=1
                         missing+=v[4]!=1
                     good.extend((p[0],p[1]) for p in pairs.values() if len(p)==2 and p[0][4]==p[1][4]==1)
                 if not attempts:
@@ -881,6 +980,12 @@ def device_sessions():
                     return ' / '.join(fmt(aggregate([pair[i][col] for pair in good])) for i in range(2)) if good else '—'
                 diffs = [a[5]-b[5] for a,b in good]
                 name = '重开' if fresh else '增量刷新'
+                matrix.setdefault(phase,{})['在线'+name] = [
+                    ' / '.join(map(str,totals)),
+                    *[f'{fmt(median(v))} / {fmt(pct(v))}' if v else '—'
+                      for v in [[pair[i][5] for pair in good] for i in (0,1)]],
+                    tag+' 整页与单成员，至阅读器返回', ' / '.join(map(str,errors)),
+                    '有失败或缺组' if attempts!=2*len(good) else '已采样']
                 timings.append([phase,name,median(calibration) if calibration else '—',attempts,missing,len(good),
                                 compare(5),compare(5,pct),median(diffs) if diffs else '—',
                                 f'{min(diffs)} … {max(diffs)}' if diffs else '—'])
@@ -1248,7 +1353,7 @@ def device_results(tag):
     sp = rows(base+'smartperf')
     if not installs:
         return '<p>未提供设备安装证据。</p>', {}
-    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', 'cand17', 'cand18', 'cand20', 'cand21', 'cand22', 'cand23', 'cand24', tag]))
+    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', 'cand17', 'cand18', 'cand20', 'cand21', 'cand22', 'cand23', 'cand24', 'cand25', tag]))
     startup, wake, health, matrix = [], [], [], {}
     def samples(data, label):
         return [r for r in data if r.get('label') == label]
@@ -1324,7 +1429,8 @@ def device_results(tag):
             '表内只统计成功上界，小于 20 个成功样本不报 P95。侧栏排除准备手势。详见 resume、stages、sidebar。</p>'+
             block('SmartPerf 分批中位数',table('包|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
                   '<p>各批采样窗口短，静止页面无持续刷新需求。帧率无法代表首帧延迟。</p>'))
-    return html + device_network(builds) + device_profiles() + read_pairs() + device_sessions() + device_body() + device_quiet() + prefix_layout() + device_clicks() + independent_delivery() + device_images() + device_startup() + device_node() + device_path(), {'W0':matrix}
+    online = {'W0':matrix}
+    return html + device_network(builds) + device_profiles() + read_pairs() + device_sessions(online) + device_streams(online) + device_body() + device_quiet() + prefix_layout() + device_clicks() + independent_delivery() + device_images() + device_startup() + device_node() + device_path(), online
 
 
 def main():
