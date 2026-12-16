@@ -53,7 +53,7 @@ class ReadingSource implements IDataSource {
     for (const item of this.items) { previous.set(item.key, item); }
     const next = rows.map((row: ReadingRow) => {
       const old = previous.get(row.key);
-      if (old && (old !== row || this.rendered.get(row.key) === this.stateOf(row)) && old.version === row.version && old.answer === row.answer && old.role === row.role &&
+      if (old && !!old.original === !!row.original && (old !== row || this.rendered.get(row.key) === this.stateOf(row)) && old.version === row.version && old.answer === row.answer && old.role === row.role &&
           old.turn === row.turn && (row.role === 'user' || old.turnStatus === row.turnStatus) && old.text === row.text && old.kind === row.kind && old.status === row.status &&
           old.timingOnly === row.timingOnly && old.turnOpen === row.turnOpen && old.completionKnown === row.completionKnown && old.turnError === row.turnError &&
           old.turnStartedAt === row.turnStartedAt && old.turnCompletedAt === row.turnCompletedAt &&
@@ -690,7 +690,18 @@ export struct NativeReadingPage {
     const rows = timeline.rows();
     if (this.finding || this.initialPage) { return rows; }
     const pending = !!proof && (!!proof.questionCount || !!proof.approvals.length || proof.liveLabel === '等待你的确认');
-    return foldReadingTurns(rows, this.disclosures, this.route.session, !!proof, pending);
+    return this.readingItems(foldReadingTurns(rows, this.disclosures, this.route.session, !!proof, pending), false);
+  }
+  private readingItems(rows: ReadingRow[], preview: boolean): ReadingRow[] {
+    const items: ReadingRow[] = [];
+    const keys = new Set<string>(rows.map((row: ReadingRow) => row.key));
+    for (const row of rows) {
+      const parts = row.readingParts(preview);
+      // Never let a display-only key mask a real record.
+      if (parts.some((part: ReadingRow) => part.key !== row.key && keys.has(part.key))) { items.push(row); }
+      else { items.push(...parts); }
+    }
+    return items;
   }
   private protectSelection(): void {
     this.towardEnd = false; this.reachedEnd = false;
@@ -866,7 +877,7 @@ export struct NativeReadingPage {
     let offset = 0;
     try { offset = -this.scroll.getItemRect(this.first).y; } catch { /* Layout may have detached the item. */ }
     this.source.remember(this.route, this.first, offset);
-    if (this.route.mode === 'recent') { this.timeline?.bookmark(this.route); }
+    if (this.route.mode === 'recent') { this.timeline?.bookmark(this.route, this.source.getData(this.first).original?.key || this.route.anchorKey); }
   }
   private restore(revision: number): void {
     clearTimeout(this.restoreTimer);
@@ -968,7 +979,7 @@ export struct NativeReadingPage {
       }
       items.push(item);
     }
-    return items;
+    return this.readingItems(items, true);
   }
   aboutToAppear(): void {
     this.applyStyle(false);
@@ -2014,8 +2025,8 @@ export struct NativeReadingPage {
       previewOnly: !!this.initialPage, allowQuote: this.mayQuote(),
       quote: (row: ReadingRow, text: string) => {
         if (!this.source.contains(row) || !this.mayQuote()) { return; }
-        if (this.snapshot && this.proof) { this.quoteInput(text, row.key); }
-        else { this.quoteDraft(text, row.key); }
+        if (this.snapshot && this.proof) { this.quoteInput(text, row.original?.key || row.key); }
+        else { this.quoteDraft(text, row.original?.key || row.key); }
       }, open: (row: ReadingRow) => this.open(row),
       preview: (row: ReadingRow, index: number) => { this.preview(row, index); } })
   }

@@ -6729,3 +6729,76 @@ test('A12 cache migrations and rollback keep user records, bound eviction and ro
   await intact();
  }finally{f.close();}
 });
+
+test('A02 a complete long Unicode final answer remains locally readable after a cold open',async()=>{
+ const f=await fixture();
+ try{
+  const {proof,save,load,requests}=await startupCacheFixture(f);
+  const row=proof.page.rows.at(-1);
+  const original='首段📚\n'+('**段落** 核对中文𠮷与表情🙂\n\n').repeat(3300)+'末段🧭';
+  row.text=original;
+  const before=requests.length;
+  await save();await f.archive.init();
+  const page=(await load())?.page;
+  assert(page,'complete long response lost from encrypted startup projection');
+  assert.equal(page.anchor,row.key);
+  assert.equal(page.rows.at(-1).text,original);
+  assert.equal(requests.length,before);
+  assert(!page.rows.at(-1).completed);
+ }finally{f.close();}
+});
+
+test('A02 oversized escaped history drops entire oldest rows, retains a bounded answer and fails closed on corruption',async()=>{
+ const f=await fixture();
+ try{
+  const {proof,save,load,base}=await startupCacheFixture(f);
+  const [q,a]=proof.page.rows;
+  q.text='\x01'.repeat(30000);
+  a.text='答复📚'.repeat(20000);
+  await save();assert.deepEqual(Array.from((await load()).page.rows,r=>r.text),[a.text]);
+  a.text='汉'.repeat(131072);await save();assert.equal((await load()).page.rows[0].text,a.text);
+  const get=()=>f.sql.prepare('SELECT content FROM launch_pages WHERE address=?').get(base);
+  const content=get().content;
+  const replace=value=>f.sql.prepare('UPDATE launch_pages SET content=? WHERE address=?').run(value,base);
+  const bad=JSON.parse(content);bad.rows[0].text+='x';replace(JSON.stringify(bad));assert.equal(await load(),null);
+  replace('界'.repeat(163841));assert.equal((await f.archive.launch(base))[8],null);assert.equal(await load(),null);
+  replace(content);assert.equal((await load()).page.rows[0].text,a.text);
+  a.text+='x';await save();assert.equal(get(),undefined);assert.equal(await load(),null);
+  q.text='Q';a.text='A';await save();assert.equal((await load()).page.rows[1].text,'A');
+  await f.archive.status(f.account,'revoked');assert.equal(get(),undefined);assert.equal(await load(),null);
+ }finally{f.close();}
+});
+
+test('A02 A07 long preview and online markup share block order and anchors, one whole-answer action and the original quote target',async()=>{
+ const f=await fixture();let page;
+ try{
+  const {proof,save,load,reader}=await startupCacheFixture(f);
+  const row=proof.page.rows.at(-1);
+  row.text=('**开头📖**\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n~~~js\nconst flag = true;\n~~~\n\n').repeat(42)+'末段🧭';
+  const blocks=row.presentation();
+  const live=nativeLivePage(f,reader,proof);
+  const items=live.projectRows(live.timeline);
+  const parts=items.filter(r=>r.original===row);
+  assert(parts.length>3);
+  assert.equal(new Set(items.map(r=>r.key)).size,items.length);
+  assert.deepEqual(parts.flatMap(p=>p.presentation()),blocks);
+  assert(parts.every(p=>p.presentation().length<=16 && p.original.key===row.key));
+  assert.equal(parts.filter(p=>p.answer).length,1);assert.equal(parts.at(-1).answer,row.text);
+  await save(proof,()=>true,items);
+  live.aboutToDisappear();
+  const cached=await load();
+  assert.equal(cached.page.rows.length,2);
+  page=new f.context.LivePage();page.initialPage=cached.page;page.aboutToAppear();
+  const shown=page.localRows(cached.page).filter(p=>p.original);
+  assert.deepEqual(shown.map(p=>p.key),parts.map(p=>p.key));
+  assert(shown.every(p=>!p.answer&&!p.completed));assert.equal(shown.filter(p=>p.previewActions).length,1);
+  assert.deepEqual(shown.flatMap(p=>p.presentation()),blocks);
+  const i=shown.length-2;
+  page.first=i+1;page.movement=1;page.verified=true;
+  page.verifiedProof=()=>proof;page.verifiedOnline=()=>reader;
+  page.acceptVerified();assert.equal(page.source.getData(page.first).key,shown[i].key);
+  page.finding=true;assert.equal(page.projectRows(page.timeline).at(-1),row);
+  row.truncated=true;assert.equal(row.readingParts(false)[0],row);
+  row.truncated=false;row.attachments=['file'];assert.equal(row.readingParts(false)[0],row);
+ }finally{page?.aboutToDisappear();f.close();}
+});

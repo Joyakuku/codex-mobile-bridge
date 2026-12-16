@@ -146,7 +146,7 @@ export class OfflineArchive {
   // bounded first screen. Callers still verify the live device token.
   async launch(address: string): Promise<ArchiveValue[] | null> {
     const rows = await this.db.rows('SELECT a.id,a.gateway,a.identity,a.name,a.status,a.epoch,a.revision,' +
-      "l.synced,CASE WHEN typeof(l.content)='text' AND length(CAST(l.content AS BLOB))<=131072 THEN l.content ELSE NULL END," +
+      "l.synced,CASE WHEN typeof(l.content)='text' AND length(CAST(l.content AS BLOB))<=491520 THEN l.content ELSE NULL END," +
       OfflineArchive.appearanceColumn + ' FROM routes r JOIN accounts a ON a.id=r.account ' +
       'LEFT JOIN startup_preferences p ON p.address=r.address ' +
       'LEFT JOIN launch_pages l ON l.address=r.address AND l.account=a.id AND l.epoch=a.epoch AND l.revision=CAST(a.revision AS TEXT) ' +

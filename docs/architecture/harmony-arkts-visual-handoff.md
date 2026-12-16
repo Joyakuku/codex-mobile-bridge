@@ -20,7 +20,7 @@
 
 ## 数据与写入
 
-原生读取短时保留已核实的展示内容。启动候选每台电脑限一条本机 Codex 主聊，最多十行、合计 24000 个 UTF-16 代码单元。身份、账号、归档代次与清理版本须匹配。附件描述、审批凭据和在线写入资格不进预览。参见[阅读连续性](../../.agents/notes/implemented/architecture/2026-12-15-harmony-reading-continuity.md)和[私网生命周期](private-link.md)。
+原生读取短时保留已核实的展示内容。启动候选每台电脑限一条本机 Codex 主聊，最多十条、合计 131072 个 UTF-16 代码单元。序列化后限 163840 个单元，超限从最早的整条记录开始移除。较长的多段答复按 Markdown 块分组渲染，原文和引用归属不变。身份、账号、归档代次与清理版本须匹配。附件描述、审批凭据和在线写入资格不进预览。参见[阅读连续性](../../.agents/notes/implemented/architecture/2026-12-15-harmony-reading-continuity.md)和[私网生命周期](private-link.md)。
 
 被动查看不启动或切换桌面会话。写入前重新核验目标、账号、会话归属、目录和对应能力。只有显式点击才可请求在电脑端打开。新建只按回执中的会话 ID 打开，列表落后仅重读，不能重复创建。未知结果保留核对依据。旧网页独有的附件、草稿、终端和未确认发送不能推定已交接。参见[单一输入框](../../.agents/notes/implemented/simplification/2026-12-14-harmony-single-composer.md)与[桌面轮次对齐](../../.agents/notes/implemented/architecture/2026-12-14-harmony-desktop-turns.md)。
 

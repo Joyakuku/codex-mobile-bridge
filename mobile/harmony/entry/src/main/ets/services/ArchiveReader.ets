@@ -484,7 +484,7 @@ export class ReadingRow {
   reveal: number = -1;
   revealUntil: number = 0;
   startReveal(previous?: ReadingRow): void {
-    if (this.role !== 'assistant' || this.truncated || this.turnError || this.response ||
+    if (this.original || this.role !== 'assistant' || this.truncated || this.turnError || this.response ||
         this.turn === 'history' || !this.turn || this.text.startsWith('<proposed_plan>') ||
         !['inProgress', 'completed'].includes(this.turnStatus)) { return; }
     if (previous && (previous.completed || previous.turn !== this.turn || previous.phase !== this.phase ||
@@ -630,6 +630,37 @@ export class ReadingRow {
   resumeOffset: number = 0;
   bodyNext: string = '';
   synced: number;
+  // A list item may present a range of already parsed blocks. The source
+  // message stays intact for search, cache, copy and the live protocol.
+  original: ReadingRow | null = null;
+  private range: ReadingBlock[] | null = null;
+  readingParts(preview: boolean): ReadingRow[] {
+    if (this.role !== 'assistant' || this.truncated || this.response || this.turnError || this.original ||
+        this.files.length || this.attachments.length || this.attachmentRefs.length ||
+        (!preview && (!this.completed || this.phase !== 'final_answer')) ||
+        this.text.length < 512) { return [this]; }
+    let at = -1;
+    for (let line = 0; line < 32; line++) {
+      at = this.text.indexOf('\n', at + 1);
+      if (at < 0) { return [this]; }
+    }
+    const blocks = this.presentation();
+    if (blocks.length <= 32) { return [this]; }
+    const parts: ReadingRow[] = [];
+    for (let start = 0; start < blocks.length; start += 16) {
+      const key = start ? JSON.stringify(['reading-block', this.key, start]) : this.key;
+      const part = new ReadingRow({ 'key': key, 'role': 'assistant', 'version': this.version,
+        'text': this.text, 'turnId': this.turn, 'phase': this.phase, 'turnStatus': this.turnStatus,
+        'order': this.order } as ArchiveObject);
+      part.original = this;
+      part.range = blocks.slice(start, start + 16);
+      if (start + 16 >= blocks.length) {
+        part.answer = this.answer; part.previewActions = this.previewActions;
+      }
+      parts.push(part);
+    }
+    return parts;
+  }
   private markup: ReadingMarkup | null = null;
   // Only a complete, contiguous body may enable Markdown, copy and quote.
   finishBody(text: string): void {
@@ -655,6 +686,7 @@ export class ReadingRow {
     return match && match[1].trim() ? match[1] : '';
   }
   presentation(): ReadingBlock[] {
+    if (this.range) { return this.range; }
     const role = this.bodyRole || this.role;
     const plan = this.editedPlan();
     if (plan) { return readingBlocks(plan); }
@@ -1199,11 +1231,11 @@ export class ReadingWindow {
   olderCursor(): string { return this.pages[0].next; }
   hasNewer(): boolean { return this.newer.length > 0; }
   newerCursor(): string { return this.newer[this.newer.length - 1] || ''; }
-  bookmark(route: ReadingRoute): void {
+  bookmark(route: ReadingRoute, key: string = route.anchorKey): void {
     const newer = this.newer.slice();
     for (let i = this.pages.length - 1; i >= 0; i--) {
       const page = this.pages[i];
-      if (page.rows.some((row: ReadingRow) => row.key === route.anchorKey)) {
+      if (page.rows.some((row: ReadingRow) => row.key === key)) {
         route.cursor = page.cursor; route.newer = newer; return;
       }
       newer.push(page.cursor);

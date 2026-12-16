@@ -7,6 +7,10 @@ import { ReaderSnapshot, SessionTarget, StartupPreview } from './OnlineReader';
 // OnlineReader parent or a source of write grants. The displayed key must be
 // confirmed in the live directory before resuming the same conversation.
 export class LocalChat {
+  // One disposable display page per route. The SQL byte limit also
+  // accommodates three UTF-8 bytes per serialized UTF-16 unit.
+  private static readonly textLimit: number = 131072;
+  private static readonly jsonLimit: number = 163840;
   owner: ArchiveAccount;
   page: ReadingPage;
   constructor(owner: ArchiveAccount, page: ReadingPage) { this.owner = owner; this.page = page; }
@@ -35,19 +39,25 @@ export class LocalChat {
       const row = page.rows[i];
       if (row.response || row.questionMirror || row.turnError ||
           !(row.originalQuestion || (row.role === 'assistant' && row.phase === 'final_answer' && row.completed))) { continue; }
-      if (!row.key || !row.text.trim() || row.truncated || size + row.text.length > 24000) { break; }
+      if (!row.key || !row.text.trim() || row.truncated || size + row.text.length > LocalChat.textLimit) { break; }
       size += row.text.length;
-      const index = visible.indexOf(row);
+      const index = visible.findIndex((part: ReadingRow) => part === row || part.original === row);
       const before = index > 0 ? visible[index - 1] : null;
       const summary = before?.role === 'turnSummary' && row.role === 'assistant' ? before : null;
       rows.unshift({ 'key': row.key, 'role': row.role, 'text': row.text, 'order': i,
         'clock': row.role === 'user' ? row.messageTime : '', 'actions': index >= 0 && !!row.answer,
         'elapsed': summary?.text || '', 'disclosure': !!summary && !summary.timingOnly } as ArchiveObject);
     }
-    const content = JSON.stringify({ 'id': page.session, 'rows': rows, 'title': page.title.slice(0, 100) } as ArchiveObject);
+    // Escapes in an older message must not evict a usable newer answer.
+    const snapshot: ArchiveObject = { 'id': page.session, 'rows': rows, 'title': page.title.slice(0, 100) };
+    let content = JSON.stringify(snapshot);
+    while (rows.length && content.length > LocalChat.jsonLimit) {
+      rows.shift();
+      content = JSON.stringify(snapshot);
+    }
     await archive.serial(async () => {
       if (!current() || !await LocalChat.allowed(archive, account, base) || !current()) { return false; }
-      if (!rows.length || content.length > 32000) {
+      if (!rows.length) {
         await archive.db.run('DELETE FROM launch_pages WHERE address=?', [base]); return false;
       }
       await archive.transaction(async () => {
@@ -77,14 +87,14 @@ export class LocalChat {
           const stamp = Number(launch[7]);
           if (!Number.isSafeInteger(stamp) || stamp <= 0 || stamp > Date.now()) { return null; }
           const content = launch[8];
-          if (typeof content !== 'string' || content.length > 32000) { return null; }
+          if (typeof content !== 'string' || content.length > LocalChat.jsonLimit) { return null; }
           const raw = JSON.parse(content) as ArchiveObject;
           const rows = raw['rows'] as ArchiveObject[];
           if (!Array.isArray(rows) || !rows.length || rows.length > 10 || typeof raw['id'] !== 'string' ||
               typeof raw['title'] !== 'string' || (raw['title'] as string).length > 100 || rows.some((row: ArchiveObject) => !row || typeof row['key'] !== 'string' ||
                 !row['key'] || typeof row['text'] !== 'string' || !(row['text'] as string).trim() ||
                 !['assistant', 'user'].includes(row['role'] as string)) ||
-              rows.reduce((sum: number, row: ArchiveObject) => sum + (row['text'] as string).length, 0) > 24000) { return null; }
+              rows.reduce((sum: number, row: ArchiveObject) => sum + (row['text'] as string).length, 0) > LocalChat.textLimit) { return null; }
           if (new Set(rows.map((row: ArchiveObject) => row['key'] as string)).size !== rows.length) { return null; }
           layout = rows;
           data = { 'id': raw['id'], 'title': raw['title'], 'syncedAt': stamp, 'turns': [], 'anchor': rows[rows.length - 1]['key'],
