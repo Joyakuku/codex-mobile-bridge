@@ -716,6 +716,42 @@ def device_clicks():
             '本实验与真实 W0 及 S1–S7 分开。详见 matepad-wifi/clicks.jsonl。</p>')
 
 
+def prefix_layout():
+    records = rows('matepad-wifi/quiet-stages')
+    if not records:
+        return ''
+    summaries = []
+    for run in records:
+        label = run['label']
+        phases = run['rows']
+        if not re.fullmatch('lab[0-9]+',label) or not run['clean']:
+            raise ValueError('unverified phase batch')
+        batch, = [r for r in rows('matepad-wifi/quiet-ui') if r['label']==label]
+        if len(phases)!=12 or len(batch['rows'])!=12 or not batch['clean']:
+            raise ValueError('missing phase samples')
+        samples = []
+        for i, (ui, phase) in enumerate(zip(batch['rows'],phases)):
+            if (len(phase)!=6 or any(type(t)!=int or t < -1 or t>100000 for t in phase)
+                    or i!=phase[0] or i!=ui[0]):
+                raise ValueError('phase identity')
+            if i>=10:
+                continue
+            _, partial, scheduled, fired, returned, updated = phase
+            if not (0<=scheduled<=fired<=returned<=updated<=ui[8]<=ui[9] and partial>=0
+                    and ui[1:8]==[1,1,3,0,2,65537,1]):
+                raise ValueError('invalid phase timing or incomplete readback')
+            samples.append([partial,scheduled,fired-scheduled,returned-fired,updated-returned,ui[8]-updated,ui[8],ui[9]])
+        summaries.append([label,len(samples)]+[median(values) for values in zip(*samples)]+
+                         ['未触发' if phases[11][3]<0 else '进入回调'])
+    return ('<h3>长前缀布局 · 设备单调时钟中位数，毫秒</h3>'+
+            table('包|n|未完整提示可见|定时器登记|等待至触发|重读返回|更新列表|更新至末段|末段可见|帧回调|提前离开',summaries)+
+            '<p>同一份合成前缀，lab22 单控件排版，lab23 沿空行按需显示。计时从请求挂载页面开始。'
+            '未完整提示可见、登记、末段可见与帧回调为相对起点的时刻，其余各段为耗时。各列中位数不可直接相加。'
+            '重读为封闭传输，含事件循环调度。每批另有持续失败和提前离开各一次，均不并入成功耗时。'
+            '旧版提前离开时定时回调已进入，末块请求仍为两次。'
+            '无空行长段、含附件的行仍走原布局。分组间连续选字受列表边界限制。详见 quiet-stages.jsonl。</p>')
+
+
 def device_quiet():
     data = rows('matepad-wifi/quiet-ui')
     if not data:
@@ -1004,7 +1040,7 @@ def device_results(tag):
     sp = rows(base+'smartperf')
     if not installs:
         return '<p>未提供设备安装证据。</p>', {}
-    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', 'cand17', 'cand18', tag]))
+    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', 'cand17', 'cand18', 'cand20', tag]))
     startup, wake, health, matrix = [], [], [], {}
     def samples(data, label):
         return [r for r in data if r.get('label') == label]
@@ -1080,7 +1116,7 @@ def device_results(tag):
             '表内只统计成功上界，小于 20 个成功样本不报 P95。侧栏排除准备手势。详见 resume、stages、sidebar。</p>'+
             block('SmartPerf 分批中位数',table('包|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
                   '<p>各批采样窗口短，静止页面无持续刷新需求。帧率无法代表首帧延迟。</p>'))
-    return html + device_network(builds) + device_profiles() + read_pairs() + device_body() + device_quiet() + device_clicks() + device_images() + device_startup() + device_path(), {'W0':matrix}
+    return html + device_network(builds) + device_profiles() + read_pairs() + device_body() + device_quiet() + prefix_layout() + device_clicks() + device_images() + device_startup() + device_path(), {'W0':matrix}
 
 
 def main():
