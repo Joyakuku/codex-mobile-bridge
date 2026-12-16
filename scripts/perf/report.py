@@ -312,6 +312,49 @@ def sending():
         <p>普通主聊串行请求由 9 次减为 6 次。省去重复的身份、目录、最近页读取。仍有一次实时核验、回执预检、写前身份和 CSRF 核验以及单次写入。摘要先于保存，登记之后才可另写下一条。回放不含工作区文件引用、真实网络、服务排队、模型或工具时间。</p>""")
 
 
+def event_delivery():
+    data = []
+    for label in dict.fromkeys(['clean', args.evidence]):
+        if not label:
+            continue
+        for scenario, title in [('events', '持续订阅'), ('reconnect', '终稿前断流')]:
+            batch = rows('delivery-'+scenario+'-'+label)
+            if not batch:
+                continue
+            if Counter((r['iteration'], r['lost']) for r in batch) != Counter(
+                    (i, lost) for i in range(20) for lost in (True, False)):
+                raise ValueError('incomplete SSE pair')
+            durations = []
+            dropped = 0
+            for r in batch:
+                if r['ok'] is not True:
+                    continue
+                m = r['marks']
+                reconnect = scenario == 'reconnect'
+                events = r['events']
+                posts = [f for f in r['frames'] if f['route']=='post']
+                checks = [f for f in r['frames'] if f['phase']=='check' and f['route']=='lookup']
+                if not (r['scenario']==scenario and r['posts']==len(posts)==1 and
+                        r['firstPoints']==15 and r['finalPoints']==73829 and len(checks)==int(r['lost'])
+                        and ('receipt' in m) != r['lost'] and m['firstWindow'] <= m.get('receipt',m['notice'])
+                        and r['connections']==1+int(reconnect) and r['interruptions']==int(reconnect)
+                        and [e['kind'] for e in events]==['initial','first','resumed' if reconnect else 'final']
+                        and r['offsetUs'][0] <= 0 <= r['offsetUs'][1]):
+                    raise ValueError('invalid event or receipt evidence')
+                dropped += int(r['lost'])
+                durations.append([(m['firstWindow']-m['firstEmitted'])/1000,
+                                  (events[2]['received']-m['finalEmitted'])/1000,
+                                  (m['finalWindow']-m['finalEmitted'])/1000])
+            data.append([label,title,len(batch),len(batch)-len(durations),dropped]+
+                        [fmt(median(v))+' / '+fmt(pct(v)) for v in zip(*durations)])
+    if not data:
+        return ''
+    return ('<h3>真实 HTTP 订阅 · 隔离网关</h3>'+
+            table('批次|场景|n|失败|丢回执后核对|首段到阅读窗口|终稿到通知|终稿到阅读窗口',data)+
+            '<p>单位为毫秒，列出中位数和 P95。首段进入阅读窗口后才向提交逻辑交付回执，丢失时只查询原登记。断流组关闭首条订阅，终稿在离线时发布，依靠重新订阅的首次通知回读。每次检查一次写入、同一归属、唯一用户行、下一条已存草稿和完整终稿。</p>'
+            '<p>clean 为清理观察线程后的复跑。使用模拟桌面和临时 Unix 网关，包含订阅控制器的重连等待。未计入页面提示合并、真实模型及物理显示时间。</p>')
+
+
 def delivery():
     if not (root/'delivery-revision').exists():
         return ''
@@ -393,6 +436,7 @@ def delivery():
                    '<p>每次紧邻提交两次，核对唯一 POST、原 owner 的一次 IPC 写入和唯一用户行。回执在适配器收到后丢弃，重开草稿库仅查询。验证下一条已存文字、首段、73,829 码点终稿和整答复制。原始数据见 delivery-before、delivery-ipc、delivery-final。</p>'+
                    block('候选分段 · 两组各 20 次',table('区间 ms|正常|丢回执',detail)+
                          '<p>临时 Unix 网关，模拟 Serve 来源、设备绑定和桌面成功响应。跨进程时钟按请求区间求交。核对后才人工触发首段并主动刷新，不计算模型与工具时延。结果回调含夹具写入下一条草稿的开销。此处没有 ArkUI 绘制、SSE 通知和真实业务受理时间。</p>')+
+                   event_delivery()+
                    block('独立解码器 · 每行 20 对',table('内容|分片上限 B|帧 B|原版 ms|分批 ms',pairs)+
                          '<p>两版交替，固定合成字节，预热各一次。第一版分批解码在稀疏换行样本上多扫了一遍长段落，已加近邻转义判断，保留初版数据 delivery-first-encoding。计时止于流式解码返回，另验摘要、原文和预览。没有转义的正文仅用于检查原有路径。</p>')+
                    block('网关增量回归',table('检查|状态|统计',gates)))
@@ -922,7 +966,7 @@ def device_results(tag):
     sp = rows(base+'smartperf')
     if not installs:
         return '<p>未提供设备安装证据。</p>', {}
-    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', tag]))
+    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', 'cand17', 'cand18', tag]))
     startup, wake, health, matrix = [], [], [], {}
     def samples(data, label):
         return [r for r in data if r.get('label') == label]
@@ -972,15 +1016,18 @@ def device_results(tag):
     gateway = root/base/'gateway.json'
     verified = gateway.is_file() and json.loads(gateway.read_text()) == dict(
         owned=True,serve443=True,funnel=False,temporaryOnly=True,instanceChanged=True,healthy=True,sameSocket=True)
-    additional = samples(rows(base+'cold-extra'),tag)
     cold_summary = ''
-    if additional:
+    extra = rows(base+'cold-extra')
+    for build in builds:
+        additional = samples(extra,build)
+        if not additional:
+            continue
         group = []
         for key in ['归档就绪','本机候选就绪','候选正文可见','发现节点就绪','原生身份核验','目录数据就绪','在线页已核对']:
             values = numeric([r.get(key) for r in additional if r.get('changed') is True and r.get('idle') is True])
             group.append([key,len(additional),len(values),len(additional)-len(values),
                           min(values,default='—'),summary(values),max(values,default='—')])
-        cold_summary = ('<h3>普通包重复冷启动 · 单独复测</h3>'
+        cold_summary += ('<h3>普通包重复冷启动 · '+escape(build)+'</h3>'
                         '<p>同签名保留数据覆盖同一个安装包。确认进程变化、前台状态并关闭详细诊断。'
                         '本机正文从原生页面初始化计到首个有文字的消息行进入可见区，未计入应用进程创建、桌面图标点击和完整页面绘制。'
                         '目录与在线页从各自请求起点计时。数据与上表逐次记录重复，不累计。少于 20 例不报 P95。</p>'+
