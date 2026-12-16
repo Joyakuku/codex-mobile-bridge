@@ -150,3 +150,13 @@ if sys.argv[2:] == ['--stream']:
       }
     }
 ''')
+
+if sys.argv[2:] == ['--preflight']:
+    # No command object or writable route. A random, unsubmitted ID can only be looked up.
+    patch(reader, '    lab.read = async' + (here/'SessionRead.ets.in').read_text().split('    lab.read = async')[1],
+          (here/'PreflightRead.ets.in').read_text())
+    patch(lab, (here/'SessionLink.ets.in').read_text(), (here/'PreflightLink.ets.in').read_text())
+    patch(http, "  testSession: string = '';", "  testSession: string = '';\n  testLookup: string = '';")
+    patch(http, "      const allowed = path === '/api/auth'", """      const allowed = this.testLookup ?
+        path === this.testLookup && path.startsWith('/api/sessions/' + this.testSession + '/delivery?host=local&id=') :
+        path === '/api/auth'""")

@@ -66,7 +66,7 @@ python3 -B scripts/perf/report.py "$d" --date 2026-12-16 --base 37e04f1b --candi
 | 决策 | 比较与证据 |
 |---|---|
 | 模拟 | [netem](https://man7.org/linux/man-pages/man8/tc-netem.8.html) 与 [网络命名空间](https://man7.org/linux/man-pages/man7/network_namespaces.7.html) 支持合成 TCP 双向分组实验，代价是 Linux 权限和路径失真。[Toxiproxy](https://github.com/Shopify/toxiproxy) 或 Go 流代理可控断连，但应用层丢字节不代表 IP 丢包。 |
-| 连接 | [Tailscale 连接类型](https://tailscale.com/docs/reference/connection-types) 和 [锁定 tsnet v1.106.5](https://github.com/tailscale/tailscale/blob/v1.106.5/tsnet/tsnet.go) 区分节点就绪和业务拨号。[Go HTTP](https://go.dev/pkg/net/http/) 与 [HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html) 的池化和多路复用不能直接套到 RCP。现有 RCP 逐请求关闭，切换代理前可明确取消。在取得 RCP 重用率及回调归属证据前保留隔离，存在重复握手风险。 |
+| 连接 | [Tailscale 连接类型](https://tailscale.com/docs/reference/connection-types) 和 [锁定 tsnet v1.106.5](https://github.com/tailscale/tailscale/blob/v1.106.5/tsnet/tsnet.go) 区分节点就绪和业务拨号。[Go HTTP](https://go.dev/pkg/net/http/) 与 [HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html) 的池化和多路复用不能直接套到 RCP。基线逐请求关闭。真机对照后仅在单次操作内复用成功且已读完的 GET 会话，独立管理回调、取消与超时。写入与订阅保持隔离。 |
 | 正文与事件 | [SSE](https://html.spec.whatwg.org/multipage/server-sent-events.html) 的事件编号需跨连接稳定，本项目 POST 订阅只有局部索引。继续重查权威版本，比盲用旧索引或改 [WebSocket](https://www.rfc-editor.org/rfc/rfc6455.html) 更容易保证兼容。前缀 SHA-256 比猜测追加多一次有界扫描，改写时安全回退，详见正文决策。 |
 | 资源 | [HTTP 语义](https://www.rfc-editor.org/rfc/rfc9110.html) 与 [缓存重验证](https://www.rfc-editor.org/rfc/rfc9111.html) 支持以强版本核验原字节。磁盘缓存可跨重启，但额外涉及撤权、加密和原子提交。主会话使用限额加密副本和内存缓存，每次重新核验。保留原 [SQLite 原子提交](https://sqlite.org/atomiccommit.html) 和离线归档。 |
 | 受理 | 参考 [Matrix 事务标识](https://spec.matrix.org/latest/client-server-api/)，沿用已有提交编号、原子登记和查询。未知时重发存在重复受理风险。选择临时输入与原稿分离，不引入第二个发件箱。 |
@@ -274,3 +274,9 @@ QUIET1 到 END 字段依次为序号、前缀完整且禁止整答复制、首�
 用相同的 Skill 普通包复测 3f0bba79 与 a8ee337a，阶段为 previous、linear，label 为 hpl。每次核实独立会话的两个已受理记录、两份终稿和空输入，详细档记录三次回前台后关闭并清空，前后各四批。整页 36303 字节、成员 1349 字节仅用于本次固定数据。响应大小发生变化时先检查范围再分类。报告同时显示订阅首字节，不能把并发请求的耗时相加。长行本机夹具用后端环境执行 `python3 -B scripts/perf/rollout.py`，按版本保存为 member-rollout-before.jsonl、member-rollout-after.jsonl。另以 directory.py 采集 member-directory-linear.jsonl。
 
 项目已安装 harmony-perf-lab 时，可按该工具说明在独立测试页运行矩阵。确认已恢复普通包、测量入口消失、诊断关闭、两条固定终稿和原受理账本未变、编辑器空闲后，在 matepad-wifi/restored.jsonl 增加一行，after 为运行号，controlsRemoved、disabled、editor 为实际检查的布尔值。执行 `python3 -B scripts/perf/import_lab.py "$d" "$run" "$gateway"`，依次指定证据目录、16 位运行号与核实过的 8 位网关提交号。只接受单次完整采集，复用采集器的白名单重新解析所有数字行。重复导入相同结果不增加样本。未完成、重试与失败记录留在对应本机工具报告，不能用成功样本代替。该矩阵只验证同一包中独立与复用连接的三次身份读取。
+
+### 五次投递前 GET 的实机配对
+
+按独立会话一节先核实两份固定终稿、原始创建记录、两份唯一受理记录与空输入。只对同一个未签名的隔离导出运行 `session.py "$project" --preflight`，指纹仍经标准输入传递。使用不同的未投递随机编号做只读状态查询。只允许身份、当前页指定成员、固定最近页及该编号对应的投递状态 GET。没有提供 POST、登记、编辑或写入入口。每次读取核实绑定、权限、目录、来源版本、两份固定终稿、未投递及当前可写状态。关闭页面、切入后台或失配即停止。实验前后核对账本无新增。按原同签名覆盖步骤恢复普通包。
+
+每组交替三段连接与一次操作内连接复用。W0、S1、S4、S2、S3 各十对，S5 每批五对共两批，S6 每批四对共三批，S7 每批五对共两批，末尾再夹测 W0。每批最多在 80 秒内开始新组，失败、中断和缺对保留。写入 matepad-wifi/preflight.jsonl，格式同 session-pairs。每个 check 数字行依次是组号、复用开关、成功标志、总时间、最近页核对结束、投递状态返回、阅读器 GET 次数、投递 GET 次数、非零 TLS 次数、身份合计字节、目录字节、最近页字节、投递状态字节和投影次数。时间为各次开始后毫秒。无计时为负一。报告按同批同组核对，单次状态为非成功时不进入配对时延。采集器首次在结果页误判诊断状态，下一档未发起，保留首批及 probe-errors 记录。

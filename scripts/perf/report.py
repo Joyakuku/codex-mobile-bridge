@@ -1287,7 +1287,8 @@ def device_node():
 
 def device_path():
     stats = []
-    for source, name in [('peer-validation', '隔离测量期间'), ('peer-path', '普通包 WiFi')]:
+    for source, name in [('peer-validation', '隔离测量期间'), ('peer-path', '普通包 WiFi'),
+                         ('peer-lab34', '发送前核验期间')]:
         data = rows('matepad-wifi/'+source)
         if not data:
             continue
@@ -1308,7 +1309,7 @@ def device_path():
             '<p>仅观察系统 Tailscale 每秒状态，唯一在线活跃对端匹配鸿蒙节点。相邻快照的地址状态均支持直连，'
             '才将有流量的区间计入活跃直连。中继指示不能证明实际业务经过 DERP。'
             '计数是节点总量，不能与 RCP 相加，亦不能区分单个请求或排除秒内切换。'
-            '隔离测量仅在 lab17 部分时段采集。普通包采样独立。峰值只计有效间隔至少 800 ms 的区间。</p>')
+            '独立实验分别覆盖 lab17 与 lab34 的部分时段。普通包采样独立。峰值只计有效间隔至少 800 ms 的区间。</p>')
 
 
 def device_startup():
@@ -1341,6 +1342,68 @@ def device_startup():
             '<p>旧上限拒绝完整长答复。扩容后按整条消息淘汰，先移除最早一条。列表分组保留完整 Markdown 块，'
             '减少一次创建的控件数。帧为空闲回调，不能代表物理呈现。合成绑定、无网络，非冷进程。'
             '设备阶段见 startup-ui.jsonl。加密库重开成本仍高，需结合普通包冷启动另验。</p>')
+
+
+def device_preflight(matrix):
+    runs = rows('matepad-wifi/preflight')
+    if not runs:
+        return ''
+    tables = []
+    for tag in sorted({g['label'] for g in runs}):
+        if not re.fullmatch('lab[0-9]+',tag):
+            raise ValueError('invalid preflight build')
+        digest = (root/('hap-'+tag)).read_text().strip()
+        rev = (root/('revision-'+tag)).read_text().strip()
+        if not re.fullmatch('[0-9a-f]{40}',rev) or not re.fullmatch('[0-9a-f]{64}',digest):
+            raise ValueError('invalid preflight provenance')
+        summary, durations = [], []
+        for index in range(8):
+            phase = 'S'+str(index) if index else 'W0'
+            groups = [g for g in runs if g['label']==tag and g['phase']==phase]
+            if not groups:
+                continue
+            warm, pairs = [], []
+            failed = [0,0]
+            planned = (10,10,10,10,10,5,4,5)[index]*len(groups)
+            for group in groups:
+                warm.extend(r[2] for r in group['samples'] if r[0]=='warm' and r[3]==200)
+                checks = [r for r in group['samples'] if r[0]=='check']
+                for j,r in enumerate(checks):
+                    if (len(r)!=15 or any(type(n) is not int for n in r[1:]) or
+                            r[1]!=j//2 or r[2]!=(j//2+j%2)%2 or r[3] not in (-1,0,1)):
+                        raise ValueError('invalid preflight row')
+                    if r[3]!=1:
+                        failed[r[2]] += 1
+                    elif (r[7:9]!=[4,1] or r[14]!=1 or min(r[10:14])<=0 or not 0<=r[5]<=r[6]<=r[4]):
+                        raise ValueError('invalid five-GET proof')
+                    if j%2 and checks[j-1][3]==r[3]==1:
+                        pairs.append(sorted(checks[j-1:j+1],key=lambda a:a[2]))
+            if len(pairs)>planned:
+                raise ValueError('unexpected preflight sample count')
+            times = [[p[i][4] for p in pairs] for i in (0,1)]
+            def mid(values):
+                return median(values) if values else '—'
+            def both(fn):
+                return ' / '.join(fmt(mid([fn(p[i]) for p in pairs])) for i in (0,1))
+            missing = planned-len(pairs)
+            summary.append([phase,len(pairs),*failed,missing,mid(warm),both(lambda r:r[4]),
+                            mid([a[4]-b[4] for a,b in pairs]),pct(times[0]),pct(times[1]),
+                            both(lambda r:r[9]),both(lambda r:sum(r[10:14]))])
+            durations.append([phase,both(lambda r:r[5]),both(lambda r:r[6]-r[5]),both(lambda r:r[4]-r[6])])
+            matrix.setdefault(phase,{})['发送前只读核验'] = [str(len(pairs))+' 对',
+                *[fmt(mid(t))+' / '+fmt(pct(t)) for t in times],tag+' · 五次 GET',
+                ' / '.join(map(str,failed)),'缺 '+str(missing)+' 对' if missing else '已配对']
+        stops = sum(r.get('label')==tag and r.get('reason')=='runner-stopped-before-tap'
+                    for r in rows('matepad-wifi/probe-errors'))
+        tables.append(block(tag+' · 发送前五次只读核验',
+            '<p>提交 '+rev[:8]+' · 测量包 <code>'+digest+'</code>。同包交替对照，左为三组连接，右为一次核验内复用。'
+            '普通包诊断关闭，测量包仅对实验请求采集 RCP 时间。W0 多批合并。校准列为单个预热请求中位毫秒。'
+            '启动下一档前采集器中断 '+str(stops)+' 次，保留此前样本，未发起的请求不计入失败。</p>'+
+            table('档位|成功对|左失败|右失败|缺对|校准|总耗时中位 ms|节省中位 ms|左 P95|右 P95|非零 TLS 中位|响应 B 中位',summary)+
+            table('档位|身份、目录与最近页 ms|投递状态 ms|末次身份与释放 ms',durations)+
+            '<p>阶段分别取中位，不能直接求和。只使用从未提交的随机编号查询状态，固定对话的两份终稿、账号、来源版本、工作目录和权限均须匹配。'
+            '计时不含编辑器、草稿登记、POST、模型或绘制。配对节省为每对相减后取中位，失败和已启动批次中的缺对单列。</p>'))
+    return '<h3>真机主聊 · 发送前只读核验</h3>'+''.join(tables)
 
 
 def device_lab():
@@ -1555,7 +1618,7 @@ def device_results(tag):
     sp = rows(base+'smartperf')
     if not installs:
         return '<p>未提供设备安装证据。</p>', {}
-    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', 'cand17', 'cand18', 'cand20', 'cand21', 'cand22', 'cand23', 'cand24', 'cand25', tag]))
+    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', 'cand17', 'cand18', 'cand20', 'cand21', 'cand22', 'cand23', 'cand24', 'cand25', 'cand26', tag]))
     startup, wake, health, matrix = [], [], [], {}
     def samples(data, label):
         return [r for r in data if r.get('label') == label]
@@ -1632,7 +1695,7 @@ def device_results(tag):
             block('SmartPerf 分批中位数',table('包|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
                   '<p>各批采样窗口短，静止页面无持续刷新需求。帧率无法代表首帧延迟。</p>'))
     online = {'W0':matrix}
-    return html + device_network(builds) + device_profiles() + device_lab() + read_pairs() + device_sessions(online) + device_streams(online) + device_body() + device_quiet() + prefix_layout() + device_clicks() + independent_delivery() + directory_lookup() + rollout_reads() + device_images() + device_startup() + device_node() + device_path(), online
+    return html + device_network(builds) + device_profiles() + device_lab() + device_preflight(online) + read_pairs() + device_sessions(online) + device_streams(online) + device_body() + device_quiet() + prefix_layout() + device_clicks() + independent_delivery() + directory_lookup() + rollout_reads() + device_images() + device_startup() + device_node() + device_path(), online
 
 
 def main():
