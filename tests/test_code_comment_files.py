@@ -6,6 +6,14 @@ from bridge.features.workspace.files import code_comment_references, file_citati
 
 
 class CodeCommentFilesTests(unittest.TestCase):
+    def test_plain_history_skips_markdown_context_without_directive_candidates(self):
+        class PlainHistory(str):
+            def splitlines(self, *args, **kwargs):
+                raise AssertionError('plain history rescanned')
+        text = PlainHistory('普通段落 🪐\n\n' * 8200 + '::code-comment{invalid}')
+        self.assertEqual(list(code_comment_references(text)), [])
+        self.assertEqual(list(file_citation_references(text)), [])
+
     def test_only_complete_valid_unfenced_directives(self):
         good = '::code-comment{title="Issue" body="Fix this" file="src/a.py" start=2 end=4 priority=1}'
         self.assertEqual(list(code_comment_references(good)), ['src/a.py'])

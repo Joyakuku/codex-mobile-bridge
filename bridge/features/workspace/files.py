@@ -51,6 +51,8 @@ def visualization_files(state, files):
 
 def _directive_references(text, matches):
     candidates = {start: (end, path) for start, end, path in matches}
+    if not candidates:
+        return
     fence, inline, consumed, base = None, None, 0, 0
     for line in text.splitlines(keepends=True):
         offset = max(0, consumed - base)
