@@ -1231,7 +1231,7 @@ def preview_pressure():
             '保留分块读取与完整校验，单块命中省去一次分配。旧版下次存图会按旧限额淘汰，无需清数据。</p>')
 
 
-def device_images():
+def device_images(matrix):
     records = rows('matepad-wifi/image-ui')
     if not records:
         return ''
@@ -1260,6 +1260,16 @@ def device_images():
                 counts.append([tag,label,len(group),sum(r['status']==200 for r in group),
                                sum(r['status']==304 for r in group),sum(r['ok']!=1 for r in group),
                                sum(max(0,r['bytes']) for r in group),median([r['complete_ms'] for r in group])])
+    for phase,op in [('first','首次图片加载'),('repeat','重复图片加载')]:
+        batches = [[r for r in records if r['label']==label and r['phase']==phase] for label in ('lab11','lab26')]
+        if not all(batches):
+            continue
+        times = [[r['complete_ms'] for r in group if r['ok']==1 and r['complete_ms']>=0] for group in batches]
+        matrix['W0'][op] = [' / '.join(str(len(b)) for b in batches),
+                            *[fmt(median(v))+' / '+fmt(pct(v)) if v else '—' for v in times],
+                            'lab11 / lab26 · 同一 PNG 至加载完成',
+                            ' / '.join(str(len(b)-len(v)) for b,v in zip(batches,times)),
+                            '冷暖不同，不可比' if phase=='first' else '分批观察']
     sql = []
     for label, name in [('原始','before'),('首屏合并','after'),('结构查询合并前','pre17'),('结构查询合并后','post17')]:
         data = rows('preview-startup-'+name)
@@ -1710,6 +1720,18 @@ def final_cold(tag):
                  and type(r.get(key)) is int and r[key]>=0]
         summary.append([key,len(times),len(data)-len(times),min(times,default='—'),
                         median(times) if times else '—',pct(times),max(times,default='—')])
+    segments = []
+    for first,last in [('归档就绪','本机候选就绪'),('本机候选就绪','候选正文可见'),('发现节点就绪','原生身份核验')]:
+        values = [r[last]-r[first] for r in good if type(r.get(first)) is int and type(r.get(last)) is int
+                  and 0<=r[first]<=r[last] and (last!='原生身份核验' or r['iteration'] not in offline)]
+        if values:
+            segments.append([first+' → '+last,len(values),min(values),median(values),pct(values),max(values)])
+    visible = [r['候选正文可见'] for r in good if type(r.get('候选正文可见')) is int and r['候选正文可见']>=0]
+    target = ''
+    if len(visible)>=20:
+        status = '达到' if pct(visible)<200 else '未达到'
+        target = ('<p>本机正文可见 P95 '+fmt(pct(visible))+' 毫秒，'+status+' 200 毫秒以内的目标。'
+                  '共 '+str(sum(t>=200 for t in visible))+' 次达到或超过 200 毫秒。单个阶段分位数不能相加。</p>')
     launches = [r for r in rows('matepad-wifi/launch') if r['label']==tag]
     readonly = sum(r.get('readonly') is True for r in good)
     observed_readonly = sum(r.get('readonly') is True for r in launches)
@@ -1721,10 +1743,11 @@ def final_cold(tag):
                 for i in sorted(offline)]
     return ('<h3>普通包固定两轮短答 · '+escape(tag)+'</h3>'+
             '<p>独立冷启动组共 '+str(len(data))+' 次，其中 '+str(len(good))+' 次确认进程更换、两轮问答匹配、无待处理输入和诊断关闭。'
-            '其中在线只读 '+str(readonly)+' 次。上游未打开时保持只读，不能按编辑器就绪统计。'
+            '其中核对时在线只读 '+str(readonly)+' 次。上游未打开时保持只读，不能按编辑器就绪统计。'
             '逐次保数据覆盖后从原生页面初始化计时，正文取首个有文字的消息行进入可见区，未包含进程创建、桌面点击或物理显示。'
             '目录与在线页从各自请求起点计时。与逐次列表有重叠，不相加。</p>'+
             table('阶段|有记录|未核实或缺失|最小 ms|中位 ms|P95 ms|最大 ms',summary)+
+            target+table('同次阶段差|有效 n|最小 ms|中位 ms|P95 ms|最大 ms',segments)+
             '<p>首次停在离线页 '+str(len(offline))+' 次。手动重新连接后确认恢复 '+str(len(recovered))+
             ' 次。重试不计入首次联网分布，未核实进程更换的记录仅单列。</p>'+
             (table('第几次|进程变化已核实|本机正文 ms|手动重连|编辑器轮询上界 ms',recovery) if recovery else '')+
@@ -1734,6 +1757,63 @@ def final_cold(tag):
             ' ms。首次采集器只认编辑器，后来才识别的只读状态未改写原始轮询。编辑器可见不能证明已受理。</p>')
 
 
+def device_resources(tag):
+    samples = [r for r in rows('matepad-wifi/resources') if r['label']==tag]
+    observations = [r for r in rows('matepad-wifi/read-resume') if r['label']==tag]
+    if not samples:
+        return ''
+    batches = []
+    counters = [r for r in rows('matepad-wifi/smartperf') if r['label']==tag]
+    for i,r in enumerate(samples):
+        if r['iteration']!=i or r.get('same') is not True or type(r.get('elapsed_ms')) is not int:
+            raise ValueError('invalid device resource window')
+        records = [g for g in counters if g['phase']=='resume-'+str(i)]
+        if len(records)>1:
+            raise ValueError('duplicate SmartPerf batch')
+        readings = records[0]['samples'] if records else []
+        values = []
+        for key in ['pss','ProcCpuUsage','soc_thermal']:
+            group = numeric([v.get(key) for v in readings])
+            values.append(round(median(group),2) if group else '—')
+        batches.append([i,r['elapsed_ms']/1000,len(readings),*values,
+                        *[r[k] if type(r.get(k)) is int and r[k]>=0 else '—' for k in ('Threads','fds','VmRSS')]])
+    def observed(readonly):
+        return [r['ticks'][-1][0] for r in observations if r['same'] is True and r.get('readonly') is readonly
+                and r['ticks'][-1][2] is True and type(r['ticks'][-1][0]) is int]
+    verified, editors = observed(True), observed(False)
+    elapsed = []
+    reused = 0
+    for r in rows('matepad-wifi/stages'):
+        if r['label']!=tag or r['phase']!='resource-warm':
+            continue
+        # The view retains earlier attempts. Only take this batch's four
+        # latest starts, evicting whole incomplete records before aggregation.
+        attempts = [item for item in r['stages'] if item.get('回前台')==0][-4:]
+        reused += sum('节点已复用' in item for item in attempts)
+        elapsed.extend(item['恢复核验通过'] for item in attempts if type(item.get('恢复核验通过')) is int)
+    def timing(data):
+        return [len(data),min(data,default='—'),median(data) if data else '—',pct(data),max(data,default='—')]
+    keyboard = [r for r in rows('matepad-wifi/keyboard') if r['label']==tag]
+    clear = [r for r in keyboard if r.get('raised') is True and r.get('checked') is True and
+             type(r.get('shift')) is int and r['shift']>0 and type(r.get('drift')) is int and 0<=r['drift']<=2]
+    ime = ''
+    if keyboard:
+        ime = ('<p>竖屏空编辑器键盘开合 '+str(len(keyboard))+' 次，原目标、空输入、两份短答和位置复核通过 '+
+               str(len(clear))+' 次。最大位置偏差 '+fmt(max((r['drift'] for r in clear),default='—'))+
+               ' 像素。未输入文字，未测输入法候选、物理按键或横屏。</p>')
+    return ('<h3>普通包 · 同进程恢复与资源观察</h3>'+
+            '<p>前后台切换 '+str(len(observations))+' 次，按原有两条短答与空输入或只读入口核对。未主动打开桌面对话。'
+            '同进程且得到相应控件 '+str(len(verified)+len(editors))+' 次。'
+            '节点复用标记 '+str(reused)+' 次。页面可先于身份恢复显示，不能由此判断可写。核验阶段可能因记录窗口不足而缺失。</p>'+ime+
+            table('观察点|有效 n|最小 ms|中位 ms|P95 ms|最大 ms',
+                  [['无线轮询只读入口',*timing(verified)],['无线轮询空编辑器',*timing(editors)],
+                   ['恢复核验通过',*timing(elapsed)]])+
+            table('批次|相对秒|样本|PSS KiB|进程 CPU %|SoC °C|线程|描述符|RSS KiB',batches)+
+            '<p>SmartPerf 每批取中位，线程、描述符、RSS 仅在系统允许时读取进程计数。缺项不作零。'
+            '批次 0 为初始状态，1–5 每批四次回前台、两次开关侧栏，6 为另静置一分钟。数据与下方分批表重叠。'
+            'PSS 和线程静置后仍高于起点，需更长观察。键盘后另采一批，未再核实与前述窗口同一进程。</p>')
+
+
 def device_results(tag):
     """Summarize only recognized builds and numeric observations from the device."""
     base = 'matepad-wifi/'
@@ -1741,6 +1821,7 @@ def device_results(tag):
     stages = rows(base+'stages')
     resumes = rows(base+'resume')
     slides = rows(base+'sidebar')
+    resumes.extend(r for r in rows(base+'read-resume') if r.get('readonly') is False)
     sp = rows(base+'smartperf')
     if not installs:
         return '<p>未提供设备安装证据。</p>', {}
@@ -1781,7 +1862,7 @@ def device_results(tag):
         for record in samples(sp,label):
             series = record['samples']
             if series:
-                health.append([label,len(series)]+[round(median(v),2) if v else '—' for v in
+                health.append([label,record['phase'] if re.fullmatch('resume-[0-6]|after-keyboard',record.get('phase','')) else '普通采样',len(series)]+[round(median(v),2) if v else '—' for v in
                     [numeric([r.get(k) for r in series]) for k in ('pss','ProcCpuUsage','fps','soc_thermal')]])
     for op,source,unit in [
         ('冷启动',cold_samples,'候选正文可见'),
@@ -1814,19 +1895,19 @@ def device_results(tag):
                         '本机正文从原生页面初始化计到首个有文字的消息行进入可见区，未计入应用进程创建、桌面图标点击和完整页面绘制。'
                         '目录与在线页从各自请求起点计时。数据与上表逐次记录重复，不累计。少于 20 例不报 P95。</p>'+
                         table('阶段|尝试|有记录|未取得|最小 ms|P50 / P95 ms|最大 ms',group))
-    html = ('<p>无线 HDC · HarmonyOS 7.0 · 60 Hz。base 和 cand10 在原网关上测量。'+
+    html = ('<p>无线 HDC · HarmonyOS 7.0。刷新率可变化。base 和 cand10 在原网关上测量。'+
             ('随后核对临时侧聊并重启，健康和转发目标通过复核。后续包使用新网关。' if verified else '未确认网关重启。')+
             '冷启动逐次列出，汇总只计有候选可见记录的启动，单位为毫秒。目录、在线页分别从各自发起时计时。工作会话随测量变化，不能把差异直接归因于包版本。</p>'+
             ''.join(final_cold(label) for label in builds)+startup_timeout()+
             block('逐次冷启动与安装结果',table('包与次序|同签名保留安装|归档就绪|候选就绪|本机正文可见|节点就绪|身份|目录|在线页',startup))+cold_summary+device_cold_path()+window_comparison()+
-            '<h3>连续回前台</h3>'+table('包|尝试|同进程|输入框出现|未出现|成功 P50 / P95 ms|最长失败观察 ms',wake)+
+            device_resources(tag)+'<h3>连续回前台</h3>'+table('包|尝试|同进程|输入框出现|未出现|成功 P50 / P95 ms|最长失败观察 ms',wake)+
             '<p>Home 后等待 1.8 秒，启动原应用。定时读取控件树，计时包含无线调试开销。输入框存在不能证明允许发送。'
             '原版和 cand10 第二轮均在身份恢复后停留在重试页。暂停时重建工具行误清屏已用独立夹具复现。未将目录失败推断为线路中断。'
             '表内只统计成功上界，小于 20 个成功样本不报 P95。侧栏排除准备手势。详见 resume、stages、sidebar。</p>'+
-            block('SmartPerf 分批中位数',table('包|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
+            block('SmartPerf 分批中位数',table('包|批次|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
                   '<p>各批采样窗口短，静止页面无持续刷新需求。帧率无法代表首帧延迟。</p>'))
     online = {'W0':matrix}
-    return html + device_network(builds) + device_profiles() + device_lab() + device_preflight(online) + read_pairs() + device_sessions(online) + device_streams(online) + device_body() + device_quiet() + prefix_layout() + device_clicks() + independent_delivery() + directory_lookup() + rollout_reads() + device_images() + device_startup() + device_node() + device_path(), online
+    return html + device_network(builds) + device_profiles() + device_lab() + device_preflight(online) + read_pairs() + device_sessions(online) + device_streams(online) + device_body() + device_quiet() + prefix_layout() + device_clicks() + independent_delivery() + directory_lookup() + rollout_reads() + device_images(online) + device_startup() + device_node() + device_path(), online
 
 
 def main():

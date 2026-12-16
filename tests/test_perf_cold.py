@@ -58,6 +58,6 @@ class ColdReport(unittest.TestCase):
         records = {'matepad-wifi/final-cold': [trial], 'matepad-wifi/launch': [launch]}
         with patch.object(report, 'rows', side_effect=lambda key: records.get(key, [])):
             html = report.final_cold('demo')
-        self.assertIn('其中在线只读 1 次', html)
+        self.assertIn('其中核对时在线只读 1 次', html)
         self.assertIn('首次停在离线页 0 次', html)
         self.assertIn('未见编辑器且未分类 0 次', html)

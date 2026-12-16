@@ -22,16 +22,26 @@
 </details></section>
 <section id="device"><h2>07　MatePad Mini · 原始 WiFi 与分档验证</h2>
 <!--devices--><p>同 WiFi 保持原样。P95 目标为缓存会话 200 ms、内存切换 100 ms、侧栏 150 ms、发送反馈 100 ms、本地状态 150 ms，缓存图片首显争取 100 ms。</p>
-<p>表内单位为毫秒。在线重开和增量刷新仅测阅读器，订阅仅测首个有效变更。发送前只读核验止于末次身份返回。以上四行均为同一测量包交错对照，包名见口径列。界面可见及上游受理仍单列。少于 20 个成功样本时 P95 留空。</p>
+<p>表内单位为毫秒。在线重开和增量刷新仅测阅读器，订阅仅测首个有效变更。发送前只读核验止于末次身份返回。以上四行均为同一测量包交错对照，包名见口径列。界面可见及上游受理仍单列。少于 20 个成功样本时 P95 留空。降幅只算完整同包配对，负值表示变慢。图片为同一张静态样图的分批观测，安装后首次打开的缓存条件不同。</p>
 <label id="matrix">设备网络 <select id="deviceNet"><option>W0</option><option>S1</option><option>S2</option><option>S3</option><option>S4</option><option>S5</option><option>S6</option><option>S7</option></select></label>
-<div class="scroll"><table><thead><tr><th>档位与操作</th><th>基线 / 候选 n</th><th>基线 P50 / P95</th><th>候选 P50 / P95</th><th>口径</th><th>失败 / 超时</th><th>状态</th></tr></thead><tbody id="deviceRows"></tbody></table></div>
+<div class="scroll"><table><thead><tr><th>档位与操作</th><th>基线 / 候选 n</th><th>基线 P50 / P95</th><th>候选 P50 / P95</th><th>P95 降幅</th><th>口径</th><th>失败 / 超时</th><th>状态</th></tr></thead><tbody id="deviceRows"></tbody></table></div>
 <script>
 const measured=/*matrix*/{};
 function device(){const list=el('deviceRows');list.replaceChildren();for(const op of '冷启动 热启动 打开侧栏 打开历史会话 重复打开会话 内存切换 点击发送反馈 本地发送状态 发送前只读核验 上游受理消息 首段正文出现 正文完整补齐 Markdown打开 首次图片加载 重复图片加载 前后台恢复 网络重连 在线重开 在线增量刷新 订阅至有效提示'.split(' ')){
-const row=document.createElement('tr');const net=el('deviceNet').value;for(const value of [net+' · '+op,...(measured[net]?.[op]||['未测','未测','未测','—','未测','未测'])]){const cell=document.createElement('td');cell.textContent=value;row.append(cell)}list.append(row)}}
+const row=document.createElement('tr'), net=el('deviceNet').value;
+const [count,before,after,source,failed,status]=measured[net]?.[op]||['未测','未测','未测','—','未测','未测'];
+const p95=value=>Number(value.split(' / ')[1]?.replaceAll(',',''));
+const a=p95(before),b=p95(after);
+const paired=['发送前只读核验','在线重开','在线增量刷新','订阅至有效提示'].includes(op) &&
+             ['已采样','已配对'].includes(status) && failed==='0 / 0';
+const change=paired && a>0 && Number.isFinite(b)?((a-b)*100/a).toFixed(1)+'%':'—';
+for(const value of [net+' · '+op,count,before,after,change,source,failed,status]){
+ const cell=document.createElement('td');cell.textContent=value;row.append(cell)
+}
+list.append(row)}}
 el('deviceNet').onchange=device;device();
 </script>
-<details><summary>A01–A16 操作、资源与事件</summary><p>以下仅列源码定位和隔离验证范围，设备实测以本节分组表为准。界面审查包含状态文案、字号、对比色、操作区域和重复消息风险。横竖屏、分屏、键盘、大字号和深浅主题仍需实际走查。</p>
+<details><summary>A01–A16 操作、资源与事件</summary><p>以下仅列源码定位和隔离验证范围，设备实测以本节分组表为准。界面审查包含状态文案、字号、对比色、操作区域和重复消息风险。竖屏键盘开合另见普通包观察。横屏、分屏、输入候选、大字号和深浅主题仍需实际走查。</p>
 <div class="scroll"><table><thead><tr><th>功能</th><th>接口或事件</th><th>验证与缺口</th></tr></thead><tbody>
 <tr><td>A01 欢迎授权</td><td>PrivateNetwork、auth、DeviceBinding</td><td>来源与身份失效回归，首次授权未测</td></tr>
 <tr><td>A02 启动恢复</td><td>StartupReading、ArchiveDatabase、recent</td><td>冷启动候选、迟到回调与合成末段帧，普通包核对可见事件、在线只读与手动恢复，另有真机节点超时注入</td></tr>
@@ -40,7 +50,7 @@ el('deviceNet').onchange=device;device();
 <tr><td>A05 存储离线</td><td>OfflineArchive、history-transfer</td><td>旧块、损坏与恢复，数据库限页见存储故障，真机低存储未测</td></tr>
 <tr><td>A06 前后台</td><td>暂停代理、节点复探、订阅重建</td><td>普通包回前台、独立会话订阅和模拟切断，系统冻结未测</td></tr>
 <tr><td>A07 阅读搜索</td><td>recent、older、range、body</td><td>前缀、变更、跟随、分组、搜索定位及锚点，长帧分布未测</td></tr>
-<tr><td>A08 输入与询问</td><td>send、delivery、reply-request</td><td>输入隔离、技能与审批，键盘未测</td></tr>
+<tr><td>A08 输入与询问</td><td>send、delivery、reply-request</td><td>输入隔离、技能与审批，竖屏键盘开合已测，未输入文字</td></tr>
 <tr><td>A09 回执队列</td><td>message-management、delivery</td><td>未知只核对，真实竞争未测</td></tr>
 <tr><td>A10 执行</td><td>process、body、interrupt-turn</td><td>版本与停止保护，真实任务未操作</td></tr>
 <tr><td>A11 侧聊和工具</td><td>side-chat、workspace、终端</td><td>父子关联，在线 Git 写入未做</td></tr>
@@ -61,7 +71,7 @@ el('deviceNet').onchange=device;device();
 <tr><td>07 MB/s 归因</td><td>部分通过</td><td>第 07 节采集了 RCP 整秒窗口，不能解释全部线路峰值</td></tr>
 <tr><td>08 正文</td><td>通过 · 回放</td><td>真机复现非 BMP 长度误判，丢末块后补读与整篇操作通过。原始会话未归因</td></tr>
 <tr><td>09 发送</td><td>部分通过</td><td>两次普通包独立会话实测均唯一受理并收到短答，T0–T15 未全部实测</td></tr>
-<tr><td>10 主动走查</td><td>部分通过</td><td>原位补读、下一条和图片复用，键盘与滚动待验</td></tr>
+<tr><td>10 主动走查</td><td>部分通过</td><td>原位补读、下一条、图片复用与竖屏键盘开合，长列表滚动待验</td></tr>
 <tr><td>11 实际收益</td><td>部分通过</td><td>第 01–02、07 节。负值为退化</td></tr>
 <tr><td>12 逐操作性能</td><td>部分通过</td><td>第 07 节</td></tr>
 <tr><td>13 缓存</td><td>部分通过</td><td>第 06、07 节。内存和可淘汰加密副本，合成范围切换</td></tr>

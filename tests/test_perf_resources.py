@@ -44,3 +44,27 @@ class GatewayObservation(unittest.TestCase):
             row['sockets'] = 12
             with self.assertRaises(ValueError):
                 report.gateway_resources('test')
+
+    def test_read_only_resume_does_not_claim_editing_or_duplicate_phases(self):
+        from scripts.perf import report
+        data = {'matepad-wifi/resources': [dict(label='demo', same=True, iteration=0, elapsed_ms=0)],
+                'matepad-wifi/smartperf': [dict(label='demo', phase='resume-0', samples=[dict(pss=100)])],
+                'matepad-wifi/read-resume': [dict(label='demo', same=True, readonly=True, ticks=[[300, True, True]]),
+                                              dict(label='demo', same=False, readonly=True, ticks=[[400, True, True]])]}
+        with patch.object(report, 'rows', side_effect=lambda name: data.get(name, [])):
+            html = report.device_resources('demo')
+            self.assertIn('只读入口</td><td>1</td><td>300', html)
+            self.assertNotIn('400', html)
+            data['matepad-wifi/smartperf'] *= 2
+            with self.assertRaises(ValueError):
+                report.device_resources('demo')
+
+    def test_journal_does_not_count_older_resumes_twice(self):
+        from scripts.perf import report
+        stages = [{'回前台': 0, '恢复核验通过': time} for time in range(101,109)]
+        data = {'matepad-wifi/resources': [dict(label='demo', iteration=0, same=True, elapsed_ms=0)],
+                'matepad-wifi/stages': [dict(label='demo', phase='resource-warm', stages=stages[:4]),
+                                        dict(label='demo', phase='resource-warm', stages=stages)]}
+        with patch.object(report, 'rows', side_effect=lambda name: data.get(name, [])):
+            html = report.device_resources('demo')
+        self.assertIn('恢复核验通过</td><td>8</td><td>101</td><td>104.50', html)
