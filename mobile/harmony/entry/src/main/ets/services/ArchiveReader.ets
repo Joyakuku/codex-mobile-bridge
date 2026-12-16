@@ -634,7 +634,40 @@ export class ReadingRow {
   // message stays intact for search, cache, copy and the live protocol.
   original: ReadingRow | null = null;
   private range: ReadingBlock[] | null = null;
+  prefixContinues: boolean = false;
+  prefixStart: number = 0;
+  // Only split a verified contiguous prefix at complete blank lines.
+  // A fragment is never parsed as Markdown or used as a protocol key.
+  private prefixParts(): ReadingRow[] {
+    const rows: ReadingRow[] = [];
+    let start = 0;
+    while (start < this.text.length) {
+      let end = this.text.length;
+      if (start + 4096 < end) {
+        const at = this.text.slice(start + 2048, start + 8192).search(/\n\r?\n/);
+        if (at >= 0) {
+          const line = start + 2048 + at;
+          end = line + (this.text[line + 1] === '\r' ? 3 : 2);
+        }
+      }
+      if (!start && end === this.text.length) { return [this]; }
+      const key = start ? JSON.stringify(['reading-prefix', this.key, start]) : this.key;
+      const part = new ReadingRow({ 'key': key, 'role': 'assistant', 'version': this.version,
+        'text': this.text, 'turnId': this.turn, 'phase': this.phase, 'turnStatus': this.turnStatus,
+        'order': this.order, 'truncated': true } as ArchiveObject);
+      part.original = this; part.prefixStart = start; part.prefixContinues = end < this.text.length;
+      part.range = [new ReadingBlock('literal', this.text.slice(start, end))];
+      rows.push(part);
+      start = end;
+    }
+    return rows;
+  }
   readingParts(preview: boolean): ReadingRow[] {
+    if (!preview && this.truncated && this.resumeOffset > 0 && this.text.length >= 8192 &&
+        this.role === 'assistant' && this.phase === 'final_answer' && !this.original && !this.response &&
+        !this.turnError && !this.files.length && !this.attachments.length && !this.attachmentRefs.length) {
+      return this.prefixParts();
+    }
     if (this.role !== 'assistant' || this.truncated || this.response || this.turnError || this.original ||
         this.files.length || this.attachments.length || this.attachmentRefs.length ||
         (!preview && (!this.completed || this.phase !== 'final_answer')) ||

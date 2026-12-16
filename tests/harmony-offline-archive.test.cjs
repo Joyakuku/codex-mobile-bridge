@@ -6941,3 +6941,30 @@ test('P0 quiet completed answer recovers a transient missing tail once without a
   }
  }finally{f.close();}
 });
+
+test('A07 quiet long prefix stays literal and lazy, searchable once, with a single recovery target',async()=>{
+ const f=await fixture();let page;
+ try{
+  const {proof,reader}=await startupCacheFixture(f);
+  const row=proof.page.rows.at(-1);
+  const group='**待补** 👩‍💻 e\u0301 𠮷 [占位](file:///invalid) '.repeat(8)+'\r\n\r\n';
+  row.text=group.repeat(180)+'缺口前末段';row.truncated=true;row.resumeOffset=Array.from(row.text).length;
+  page=nativeLivePage(f,reader,proof);
+  const parts=page.projectRows(page.timeline).filter(p=>p.original===row);
+  assert(parts.length>8,'one very large Text node stalls the first partial frame');
+  assert.equal(parts[0].key,row.key);
+  assert.equal(new Set(parts.map(p=>p.key)).size,parts.length);
+  assert(parts.every(p=>p.truncated && !p.answer && p.presentation().length===1 &&
+    p.presentation()[0].kind==='literal' && !p.presentation()[0].spans.length));
+  assert.equal(parts.map(p=>p.presentation()[0].text).join(''),row.text);
+  assert(parts.slice(0,-1).every(p=>p.prefixContinues && p.presentation()[0].text.endsWith('\r\n\r\n')));
+  assert(!parts.at(-1).prefixContinues);
+  page.source.load(parts);page.finding=true;page.find('缺口前末段');
+  assert.equal(page.matches,1);assert.equal(page.activeResult,parts.at(-1).key);
+  page.finding=false;page.liveBusy=true;page.open(parts.at(-1));
+  assert.equal(page.retryBody.key,row.key);assert.equal(page.retryBody.version,row.version);
+  assert.equal(row.readingParts(true)[0],row);
+  row.attachments=['image'];assert.equal(row.readingParts(false)[0],row);row.attachments=[];
+  row.text='👩‍💻'.repeat(4600);assert.equal(row.readingParts(false)[0],row);
+ }finally{page?.aboutToDisappear();f.close();}
+});

@@ -1163,6 +1163,30 @@ export struct NativeReadingPage {
       // Completing a turn can replace the exact row under the reader with
       // its disclosure. Keep this distinct from a disjoint recent window.
       const previous = this.source.getData(this.first);
+      const recovered = anchor < 0 && previous?.key === this.route.anchorKey && previous.prefixStart > 0 &&
+        !!previous.original && previous.truncated && !pinned;
+      if (recovered) {
+        // The same answer can change from literal slices into Markdown
+        // groups. Map the old visible paragraph within this version only.
+        const origin = previous.original!;
+        const first = rows.findIndex((item: ReadingRow) => item.key === origin.key && item.turn === origin.turn &&
+          item.version === origin.version && item.role === origin.role && !item.truncated && item.text.startsWith(origin.text));
+        if (first >= 0) {
+          anchor = first;
+          const fresh = rows[first].original;
+          let offset = 0;
+          for (let i = first; fresh && i < rows.length && rows[i].original === fresh; i++) {
+            for (const block of rows[i].presentation()) {
+              if (!block.text) { continue; }
+              const at = fresh.text.indexOf(block.text, offset);
+              if (at < 0) { continue; }
+              if (at <= previous.prefixStart) { anchor = i; }
+              offset = at + block.text.length;
+            }
+            if (offset > previous.prefixStart) { break; }
+          }
+        }
+      }
       const folded = anchor < 0 && previous && previous.key === this.route.anchorKey &&
         !!previous.turn && !previous.originalQuestion && previous.turn !== 'history' &&
         ['process', 'assistant', 'activity', 'event'].includes(previous.role);
@@ -1220,7 +1244,7 @@ export struct NativeReadingPage {
       }
       if (jump || pinned) {
         this.awayFromEnd = false; this.followBottom();
-      } else if (folded || anchor !== this.first || anchor < 0) { this.restore(this.revision); }
+      } else if (recovered || folded || anchor !== this.first || anchor < 0) { this.restore(this.revision); }
     } catch {
       if (this.proof !== proof) { this.retryBody = null; }
       else if (this.attached && generation === this.liveGeneration) {
@@ -1450,7 +1474,7 @@ export struct NativeReadingPage {
       if (item.truncated && this.liveRead && this.canPrepend && !this.historyOpen &&
           ['assistant', 'user', 'error'].includes(item.role)) {
         if (this.liveBusy) {
-          if (!this.readingBody) { this.retryBody = item; }
+          if (!this.readingBody) { this.retryBody = item.original || item; }
         } else { this.refreshRecent(false, true); }
         return;
       }

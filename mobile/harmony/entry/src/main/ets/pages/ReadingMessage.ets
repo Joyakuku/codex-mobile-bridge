@@ -400,7 +400,7 @@ export struct ReadingMessage {
         }
         if (this.item.truncated && this.previewOnly) {
           Text('部分正文 · 正在核对完整内容').fontSize(TypeScale.note).fontColor($r('app.color.subtle'))
-        } else if (this.item.truncated && !this.inlineStep) {
+        } else if (this.item.truncated && !this.item.prefixContinues && !this.inlineStep) {
           if (this.item.role === 'activity' || this.item.role === 'event') {
             ActionButton({ label: '查看执行详情', secondary: true, quiet: true, action: () => this.open(this.item) })
           } else {
