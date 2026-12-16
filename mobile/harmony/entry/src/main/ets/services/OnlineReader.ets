@@ -2062,10 +2062,10 @@ export class OnlineReader {
         return result.deny();
       }
       if (!this.side && (parent?.sideParent || prior?.sideParent)) { return result.deny(); }
-      // Sending needs membership of the existing host page, never a ranking
-      // across the page. Startup and preview still need the full directory.
-      const memberOnly = !startup && !preview &&
-        ((!!parent && route.mode === 'process') || (forSend && !parent && !prior && route.mode === 'recent'));
+      // Explicit opens, refreshes and sends only need the selected member
+      // of this host page. Startup and preview still rank the whole page.
+      const memberOnly = !startup && !preview && ((!!parent && route.mode === 'process') ||
+        (!parent && route.mode === 'recent' && !route.cursor && (forSend || !!prior || !!showBody)));
       const catalog = await this.scope(target, result, get, memberOnly);
       if (!catalog) { return result; }
       const rows = catalog['sessions'] as ArchiveObject[];

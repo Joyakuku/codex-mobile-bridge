@@ -7090,3 +7090,36 @@ test('A08 A09 send verification requests one member of the same page and fails c
   assert(!requests.some(s=>s.includes('member=')));
  }finally{f.close();}
 });
+
+test('A07 explicit open and delta refresh use the same page member without narrowing startup ranking',async()=>{
+ const f=await fixture();
+ try{
+  const {reader,wire,catalog,target,requests}=snapshotFixture(f);
+  const path='/api/sessions?scope=host&host=local&source=all&archived=false&offset=100';
+  const member=path+'&member='+wire.meta.id;
+  wire.sourceVersion='a'.repeat(24);
+  const main={...wire.meta,updatedAt:1234},other={...main,id:'12345678-1234-4234-9234-123456789099',updatedAt:5678};
+  catalog.sessions=[other,main];
+  const open=await reader.recent(target(),100,undefined,false,()=>{});
+  assert.equal(requests[1],member);
+  assert.equal(open.verifiedSession,target());
+  for(const list of [[main],[other,main],[main,main],[],[{...main,host:'wrong'}]]){
+   requests.length=0;
+   catalog.sessions=list;
+   const result=await reader.refresh(open);
+   assert.equal(requests[1],member);
+   const allowed=list.filter(x=>x.id===wire.meta.id&&x.host==='local').length===1;
+   assert.equal(!!result?.page,allowed);
+   if(!allowed)assert.equal(requests.length,2);
+  }
+  catalog.sessions=[other,main];
+  requests.length=0;
+  const startup=await reader.read({mode:'recent',session:target(),cursor:''},null,true,100);
+  assert.equal(requests[1],path);
+  assert.equal(startup.page,null);
+  assert.equal(requests.length,2);
+  requests.length=0;
+  await reader.recent(target(),100,{verified(){assert.fail('not newest');}},false,()=>{});
+  assert.equal(requests[1],path);
+ }finally{f.close();}
+});
