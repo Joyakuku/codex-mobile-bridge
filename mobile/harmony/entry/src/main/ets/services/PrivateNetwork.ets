@@ -139,6 +139,7 @@ export class PrivateNetwork {
       if (!current() || !visible()) { return false; }
       if (Date.now() >= deadline) { throw new Error('私网连接超时'); }
       let status = '';
+      let previous = '';
       const resumeUntil = Date.now() + 3500;
       if (reuse) {
         this.stage?.('检查保留节点');
@@ -177,14 +178,19 @@ export class PrivateNetwork {
         }
         if (status === 'resuming') { message('正在核对私网连接…'); }
         else if (status === 'login') { this.stage?.('等待授权'); message('login'); }
-        else if (status === 'dialing') { this.stage?.('尝试连接电脑'); message('正在连接电脑的私网 HTTPS 服务…'); }
+        else if (status === 'dialing') {
+          if (previous !== status) { this.stage?.('尝试连接电脑'); message('正在连接电脑的私网 HTTPS 服务…'); }
+        }
         else if (status === 'offline') { throw new Error('无法连接电脑，请检查 Tailscale 在线状态和 Serve 设置'); }
         else if (status === 'missing') { throw new Error('私网中找不到该电脑，请核对账号、域名与访问权限'); }
         else if (status === 'storage') { throw new Error('无法读取私网身份，请解锁设备后重试'); }
         else if (status === 'unavailable') { throw new Error('此安装包缺少 Tailscale 组件'); }
         else if (!status.startsWith('ready:') && status !== 'starting' && !(status === 'parked' && this.granting)) { throw new Error('私网连接失败，请检查网络后重试'); }
-        await new Promise<void>(resolve => setTimeout(resolve, reuse ? 50 : 350));
-        if (!current()) { return false; }
+        // Observe only local state. Connecting to the selected host and
+        // validating its current peer map remain owned by the Go probe.
+        previous = status;
+        await new Promise<void>(resolve => setTimeout(resolve, reuse || status === 'dialing' ? 50 : 350));
+        if (!current() || (!visible() && !this.granting)) { return false; }
         status = native.privateNet('status');
       }
       if (current()) { throw new Error('私网连接超时'); }

@@ -191,3 +191,40 @@ test('Harmony suspending during the probe fences late replies and never replays 
   assert.equal(f.calls.filter(v=>v.startsWith('/')).length,1);
   s.stop();
 });
+
+test('Harmony observes completed probes promptly without fast polling during startup or browser login',async()=>{
+ for (const mode of ['ready','cancel','hidden','login','offline']) {
+  const {PrivateNetwork:P,context,calls}=fixture(),s=new P();
+  await s.init({});
+  let now=0, visible=true, statuses=0;
+  const delays=[],labels=[];
+  context.Date={now:()=>now};
+  context.setTimeout=(fn,delay)=>{
+   if(delay===8000)return 1;
+   delays.push(delay);now+=delay;
+   if(delay===50&&mode==='cancel')s.stop();
+   if(delay===50&&mode==='hidden')visible=false;
+   queueMicrotask(fn);
+   return 1;
+  };
+  context.clearTimeout=()=>{};
+  context.native.privateNet=value=>{
+   calls.push(value);
+   if(value.startsWith('/'))return 'starting';
+   if(value!=='status'||!calls.some(x=>x.startsWith('/')))return 'closed';
+   if(++statuses<3)return mode==='login'?'login':'starting';
+   if(statuses<=5)return 'dialing';
+   return mode==='offline'?'offline':'ready:43210';
+  };
+  const opening=s.open({filesDir:'/app'},host,()=>visible,value=>labels.push(value),5000);
+  if(mode==='offline')await assert.rejects(opening,/无法连接电脑/);
+  else assert.equal(await opening,['ready','login'].includes(mode));
+  assert.deepEqual(delays.slice(0,3),[350,350,350]);
+  assert(delays.length>3 && delays.slice(3).every(d=>d===50),'only the dial phase uses the short interval');
+  if(['cancel','hidden','offline'].includes(mode))assert.throws(()=>P.endpoint(host));
+  else assert.equal(P.endpoint(host),'http://127.0.0.1:43210');
+  assert.equal(calls.filter(v=>v.startsWith('/')).length,1);
+  assert.equal(labels.filter(s=>s.includes('HTTPS')).length,1);
+  s.stop();
+ }
+});
