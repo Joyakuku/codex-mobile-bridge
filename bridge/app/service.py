@@ -5104,7 +5104,9 @@ class Bridge:
             mime = image_type(data)
             if not mime:
                 continue
-            return {'previewPath': str(resolved), 'previewMime': mime,
+            # Keep the hashed snapshot through the HTTP write. Reopening
+            # this path can serve replacement bytes under the previous tag.
+            return {'previewBytes': data, 'previewPath': str(resolved), 'previewMime': mime,
                     'previewSha256': hashlib.sha256(data).hexdigest(),
                     'name': resolved.name}, 'desktop'
         raise KeyError('桌面图片不存在或已不可用')

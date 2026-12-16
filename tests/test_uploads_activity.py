@@ -41,6 +41,42 @@ class UploadActivityTests(unittest.TestCase):
     setUp = support.IntegrationTests.setUp
     tearDown = support.IntegrationTests.tearDown
 
+    def test_desktop_preview_keeps_the_exact_bytes_hashed_before_path_replacement(self):
+        from bridge.api.httpd import Handler
+        from unittest.mock import Mock
+        from io import BytesIO
+
+        path = self.root / 'replace.png'
+        path.write_bytes(PNG)
+        identifier = hashlib.sha256(str(path.resolve()).encode()).hexdigest()
+        session = self.bridge.session(THREAD)
+        with session.condition:
+            session.state = {'turns': [{'turnId': 'photo', 'items': [
+                {'type': 'userMessage', 'content': [{'type': 'localImage', 'path': str(path)}]}]}]}
+            session.changed()
+        original = self.bridge.desktop_image_preview
+
+        def replace_after_hash(thread, image):
+            result = original(thread, image)
+            path.write_bytes(PNG + b'replaced')
+            return result
+
+        for download in (False, True):
+            path.write_bytes(PNG)
+            handler = Mock(headers={}, wfile=BytesIO())
+            handler.attachment_preview = Handler.attachment_preview.__get__(handler)
+            with patch.object(self.bridge, 'session', return_value=session) as lookup, \
+                    patch.object(self.bridge, 'desktop_image_preview', side_effect=replace_after_hash):
+                Handler.desktop_image_preview(handler, self.bridge, THREAD, identifier, download)
+                lookup.assert_called_once_with(THREAD, attach=False)
+            handler.send_response.assert_called_once_with(200)
+            handler.send_header.assert_any_call('ETag', '"' + hashlib.sha256(PNG).hexdigest() + '"')
+            self.assertEqual(handler.wfile.getvalue(), PNG)
+            handler.record_session_bytes.assert_called_once_with(len(PNG))
+            with patch.object(self.bridge, 'session', return_value=session):
+                changed, _ = original(THREAD, identifier)
+            self.assertEqual(changed['previewSha256'], hashlib.sha256(PNG + b'replaced').hexdigest())
+
     def test_tool_images_are_thread_scoped_and_read_without_owner_activation(self):
         session = self.bridge.session(THREAD)
         with session.condition:
