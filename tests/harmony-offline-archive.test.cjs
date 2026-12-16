@@ -7058,3 +7058,35 @@ test('A12 malformed single-block entries and over-budget batches never displace 
   assert.deepEqual(f.sql.prepare('PRAGMA foreign_key_check').all(),[]);
  }finally{f.close();}
 });
+
+test('A08 A09 send verification requests one member of the same page and fails closed on missing or ambiguous targets',async()=>{
+ const f=await fixture();
+ try{
+  const {reader,wire,catalog,target,requests}=snapshotFixture(f);
+  const original={...wire.meta};
+  const read=async()=>{
+   requests.length=0;
+   const result=await reader.recent(target(),100,undefined,true);
+   assert.equal(requests[0],'/api/auth');
+   assert.equal(requests[1],'/api/sessions?scope=host&host=local&source=all&archived=false&offset=100&member='+original.id);
+   return result;
+  };
+  for(const sessions of [[original],[{...original,id:'older'},original]]){
+   catalog.sessions=sessions;
+   assert.equal((await read()).verifiedSession,target());
+   assert.equal(requests.length,3);
+   assert.match(requests[2],/mode=recent/);
+  }
+  for(const sessions of [[],[original,original],[{...original,host:'different'}],[{...original,archived:true}]]){
+   catalog.sessions=sessions;
+   assert.equal((await read()).page,null);
+   assert.equal(requests.length,2);
+  }
+  catalog.sessions=[original];catalog.complete=false;
+  assert.equal((await read()).page,null);assert.equal(requests.length,2);
+  catalog.complete=true;
+  requests.length=0;
+  await reader.recent(target(),100);
+  assert(!requests.some(s=>s.includes('member=')));
+ }finally{f.close();}
+});

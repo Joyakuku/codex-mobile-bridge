@@ -2062,8 +2062,11 @@ export class OnlineReader {
         return result.deny();
       }
       if (!this.side && (parent?.sideParent || prior?.sideParent)) { return result.deny(); }
-      const catalog = await this.scope(target, result, get,
-        !!parent && route.mode === 'process' && !startup && !preview && !forSend);
+      // Sending needs membership of the existing host page, never a ranking
+      // across the page. Startup and preview still need the full directory.
+      const memberOnly = !startup && !preview &&
+        ((!!parent && route.mode === 'process') || (forSend && !parent && !prior && route.mode === 'recent'));
+      const catalog = await this.scope(target, result, get, memberOnly);
       if (!catalog) { return result; }
       const rows = catalog['sessions'] as ArchiveObject[];
       if (parent && (parent.denied || parent.verifiedSession !== session || parent.draftGateway !== result.draftGateway ||
