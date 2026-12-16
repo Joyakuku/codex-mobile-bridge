@@ -841,7 +841,7 @@ def read_pairs():
         digest = (root/('hap-'+label)).read_text().strip()
         if not re.fullmatch('[a-f0-9]{64}',digest):
             raise ValueError('invalid lab fingerprint')
-        records = []
+        records, failures = [], []
         for phase in ['W0','S1','S2','S3','S4','S5','S6','S7']:
             pairs, attempts, missed = [], 0, 0
             for run in (r for r in data if r['phase']==phase and r['label']==label):
@@ -857,6 +857,9 @@ def read_pairs():
                     pair[row[2]]=row
                     attempts += 1
                     missed += row[3]!=3
+                    if row[3]!=3:
+                        failures.append([phase,row[1]+1,'批次复用' if row[2] else '逐次新建',
+                                         row[3],row[4],row[5],row[6],row[7]])
                 pairs += [(g[0],g[1]) for g in groups.values() if len(g)==2 and g[0][3]==g[1][3]==3]
             if not attempts:
                 continue
@@ -870,7 +873,9 @@ def read_pairs():
                             two(5,sum),two(6,sum),two(7,sum)])
         tables.append(block(label+' · 读取批次配对',
             '<p>测量包 SHA-256　<code>'+digest+'</code></p>'+
-            table('档位|尝试组|失败组|成功对|中位 ms|P95 ms|配对节省中位 ms|节省范围 ms|拨号合计|非零 TLS 次数|响应 B 合计',records)))
+            table('档位|尝试组|失败组|成功对|中位 ms|P95 ms|配对节省中位 ms|节省范围 ms|拨号合计|非零 TLS 次数|响应 B 合计',records)+
+            (table('未完成档位|组内对次|策略|已核验次数|耗时 ms|拨号|非零 TLS 次数|响应 B',failures)+
+             '<p>未完成的组不计入成功时延。计数只能定位到未通过的读取次序，无法据此确定具体网络错误。</p>' if failures else '')))
     return ('<h3>单次读取的握手开销</h3><p>同包交替先后，左为逐次新建，右为只在本次读取内复用。一组为三次连续已认证身份 GET，逐次验证响应。'
             '尝试和失败按组计，时延与字节只统计成对成功的组。各档独立，少于 20 对不报 P95。'
             '拨号来自专用虚拟跳段，W0 不可观测。非零 TLS 值来自 RCP 计时。S7 每两对更换一档，不能当成固定网络。'
@@ -920,6 +925,26 @@ def device_network(builds):
             block('按请求查看流量与耗时',table('场景|接口|次数|接收 B|最小 B|最大 B|中位 ms|非 200',requests)))
 
 
+def preview_pressure():
+    data = rows('preview-pressure-final')
+    if not data:
+        return ''
+    result = []
+    for i, label in enumerate(['8dde4bdf · 64 MiB','5e87e45e · 128 MiB']):
+        group = [r for r in data if r['variant']==i]
+        if not group:
+            continue
+        fields = ['hit','missBytes','writeRows','writeMs','lastHits','lastMs']
+        result.append([label,len(group)]+[round(median(numeric([r[k] for r in group])),3) for k in fields])
+    return ('<h3>加密预览的容量与淘汰策略</h3>'
+            '<p>本机内存 SQLite 使用同一组 50 张合成图和三个隔离范围，每轮写 150 份，再重建归档对象逆序校验。'
+            '下表为各轮中位数。缺失字节代表需要重新获取的内容量。没有通过网络下载，未测加密开销。</p>'+
+            table('提交与预算|轮次|命中份数|缺失 B|写入时查询返回行|写入 ms|最近 50 命中|最近 50 读取 ms',result)+
+            '<p>反复打开的内存命中在服务端确认后更新淘汰顺序。连续十次重开相同图片至多一次写入。'
+            '新版少返回目录行，减少容量淘汰，但相同 50 张的读取中位数略有增加。'
+            '保留分块读取与完整校验，单块命中省去一次分配。旧版下次存图会按旧限额淘汰，无需清数据。</p>')
+
+
 def device_images():
     records = rows('matepad-wifi/image-ui')
     if not records:
@@ -957,17 +982,18 @@ def device_images():
                         round(median(r['totalMs'] for r in data),4)])
     return ('<h3>真机样图与启动存储</h3><p>W0，前后核验真实授权。固定 PNG 走选定 Serve，不发送凭据。'
             'lab10 为 113,297 B。lab11 起换用另一张 215,707 B 的 PNG。lab12 仅前后核验共用连接，'
-            'lab13 增加加密缓存。数字从触发到 ArkUI Image 加载完成，单位毫秒。该回调不代表物理呈现。'
+            'lab13 增加加密缓存。lab26 覆盖安装后沿用已有副本，首行是安装后首次打开，未清除缓存。'
+            '数字从触发到 ArkUI Image 加载完成，单位毫秒。该回调不代表物理呈现。'
             '两个范围仅模拟会话隔离，未切换真实业务会话。固定图片未包含真实聊天文件权限与目录查询。</p>'+
             table('包|总数|失败|重开成功|重开中位|重开 P95|前核验|取图|后核验|解码',per_build)+
             block('逐阶段完整下载与条件验证',table('包|操作|尝试|200|304|失败|正文 B|完成中位 ms',counts))+
             '<p>第二张样图在 lab11 和 lab12 重启后各重取 215,707 B，lab13 重启后为 304、零正文。'
-            '三组重开中位依次为 195、199、203.5 毫秒，未见提速。候选 P95 为 223 毫秒，超出 100 毫秒目标。'
+            '三组重开中位依次为 195、199、203.5 毫秒，未见提速。lab13 的 P95 为 223 毫秒，超出 100 毫秒目标。'
             '50 张不同图片往返时，内存方案为 88 次完整传输、47,441,075 B，加密副本方案为 50 次、27,028,995 B。'
             '这些传输量来自合成回放。</p>'+
-            '<p>内存上限 8 MiB 和 12 项。独立加密图片副本总计最多 64 MiB 和 256 项。损坏或被淘汰的副本只能在线重取。'
+            '<p>内存上限 8 MiB 和 12 项。独立加密图片副本原为 64 MiB 和 256 项，5e87e45e 起为 128 MiB 和 512 项。损坏或被淘汰的副本只能在线重取。'
             '桌面图片替换回归检查摘要和响应体使用同一快照。设备静态图片不经过该分支。</p>'+
-            table('已有库|样本|初始化调用|首屏查询|本机总中位 ms',sql)+
+            preview_pressure()+table('已有库|样本|初始化调用|首屏查询|本机总中位 ms',sql)+
             '<p>SQLite 重新打开合成数据库，非加密，操作系统文件缓存可能已暖。只检验调用数和内容。'
             '删除缓存、升级中断、旧版回读、撤权和保留草稿均用独立副本验证。</p>')
 
@@ -1091,7 +1117,7 @@ def device_results(tag):
     sp = rows(base+'smartperf')
     if not installs:
         return '<p>未提供设备安装证据。</p>', {}
-    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', 'cand17', 'cand18', 'cand20', 'cand21', tag]))
+    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', 'cand17', 'cand18', 'cand20', 'cand21', 'cand22', tag]))
     startup, wake, health, matrix = [], [], [], {}
     def samples(data, label):
         return [r for r in data if r.get('label') == label]
