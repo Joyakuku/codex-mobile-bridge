@@ -176,7 +176,7 @@ function measure(size) {
 // Validate the production hint gate with a deterministic clock. Do not
 // include the simulated delay in the CPU samples.
 function checkHints() {
-  const begin = pageCode.indexOf('  private hint(');
+  const begin = pageCode.indexOf('  private cancelBodyRecovery(');
   const end = pageCode.indexOf('  private async refreshRecent(', begin);
   assert(begin > 0 && end > begin);
   const tasks = new Map();
@@ -198,7 +198,10 @@ function checkHints() {
   first.fn();
   assert.equal(reads, 1);
   gate.hint(true);
+  gate.bodyTimer = ++id;
+  tasks.set(id, { fn() { throw Error('stale recovery'); }, delay: 600 });
   gate.hint(false);
+  assert.equal(gate.bodyTimer, -1);
   assert.equal(tasks.size, 0);
   assert.equal(gate.dirty, false);
   return { hints, scheduledMs: first.delay, reads, queuedAfterDisconnect: tasks.size };
