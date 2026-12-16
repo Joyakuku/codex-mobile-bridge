@@ -70,7 +70,7 @@ patch(page,'  private showInfo(license:', '''  private lab: NetworkLab | null = 
         }
         times.sort((a: number,b: number) => a - b);
         this.measured = times.length >= 10;
-        if (this.measured) { this.baseline = Math.round((times[5] + times[6]) / 2); }
+        if (this.measured) { this.baseline = Math.round((times[Math.floor((times.length - 1) / 2)] + times[Math.floor(times.length / 2)]) / 2); }
       }
     } catch { if (this.lab === test) { this.content = '测试连接不可用'; } }
     finally { if (this.lab === test) { this.stopLab(); } }

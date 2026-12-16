@@ -24,13 +24,15 @@ var lab struct {
 }
 
 type experiment struct {
-	link    *probe.Link
-	cancel  context.CancelFunc
-	done    chan struct{}
-	pair    chan struct{}
-	mu      sync.Mutex
-	stopped bool
-	sockets map[net.Conn]bool
+	link                 *probe.Link
+	cancel               context.CancelFunc
+	done                 chan struct{}
+	pair                 chan struct{}
+	mu                   sync.Mutex
+	stopped              bool
+	offline              bool
+	dials, refused, cuts int
+	sockets              map[net.Conn]bool
 }
 
 func bindLab(ctx context.Context, r *privateRoute) func() {
@@ -51,6 +53,16 @@ func bindLab(ctx context.Context, r *privateRoute) func() {
 }
 
 func (x *experiment) open(ctx context.Context, r *privateRoute) (net.Conn, error) {
+	x.mu.Lock()
+	x.dials++
+	blocked := x.stopped || x.offline
+	if blocked {
+		x.refused++
+	}
+	x.mu.Unlock()
+	if blocked {
+		return nil, net.ErrClosed
+	}
 	select {
 	case x.pair <- struct{}{}:
 	case <-ctx.Done():
@@ -68,7 +80,7 @@ func (x *experiment) open(ctx context.Context, r *privateRoute) (net.Conn, error
 		return nil, err
 	}
 	x.mu.Lock()
-	if x.stopped {
+	if x.stopped || x.offline {
 		x.mu.Unlock()
 		a.Close()
 		b.Close()
@@ -97,6 +109,10 @@ func (x *experiment) cut(stop bool) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.stopped = stop
+	x.offline = true
+	if !stop {
+		x.cuts += len(x.sockets) / 2
+	}
 	for c := range x.sockets {
 		c.Close()
 	}
@@ -114,6 +130,15 @@ func labCall(command string) string {
 		case "lab-cut":
 			x.cut(false)
 			return "cut"
+		case "lab-restore":
+			x.mu.Lock()
+			x.offline = false
+			x.mu.Unlock()
+			return "online"
+		case "lab-dials":
+			x.mu.Lock()
+			defer x.mu.Unlock()
+			return fmt.Sprintf("%d,%d,%d", x.dials, x.refused, x.cuts)
 		case "lab-count":
 			select {
 			case <-x.done:

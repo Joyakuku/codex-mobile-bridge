@@ -1,5 +1,4 @@
 import { rcp } from '@kit.RemoteCommunicationKit';
-import { util } from '@kit.ArkTS';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import native from 'libbridge_cloud.so';
 import { MobileIdentity } from './MobileIdentity';
@@ -78,6 +77,9 @@ export class NetworkLab {
     try {
       if (!current() || !this.alive) { throw new Error('closed'); }
       if (index > 0) {
+        // Fixed partial correction from the first device calibration. Keep the applied value in the export.
+        const extra = [0, 2, 5, 9, 16, 19, 21, 8];
+        baseline += extra[index];
         const state = native.privateNet('lab-start|' + index + '|' + baseline);
         if (!/^ready:[0-9]{4,5}$/.test(state)) { throw new Error('closed'); }
         this.port = 'http://127.0.0.1:' + state.slice(6);
@@ -102,11 +104,16 @@ export class NetworkLab {
           await new Promise<void>(resolve => setTimeout(resolve, 40));
           if (this.alive) { native.privateNet('lab-cut'); }
           await pending;
+          this.close();
+          if (current() && this.alive) { await this.sample('offline'); }
+          await new Promise<void>(resolve => setTimeout(resolve, 2200));
+          if (current() && this.alive) { await this.sample('held'); }
+          if (this.alive) { native.privateNet('lab-restore'); }
         }
         this.close();
         if (current() && this.alive) { await this.sample('reopen'); }
       }
-      if (this.port) { this.lines.push('ip,' + native.privateNet('lab-count')); }
+      if (this.port) { this.lines.push('dials,' + native.privateNet('lab-dials')); this.lines.push('ip,' + native.privateNet('lab-count')); }
       return 'LAB1,' + index + ',' + baseline + '\n' + this.lines.join('\n') + '\nENDLAB';
     } finally { this.stop(); }
   }
