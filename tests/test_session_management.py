@@ -279,6 +279,23 @@ class SessionManagementHttp(private_http.WorkspaceEndpoint):
         super().setUp()
         self.server.bridge = self.bridge
 
+    def test_member_projection_is_after_the_same_authorized_host_page(self):
+        headers = self.login()
+        path = '/api/sessions?scope=host&host=local&source=all&archived=false&offset=0'
+        before = self.request('GET', path, headers=headers)[2]
+        self.assertEqual(len(before['sessions']), 101)
+        member = before['sessions'][3]
+        scoped = path + '&member=' + member['id']
+        self.assertEqual(self.request('GET', scoped)[0], 401)
+        reduced = self.request('GET', scoped, headers=headers)[2]
+        self.assertEqual(reduced['sessions'], [member])
+        self.assertEqual(reduced['complete'], before['complete'])
+        self.assertEqual(self.request('GET', path + '&member=' + self.sid, headers=headers)[2]['sessions'], [])
+        self.assertEqual(len(self.request('GET', path[:-1] + '100&member=' + self.sid, headers=headers)[2]['sessions']), 1)
+        for bad in [scoped + '&member=' + member['id'], path + '&member=bad']:
+            self.assertEqual(self.request('GET', bad, headers=headers)[0], 400)
+        self.assertEqual(len(self.request('GET', path, headers=headers)[2]['sessions']), 101)
+
     def test_pin_and_archive_routes_keep_login_csrf_and_relay_boundaries(self):
         headers = self.login()
         for action, body in (('pin', {'pinned': True}), ('archive', {'archived': True, 'id': str(uuid.uuid4())})):

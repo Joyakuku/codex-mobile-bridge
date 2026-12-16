@@ -1513,13 +1513,17 @@ export class OnlineReader {
     } finally { this.menuWriting = false; }
   }
   private async root(target: SessionTarget, result: ReaderSnapshot,
-    get: (path: string) => Promise<ArchiveObject>): Promise<ArchiveObject | null> {
+    get: (path: string) => Promise<ArchiveObject>, memberOnly: boolean = false): Promise<ArchiveObject | null> {
     if (target.provider === 'codex' && target.host !== 'local' && target.entry === 'codex') {
       const inventory = await get(target.list('local'));
       if (inventory['complete'] !== true || !Array.isArray(inventory['remoteHosts']) ||
           !(inventory['remoteHosts'] as string[]).includes(target.host)) { return null; }
     }
-    const catalog = await get(target.list(target.host, result.listOffset)), rows = catalog['sessions'] as ArchiveObject[];
+    // The original offset, host, readiness and uniqueness checks still apply
+    // when an older gateway ignores the optional response projection.
+    const projection = memberOnly && target.provider === 'codex' ? '&member=' + target.id : '';
+    const catalog = await get(target.list(target.host, result.listOffset) + projection);
+    const rows = catalog['sessions'] as ArchiveObject[];
     if (!completeCatalog(catalog, target.provider === 'codex')) { return null; }
     const matches = rows.filter((row: ArchiveObject) => row['id'] === target.id);
     if (matches.length !== 1) { result.message = '近期列表中未确认此会话，请检查电脑端状态'; return null; }
@@ -1618,8 +1622,8 @@ export class OnlineReader {
     return child;
   }
   private async scope(target: SessionTarget, result: ReaderSnapshot,
-    get: (path: string) => Promise<ArchiveObject>): Promise<ArchiveObject | null> {
-    if (!this.side) { return this.root(target, result, get); }
+    get: (path: string) => Promise<ArchiveObject>, memberOnly: boolean = false): Promise<ArchiveObject | null> {
+    if (!this.side) { return this.root(target, result, get, memberOnly); }
     const parent = this.sideRoot, thread = this.side;
     if (!parent || !this.permitsSide(parent) || thread.parent !== parent.verifiedSession ||
         thread.session !== JSON.stringify([target.provider, target.host, target.id]) ||
@@ -2000,7 +2004,8 @@ export class OnlineReader {
         return result.deny();
       }
       if (!this.side && (parent?.sideParent || prior?.sideParent)) { return result.deny(); }
-      const catalog = await this.scope(target, result, get);
+      const catalog = await this.scope(target, result, get,
+        !!parent && route.mode === 'process' && !startup && !preview && !forSend);
       if (!catalog) { return result; }
       const rows = catalog['sessions'] as ArchiveObject[];
       if (parent && (parent.denied || parent.verifiedSession !== session || parent.draftGateway !== result.draftGateway ||

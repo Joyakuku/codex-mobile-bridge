@@ -1248,6 +1248,10 @@ class Handler(BaseHTTPRequestHandler):
                         host_infos = codex_list_hosts(host_infos, registered)
                     if host != 'local' and host not in host_infos:
                         raise ValueError('未知 Codex 主机')
+                    member = query.get('member')
+                    if member is not None and (len(member) != 1 or not re.fullmatch(
+                            r'[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}', member[0])):
+                        raise ValueError('会话标识无效')
                     offset = max(0, int(query.get('offset', [0])[0]))
                     host_info = host_infos.get(host, {})
                     options = dict(query=query.get('q', [''])[0][:200], limit=offset + 101,
@@ -1271,6 +1275,10 @@ class Handler(BaseHTTPRequestHandler):
                                        host_label=host_info.get('displayName') or host_info.get('alias') or host_info.get('label'))
                         rows, available = target.list(**options)
                         errors = target.host_errors
+                    # Filter the original page only. Never look up a missing member
+                    # outside its authorized window, or hide duplicate identifiers.
+                    if member:
+                        rows = [row for row in rows if row.get('id') == member[0]]
                     return self.output(200, {'sessions': rows, 'availableSources': available,
                                              'unavailableHosts': errors,
                                              'remoteHosts': list(host_infos) if host == 'local' else [],

@@ -6560,3 +6560,32 @@ test('A06 A07 paused process rows and stale page reads cannot revoke a live work
   }finally{page.aboutToDisappear();}
  }finally{f.close();}
 });
+
+test('A03 A07 process membership reads use the original page, tolerate legacy lists and never accept duplicates',async()=>{
+ const f=await fixture();
+ try{
+  const {reader,wire,target,requests,respond,catalog}=snapshotFixture(f),v='a'.repeat(24);
+  const row={turnId:'t',kind:'processPage',role:'activity',key:'process-'+v,version:v,order:1,processCursor:'process-'+v,processCount:9};
+  wire.rows=[{...wire.rows[0],order:0},row];wire.index=structuredClone(wire.rows);wire.sourceVersion=v;
+  const proof=await reader.recent(target(),100);
+  assert(!requests.some(s=>s.includes('member=')));
+  const page=nativeLivePage(f,reader,proof);
+  try{
+   const g=page.source.getData(1),child=reader.projectReader();
+   child.http.json=respond;
+   const route=page.route.detail(g);
+   const check=async()=>{
+    requests.length=0;
+    const result=await child.read(route,proof);
+    assert.equal(requests[0],'/api/auth');
+    assert.equal(requests[1],'/api/sessions?scope=host&host=local&source=all&archived=false&offset=100&member='+wire.meta.id);
+    return result;
+   };
+   await check();assert(requests[2].includes('mode=process'));
+   catalog.sessions.push({...catalog.sessions[0]});
+   assert.equal((await check()).page,null);assert.equal(requests.length,2);
+   catalog.sessions=[];assert.equal((await check()).page,null);assert.equal(requests.length,2);
+   catalog.sessions=[{...wire.meta,host:'other'}];assert((await check()).denied);assert.equal(requests.length,2);
+  }finally{page.aboutToDisappear();}
+ }finally{f.close();}
+});
