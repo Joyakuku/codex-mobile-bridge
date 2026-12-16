@@ -239,7 +239,7 @@ struct Index {
     this.privateNet.stop(); this.identity.cancelResume();
     if (this.cover && !this.reconnecting && !this.opening) { this.holdWorkspace('连接已暂停'); }
   }
-  private async startPrivate(base: string): Promise<boolean> {
+  private async startPrivate(base: string, cold: boolean = false): Promise<boolean> {
     try {
       this.metrics.mark('开始连接');
       const connected = await this.privateNet.open(getContext(this) as common.UIAbilityContext, base,
@@ -248,7 +248,8 @@ struct Index {
           else if (value === 'login') {
             this.clearLaunch(); this.localResume = false; this.privateMessage = value;
           } else if (!this.startingChat) { this.privateMessage = value; }
-        });
+        }, undefined, () => cold && this.startingChat && !!this.launchChat && !this.cancelled &&
+          this.target === base && this.network.available && !NotificationRoute.pending);
       if (connected) { this.metrics.mark('通道可用'); }
       return connected;
     } catch (e) { this.errorText = (e as Error).message || '无法建立私网连接'; return false; }
@@ -535,9 +536,12 @@ struct Index {
       this.closeReader(); this.identity.detach(); this.notifications.detach(); this.connectedAccount = null;
       this.alertsEnabled = false; this.connected = false;
       this.cancelled = false; this.target = origin; this.failure = ''; this.errorText = ''; this.choosingComputer = false;
+      const initialRestore = cold && !this.launchOffline;
+      if (this.launchOffline) { this.metrics.begin('切换连接'); }
       this.launchOffline = false;
-      if (!await this.startPrivate(origin)) {
+      if (!await this.startPrivate(origin, initialRestore)) {
         if (cold && this.launchChat && this.startingChat && this.appForeground && !NotificationRoute.pending) {
+          if (!this.cancelled) { this.metrics.mark('失败'); }
           this.launchOffline = true;
         } else { this.showFailure(this.errorText || '连接已取消'); }
         return;

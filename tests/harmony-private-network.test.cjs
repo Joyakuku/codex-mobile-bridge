@@ -228,3 +228,47 @@ test('Harmony observes completed probes promptly without fast polling during sta
   s.stop();
  }
 });
+
+test('Only an eligible foreground cold restore restarts a timed-out node once, before any proxy', async () => {
+  for (const mode of ['recover','twice','hidden','cancelled','route','unregistered','ineligible','login','dialing','missing','offline','failed','storage']) {
+    const {PrivateNetwork:P, context, calls} = fixture(), session = new P();
+    await session.init({});
+    if (mode !== 'unregistered') context.GatewayUrl.privateRoutes.add(host);
+    let now = 0, visible = true, starts = 0, status = 0, net = 1;
+    const stages = [];
+    session.stage = stage => stages.push(stage);
+    context.connection.getDefaultNetSync = () => ({netId:net});
+    context.Date = {now:()=>now};
+    context.setTimeout = (done, delay) => {
+      if (delay !== 8000) { now += delay; queueMicrotask(done); }
+      return 1;
+    };
+    context.clearTimeout = () => {};
+    context.native.privateNet = command => {
+      calls.push(command);
+      if (command.startsWith('/')) {
+        assert.equal(command, '/app|pc.example.ts.net|wifi');
+        assert(++starts <= 2);
+        return starts === 2 && mode === 'recover' ? 'ready:43210' : 'starting';
+      }
+      if (command !== 'status' || !starts) return 'closed';
+      if (++status === 1 && ['login','dialing'].includes(mode)) return mode;
+      if (mode === 'hidden') visible = false;
+      if (mode === 'cancelled') session.stop();
+      if (mode === 'route') net++;
+      return ['offline','missing','failed','storage'].includes(mode) ? mode : 'timeout';
+    };
+    const result = session.open({filesDir:'/app'}, host, ()=>visible, ()=>{}, 90000, ()=>mode!=='ineligible');
+    if (mode === 'recover') {
+      assert.equal(await result, true);
+      assert.equal(P.endpoint(host), 'http://127.0.0.1:43210');
+    } else {
+      assert.equal(await result.catch(()=>false), false, mode);
+      assert.throws(()=>P.endpoint(host));
+    }
+    const restart = ['recover','twice'].includes(mode);
+    assert.equal(starts, restart ? 2 : 1, mode);
+    assert.equal(stages.filter(s=>s==='节点重新建立').length, restart ? 1 : 0, mode);
+    session.stop();
+  }
+});

@@ -115,7 +115,8 @@ export class PrivateNetwork {
     try { return this.startedOn === this.snapshot(); } catch { return false; }
   }
   async open(context: common.UIAbilityContext, base: string, visible: () => boolean,
-    message: (value: string) => void, deadline: number = Date.now() + 300000): Promise<boolean> {
+    message: (value: string) => void, deadline: number = Date.now() + 300000,
+    retryCold?: () => boolean): Promise<boolean> {
     if (!visible()) { return false; }
     if (this.connected(base) && this.routeCurrent()) { return true; }
     let reuse = false;
@@ -140,6 +141,7 @@ export class PrivateNetwork {
       if (Date.now() >= deadline) { throw new Error('私网连接超时'); }
       let status = '';
       let previous = '';
+      let startingOnly = !reuse;
       const resumeUntil = Date.now() + 3500;
       if (reuse) {
         this.stage?.('检查保留节点');
@@ -176,6 +178,18 @@ export class PrivateNetwork {
           PrivateNetwork.proxy = 'http://127.0.0.1:' + port;
           return true;
         }
+        if (status === 'timeout') {
+          // Go has already closed this generation. Only a silent startup
+          // timeout, before login, probing or any HTTP, can spend one retry.
+          if (startingOnly && previous === 'starting') { this.stage?.('节点启动超时'); }
+          if (startingOnly && previous === 'starting' && visible() && !this.granting &&
+              GatewayUrl.privateRoutes.has(base) && retryCold?.() && this.routeCurrent()) {
+            this.stage?.('节点重新建立');
+            return await this.open(context, base, visible, message, deadline);
+          }
+          throw new Error('私网连接超时');
+        }
+        if (status !== 'starting') { startingOnly = false; }
         if (status === 'resuming') { message('正在核对私网连接…'); }
         else if (status === 'login') { this.stage?.('等待授权'); message('login'); }
         else if (status === 'dialing') {
