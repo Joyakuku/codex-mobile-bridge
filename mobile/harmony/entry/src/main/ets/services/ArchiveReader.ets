@@ -1,5 +1,29 @@
 import { ArchiveAccount, ArchiveObject, OfflineArchive } from './OfflineArchive';
 
+// The gateway counts Unicode scalar values. Some ArkTS runtimes turn
+// Array.from(string) into UTF-16 units even for well-formed pairs.
+export function readingPoints(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdfff) {
+      if (code > 0xdbff || ++i >= text.length) { return -1; }
+      const low = text.charCodeAt(i);
+      if (low < 0xdc00 || low > 0xdfff) { return -1; }
+    }
+    count++;
+  }
+  return count;
+}
+
+function readingBoundary(text: string, points: number): number {
+  let end = 0;
+  while (end < text.length && points-- > 0) {
+    end += (text.codePointAt(end) ?? 0) > 0xffff ? 2 : 1;
+  }
+  return end;
+}
+
 function field(record: ArchiveObject, name: string): string {
   return typeof record[name] === 'string' ? record[name] as string : '';
 }
@@ -715,10 +739,11 @@ export class ReadingRow {
     if (!this.truncated && !record['offset'] && !record['next'] && this.inputLength >= 0 &&
         typeof record['text'] === 'string') {
       // Wire offsets count code points, not UTF-16 code units.
-      const chars = Array.from(record['text'] as string);
-      if (offset <= chars.length && (offset === length || chars.slice(length, offset).join('') === '\n\n')) {
-        this.input = chars.slice(0, length).join('');
-        this.output = chars.slice(offset).join('');
+      const text = record['text'] as string;
+      const inputEnd = readingBoundary(text, length), outputStart = readingBoundary(text, offset);
+      if (offset <= readingPoints(text) && (offset === length || text.slice(inputEnd, outputStart) === '\n\n')) {
+        this.input = text.slice(0, inputEnd);
+        this.output = text.slice(outputStart);
         this.split = !!(this.input || this.output);
       }
     }
@@ -842,7 +867,7 @@ export class ProcessStepGroup {
       // Only the current command may expose a one-line preview. Do not
       // substitute the elapsed time of the entire turn for a tool duration.
       const input = (last.input || last.text || '').split('\n')[0].trim();
-      const preview = Array.from(input.slice(0, 260)).slice(0, 128).join('');
+      const preview = input.slice(0, readingBoundary(input, 128));
       return !preview || preview === '执行命令' ? '正在运行命令' :
         '正在运行 ' + preview + (preview.length < input.length ? '…' : '');
     }
@@ -1289,21 +1314,22 @@ export async function activityText(route: ReadingRoute, shown: ReadingRow, part:
     if (!text || row.key !== route.key || row.version !== route.version || row.turn !== route.bodyTurn ||
         row.bodyOffset !== Number(cursor) || row.inputLength !== shown.inputLength ||
         row.outputOffset !== shown.outputOffset || row.bodyNext !== page.next || row.truncated ||
-        text.length > 65536 || /[\ud800-\udbff](?![\udc00-\udfff])|(?:^|[^\ud800-\udbff])[\udc00-\udfff]/.test(text)) { return ''; }
+        text.length > 65536) { return ''; }
     if (cursor === route.cursor) {
       if (text !== shown.text || page.next !== shown.bodyNext) { return ''; }
       matched = true;
     }
-    const chars = Array.from(text), length = shown.inputLength, offset = shown.outputOffset;
+    const count = readingPoints(text), length = shown.inputLength, offset = shown.outputOffset;
+    if (count < 0) { return ''; }
     units += text.length;
     if (units > 524288) { return ''; }
     if (part === 'body') { pieces.push(text); }
     else {
-      if (part === 'input') { pieces.push(chars.slice(0, Math.max(0, length - points)).join('')); }
-      else { pieces.push(chars.slice(Math.max(0, offset - points)).join('')); }
-      delimiter += chars.slice(Math.max(0, length - points), Math.max(0, offset - points)).join('');
+      const start = readingBoundary(text, length - points), end = readingBoundary(text, offset - points);
+      pieces.push(part === 'input' ? text.slice(0, start) : text.slice(end));
+      delimiter += text.slice(start, end);
     }
-    points += chars.length;
+    points += count;
     if (!page.next) {
       if (!matched || offset > points || (offset !== length && delimiter !== '\n\n')) { return ''; }
       return pieces.join('');
@@ -1340,11 +1366,12 @@ export async function completeReadingBody(row: ReadingRow, session: string, onli
     if (page.session !== session || page.cursor !== cursor || page.rows.length !== 1) { return; }
     const part = page.rows[0], text = part.text;
     if (part.key !== row.key || part.version !== row.version || part.bodyOffset !== Number(cursor) ||
-        part.truncated || part.bodyNext !== page.next || !text || text.length > (online ? 131072 : 65536) ||
-        /[\ud800-\udbff](?![\udc00-\udfff])|(?:^|[^\ud800-\udbff])[\udc00-\udfff]/.test(text)) { return; }
+        part.truncated || part.bodyNext !== page.next || !text || text.length > (online ? 131072 : 65536)) { return; }
+    const count = readingPoints(text);
+    if (count < 0) { return; }
     if (online && expected >= 0 && part.bodyLength !== expected) { return; }
     expected = part.bodyLength;
-    parts.push(text); points += Array.from(text).length; units += text.length;
+    parts.push(text); points += count; units += text.length;
     if (online && expected >= 0 && (page.next ? points >= expected : points !== expected)) { return; }
     if (!page.next) { row.finishBody(parts.join('')); return; }
     byPoints = byPoints && page.next === String(points);

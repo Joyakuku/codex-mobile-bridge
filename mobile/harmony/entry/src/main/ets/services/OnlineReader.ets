@@ -7,7 +7,7 @@ import { childId, ProjectDownload, ProjectRequest, ProjectResponse, ProjectView 
 import { DeviceBinding } from './DeviceBinding';
 import { GatewayHttp, GatewayOperation, GatewayReadBatch } from './GatewayHttp';
 import { OfflineArchive, ArchiveAccount, ArchiveObject } from './OfflineArchive';
-import { completeReadingBody, eventSummary, readingDestination, readingPath, ReadingBlock, ReadingFile, ReadingPage, ReadingRoute, ReadingRow } from './ArchiveReader';
+import { readingPoints, completeReadingBody, eventSummary, readingDestination, readingPath, ReadingBlock, ReadingFile, ReadingPage, ReadingRoute, ReadingRow } from './ArchiveReader';
 
 function value(row: ArchiveObject, key: string): string {
   return typeof row[key] === 'string' ? row[key] as string : '';
@@ -1081,11 +1081,11 @@ export class OnlineReader {
     if ((route.mode === 'recent' && !meta) || (meta && !this.allows(target, meta)) ||
         wire['temporary'] || wire['attachedParent'] || wire['readable'] === false) { return result.deny(); }
     if (route.mode === 'body') {
-      const text = value(wire, 'text'), size = Array.from(text).length;
+      const text = value(wire, 'text'), size = readingPoints(text);
       const body = this.visibleRow(wire, target, route, result);
       if (!body || typeof wire['text'] !== 'string' || (!text && (!Array.isArray(body['attachments']) ||
           !(body['attachments'] as ArchiveObject[]).length || !!route.cursor || wire['next'] !== null)) ||
-          size > (wide ? 65536 : 16000) || (wide && typeof wire['bodyLength'] !== 'number') || wire['fileIndex'] !== undefined ||
+          size < 0 || size > (wide ? 65536 : 16000) || (wide && typeof wire['bodyLength'] !== 'number') || wire['fileIndex'] !== undefined ||
           (wire['next'] !== null && wire['next'] !== Number(route.cursor) + size)) { return result; }
       result.page = new ReadingPage(route, body);
       result.page.synced = synced;
@@ -2040,8 +2040,8 @@ export class OnlineReader {
         const rows = prior.page.rows, last = rows[rows.length - 1];
         if (last && last.role === 'assistant' && !last.truncated && !last.files.length && !last.attachments.length &&
             last.text.length >= 4096 && last.text.length <= 2097152 && cursorPattern.test(last.key)) {
-          points = Array.from(last.text).length;
-          if (points <= 1048576) { tail = last; delta += '&tailFrom=' + last.key + ':' + points; }
+          points = readingPoints(last.text);
+          if (points > 0 && points <= 1048576) { tail = last; delta += '&tailFrom=' + last.key + ':' + points; }
         }
       }
       let previewText = '', fingerprint = '';
@@ -2101,13 +2101,13 @@ export class OnlineReader {
       if (!await this.bound()) { return result.deny(); }
       if (!current()) { return null; }
       if (fileIndex >= 0) {
-        const length = Array.from(value(wire, 'text')).length;
+        const length = readingPoints(value(wire, 'text'));
         const meta = (wire['session'] || wire['meta']) as ArchiveObject;
         if (!parent || parent.denied || wire['pending'] || wire['reset'] || wire['loadingHistory'] || wire['temporary'] ||
             wire['attachedParent'] || wire['readable'] === false || (meta && (!this.allows(target, meta) || meta['loadingHistory'])) ||
             wire['key'] !== route.key || wire['version'] !== route.version || wire['fileIndex'] !== fileIndex ||
             wire['offset'] !== Number(route.cursor) || typeof wire['available'] !== 'boolean' ||
-            typeof wire['text'] !== 'string' || length > 16000 || (!wire['available'] && (length || wire['next'] !== null)) ||
+            typeof wire['text'] !== 'string' || length < 0 || length > 16000 || (!wire['available'] && (length || wire['next'] !== null)) ||
             (wire['next'] !== null && (!length || wire['next'] !== Number(route.cursor) + length))) { return result; }
         result.patch = { 'key': route.key, 'version': route.version, 'fileIndex': fileIndex, 'offset': wire['offset'],
           'available': wire['available'], 'text': wire['text'], 'next': wire['next'] };

@@ -1,5 +1,5 @@
 import { ArchiveObject } from './OfflineArchive';
-import { ReadingChange, ReadingRoute, ReadingRow } from './ArchiveReader';
+import { readingPoints, ReadingChange, ReadingRoute, ReadingRow } from './ArchiveReader';
 import { OnlineReader, ReaderSnapshot } from './OnlineReader';
 
 export class TurnStep {
@@ -198,7 +198,8 @@ export class TurnPatch {
         !Number.isSafeInteger(index) || index < 0 || index >= row.changes.length) { return false; }
     const text = wire['text'] as string;
     if (text.length > 32000 || wire['available'] !== !!text || (!text && (this.next || wire['next'] !== null))) { return false; }
-    const size = Array.from(text).length;
+    const size = readingPoints(text);
+    if (size < 0) { throw new Error('变更内容编码无效'); }
     if (size > 16000 || wire['next'] !== null && wire['next'] !== this.next + size) { return false; }
     const lines = (this.tail + text).split('\n');
     this.tail = lines.pop() || '';

@@ -6600,3 +6600,37 @@ test('A03 A07 process membership reads use the original page, tolerate legacy li
   }finally{page.aboutToDisappear();}
  }finally{f.close();}
 });
+
+test('P0 ArkTS string arrays may enumerate UTF-16 units while sync pages use Unicode scalar offsets',async()=>{
+ const f=await fixture();
+ try{
+  const {reader,wire,target,respond}=snapshotFixture(f);
+  vm.runInContext(`const originalArrayFrom=Array.from;
+    Array.from=(s,...args)=>typeof s==='string'?s.split(''):originalArrayFrom(s,...args);`,f.context);
+  const key='a'.repeat(24)+'-0',version='b'.repeat(24);
+  const head='👩‍💻'.repeat(21845)+'中',last='🚩',calls=[];
+  assert.equal(Array.from(head).length,65536);
+  wire.bodyWindow=65536;wire.sourceVersion='c'.repeat(24);
+  Object.assign(wire.rows[1],{key,version,detailCursor:key,truncated:true,text:head.slice(0,5),phase:'final_answer',turnStatus:'completed'});
+  Object.assign(wire.index[1],wire.rows[1]);
+  let finish=false;
+  reader.http.json=async(...args)=>{
+   if(!args[1].includes('mode=body'))return respond(...args);
+   const offset=Number(new URL(args[1],args[0]).searchParams.get('offset'));
+   calls.push(offset);
+   if(offset&&!finish)throw Error('missing');
+   return {key,version,offset,text:offset?last:head,next:offset?null:65536,bodyLength:65537};
+  };
+  const page=await reader.recent(target());
+  assert.equal(page.page.rows[1].resumeOffset,65536);
+  assert.equal(page.page.rows[1].text,head);
+  finish=true;
+  const full=await reader.refresh(page);
+  assert.deepEqual(calls,[0,65536,65536]);
+  assert.equal(full.page.rows[1].text,head+last);
+  assert.equal(full.page.rows[1].truncated,false);
+  const count=vm.runInContext('readingPoints',f.context);
+  for(const input of ['','中文','e\u0301','👩‍💻','🇨🇳','📖a🚩'])assert.equal(count(input),Array.from(input).length);
+  for(const input of ['\ud800','a\udfffb','\ud800\ud800','\ud800a','\udc00\ud800'])assert.equal(count(input),-1);
+ }finally{f.close();}
+});

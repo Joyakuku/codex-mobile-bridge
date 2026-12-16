@@ -1,5 +1,5 @@
 import { util } from '@kit.ArkTS';
-import { ReadingRoute, ReadingPage, ReadingWindow, ReadingRow, completeReadingBody } from '../services/ArchiveReader';
+import { readingPoints, ReadingRoute, ReadingPage, ReadingWindow, ReadingRow, completeReadingBody } from '../services/ArchiveReader';
 import { Digest } from '../services/Digest';
 import { ArchiveObject } from '../services/OfflineArchive';
 import { ActionButton } from './ActionButton';
@@ -33,7 +33,7 @@ export struct BodyLab {
     if (!data) { return; }
     const hash = await Digest.sha256(new util.TextEncoder().encodeInto(text));
     if (token !== this.epoch) { return; }
-    const checked = hash === data.digest ? Array.from(text).length : -1;
+    const checked = hash === data.digest ? readingPoints(text) : -1;
     if (copy) { this.copied = checked; } else { this.quoted = checked; }
   }
   private async render(index: number): Promise<void> {
@@ -61,9 +61,9 @@ export struct BodyLab {
       view.rows();
       const hash = await Digest.sha256(new util.TextEncoder().encodeInto(row.text));
       if (this.epoch !== token) { return; }
-      this.result = ['BODY1', String(data.size), String(Array.from(row.text).length), row.truncated ? '1' : '0',
+      this.result = ['BODY1', String(data.size), String(readingPoints(row.text)), row.truncated ? '1' : '0',
         String(row.resumeOffset), hash === data.digest ? '1' : '0', row.answer === row.text ? '1' : '0',
-        String(row.presentation().length), offsets.join('.')].join(',');
+        String(row.presentation().length), offsets.join('.'), String(Array.from(row.text).length), String(row.text.length)].join(',');
       this.entries = [row];
     } catch { this.result = 'BODYERR'; }
     finally { this.busy = false; }
