@@ -127,3 +127,24 @@ rcp_receive 为本次可见窗口内 RCP 向应用交付的下行字节，包含
 使用详细档观察两次恢复或打开侧栏。关闭页面后等到整秒结束，再进入设置刷新。只将网络段送入 trace.py，输出追加到 network.jsonl，补充 label 与 phase，依次用 warm-detail、visible 或 sidebar 标明操作。复查「关闭并清空」后无 RX 行。记录中不保留控件树、画面、业务内容、设备地址或真实标识。报告分开计算接收窗与已结束请求，核对窗口和类别总数。不同网关、进程、数据版本以及不同操作的样本不得合并推断性能变化。
 
 回退设备前核对空草稿、附件、未决写入、签名、调试包和版本。仅保数据覆盖匹配的基线包，验证旧归档、身份、授权与草稿。网关代码回退后必须再次即时核对进程身份、任务、端口与 Serve 转发，安全时仅重启原服务。工具行修复 fc34dd6f 和目录返回裁剪 b5d3aba2 可分别回退，旧端不带 member 参数，旧网关忽略该参数。
+
+## 真机虚拟链路校准
+
+仅用于一次性独立工程。保持本机 Serve 和平板原有 tsnet 绑定。在全新目录解出当前提交的 mobile/harmony，按下面的顺序运行，正常工程不要运行 stage.py。以既有授权的调试工程方式构建，必须在 prepare-harmony 后再从副本构建一次原生库，否则打入的是普通库。不要把副本中的签名配置或安装包放入仓库或报告。
+
+```bash
+umask 077
+project=$(mktemp -d .tmp/device-lab.XXXXXX)
+git archive HEAD mobile/harmony | tar xf - --strip-components=2 -C "$project"
+python3 -B scripts/perf/device/stage.py "$project"
+sdk="$DEVECO_SDK_HOME/default/openharmony/native"
+python3 -B scripts/prepare-harmony.py --destination "$project/entry/src/main/resources/rawfile/generated" --native-sdk "$sdk"
+python3 -B "$project/tsnet/build.py" "$sdk" "$project/entry/libs/arm64-v8a/libbridge_tsnet.so"
+(cd "$project/tsnet" && go test -mod=readonly -race ./...)
+```
+
+核验同签名、同版本、设备及任务后保数据覆盖。在本次运行耗时页保持详细记录关闭，先点 W0，再分别点 S1–S7，最后重跑 W0。每档完成显示 LAB1 到 ENDLAB 的数字段。模拟仅针对专用回环 CONNECT，目标与原应用严格相同。小请求为已有静态空页，下载固定 PDF 解析脚本，上传为带空 hosts 的只读活动查询加合法 JSON 空白。不会列举会话或投递内容。S7 以 50/100/30/0、500/8/3/3、150/40/10/0.5 三组总毫秒、下上 Mbps、单向丢包百分比依次切换，抖动每方向 ±5 毫秒，随机源为 PCG(1216,方向编号)，上行编号 1。每档最多 100 秒，退后台、退出页面或进程结束后不会留下系统规则。完成后恢复原签名常规候选包并确认入口移除。
+
+首次校准 lab2 从目标扣除 W0 暖中位数。lab3 额外扣除首轮测得的部分调度开销，S1 至 S7 分别为 2、5、9、16、19、21、8 毫秒，单向增加量为差值的一半且不为负。以上修正只适合本次平板，不应套用到其他设备。保留每次实测偏差，固定载荷吞吐低于配置上限时不能说达到目标带宽。S7 切断在途连接并拒绝新拨号，另测即时失败、持续 2.2 秒后失败及恢复。早期 lab2 只切断存量，可能被底层只读重连掩盖。
+
+报告从 matepad-wifi/profiles.jsonl 读取 label、phase、base、samples。base 为 LAB1 第三个数。samples 按行先取类别，后续字段只允许整数。请求依次为相对开始毫秒、等待毫秒、状态、响应体字节、TLS 与首字节时间点。ip 为两方向分组、丢包、IP 字节。dials 为尝试、拒绝、切断。switch 为时刻和已完成暖请求数。另存 hap-lab2 或 hap-lab3 的纯 SHA-256。校准结果与实际工作台操作表分开，不能外推为全链路业务验收。

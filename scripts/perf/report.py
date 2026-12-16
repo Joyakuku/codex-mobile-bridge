@@ -454,6 +454,82 @@ def manifest():
                          '<p>每个规模预热 8 轮，段落和代码各 720 次。单次运行易受 CPU 调度与 GC 影响，不能换算为真机帧耗时。</p>') if reading else ''))
 
 
+def device_profiles():
+    data = rows('matepad-wifi/profiles')
+    if not data:
+        return ''
+    targets = {'W0':'原始', 'S1':'30 / 300 / 50 / 0', 'S2':'60 / 100 / 30 / 0.1',
+               'S3':'100 / 50 / 10 / 0.3', 'S4':'200 / 300 / 50 / 0', 'S5':'250 / 20 / 10 / 0.5',
+               'S6':'400 / 10 / 5 / 1', 'S7':'50 → 500 → 150'}
+    sections = []
+    for label in ('lab2','lab3'):
+        batch = [row for row in data if row['label']==label]
+        if not batch:
+            continue
+        digest = (root/('hap-'+label)).read_text().strip()
+        if not re.fullmatch('[a-f0-9]{64}',digest):
+            raise ValueError('unverified test build')
+        results, comparison, loss, wave = [], [], [], []
+        for run in batch:
+            phase, base, items = run['phase'], run['base'], run['samples']
+            if phase not in targets or type(base)!=int or not 0<=base<=3100 or not 1<=len(items)<=32:
+                raise ValueError('invalid test group')
+            for item in items:
+                n = {'ip':6, 'switch':2, 'dials':3}.get(item[0],6)
+                if (len(item)!=n+1 or any(type(v)!=int or not -1<=v<=10**9 for v in item[1:]) or
+                        item[0] not in ('cold','warm','up','down','reopen','parallel','race','abort','held',
+                                        'offline','ip','dials','switch')):
+                    raise ValueError('unknown test sample')
+            def select(k):
+                return [r for r in items if r[0]==k]
+            def success(k):
+                return [r for r in select(k) if r[3]==200]
+            def ms(k):
+                group = success(k)
+                return group[0][2] if group else '—'
+            def rate(k):
+                duration = ms(k)
+                return (262144 if k=='up' else 491666)*.008/duration if type(duration)==int and duration>0 else '—'
+            ip = select('ip')
+            if phase!='W0' and (len(ip)!=1 or not ip[0][1] or not ip[0][4]):
+                raise ValueError('missing virtual interface counters')
+            if ip:
+                _,u,ud,ub,d,dd,db = ip[0]
+                if not 0<=ud<=u or not 0<=dd<=d:
+                    raise ValueError('impossible drop count')
+                loss.append([phase,f'{ud} / {u}',f'{dd} / {d}',ub,db,*next((v[1:] for v in select('dials')),['—']*3)])
+            warm = [r[2] for r in success('warm')]
+            failed = sum(r[3]!=200 for r in items if r[0] not in ('switch','ip','dials','abort','offline','held'))
+            results.append([phase,targets[phase],base if ip else '—',len(warm),failed,
+                            median(warm) if warm else '—',f'{min(warm)}–{max(warm)}' if warm else '—',
+                            ms('cold'),ms('reopen'),rate('down'),rate('up')])
+            parallel = success('parallel')
+            if len(parallel)==3 and len(warm)>=3:
+                serial = success('warm')[:3]
+                comparison.append([phase,serial[-1][1]+serial[-1][2]-serial[0][1],
+                                   max(r[1]+r[2] for r in parallel)-min(r[1] for r in parallel),
+                                   ms('race'),ms('down')])
+            if phase=='S7':
+                wave.append([phase,' / '.join(str(median(warm[j:j+4])) for j in (0,4,8) if warm[j:j+4]),
+                             ' / '.join(str(r[1]) for r in select('switch')),
+                             *[next((r[3] for r in select(k)),'—') for k in ('abort','offline','held','reopen')]])
+        sections.append(block(label+' · '+str(len(batch))+' 组 · '+('首次校准' if label=='lab2' else '校正复测'),
+             '<p>签名测量包 SHA-256　<code>'+digest+'</code></p>'+
+             table('档位|目标 RTT / 下 / 上 / 丢包 %|扣除 ms|暖 n|失败|暖中位 ms|暖范围|首次 ms|重建 ms|下行 Mbps|上行 Mbps',results)+
+             table('档位|上行丢 / 包|下行丢 / 包|上行 IP B|下行 IP B|拨号|拒绝|切断',loss)+
+             table('档位|串行三次 ms|并行三次 ms|下载竞争小请求 ms|独立下载 ms',comparison)+
+             table('波动|分段暖中位 ms|切换时刻 ms|切断中|即时离线|持续离线|恢复',wave)))
+    restored = any(r.get('controlsRemoved') is True and r.get('disabled') is True and r.get('editor') is True
+                   for r in rows('matepad-wifi/restored'))
+    return ('<h3>平板专用连接 · W0 与 S1–S7</h3><p>独立测量包通过 RCP、原有 CONNECT 目标限制、tsnet、Serve 和网关。'
+            'W0 不加模拟跳段。其余档在设备内额外串接虚拟 TCP，双向独立限速、延迟和丢包。'
+            '暖请求为固定 56 B 响应的应用等待，含调度。每轮列原始结果，不能等同线路 RTT。'
+            '固定 491666 B 下载与 262144 B 空集合查询上传各取第一次，速率包含往返和拥塞控制，不能视为链路容量。'
+            '专用连接的 IP 计数包含头部和重传，与真实无线字节分开。S7 按每四次暖请求切换，末段后中断。'
+            '状态 0 表示没有可用响应，离线注入单列。未在这些档位运行全部业务或真实蜂窝。</p>'+
+            ''.join(sections)+'<p>'+('已覆盖回常规候选包并检查测试入口移除、诊断关闭及输入框。' if restored else '尚未核对常规包恢复。')+'</p>')
+
+
 def device_network(builds):
     intervals, completed, requests = [], [], []
     for run in rows('matepad-wifi/network'):
@@ -558,7 +634,7 @@ def device_results(tag):
             '表内只统计成功上界，小于 20 个成功样本不报 P95。侧栏排除准备手势。详见 resume、stages、sidebar。</p>'+
             block('SmartPerf 分批中位数',table('包|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
                   '<p>各批采样窗口短，静止页面无持续刷新需求。帧率无法代表首帧延迟。</p>'))
-    return html + device_network(builds), {'W0':matrix}
+    return html + device_network(builds) + device_profiles(), {'W0':matrix}
 
 
 def main():
