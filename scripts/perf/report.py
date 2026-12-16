@@ -746,7 +746,7 @@ def device_images():
                                sum(r['status']==304 for r in group),sum(r['ok']!=1 for r in group),
                                sum(max(0,r['bytes']) for r in group),median([r['complete_ms'] for r in group])])
     sql = []
-    for label, name in [('改前','before'),('改后','after')]:
+    for label, name in [('原始','before'),('首屏合并','after'),('结构查询合并前','pre17'),('结构查询合并后','post17')]:
         data = rows('preview-startup-'+name)
         if data:
             sql.append([label,len(data),median(r['initCalls'] for r in data),median(r['loadCalls'] for r in data),
@@ -818,7 +818,7 @@ def device_startup():
     return ('<h3>真机加密库重开与长回答排版</h3>'+
             table('包|正文单元|次数|原文相同|帧回调|保存|重开初始化|读取|读完至末段|重开至帧|最慢至帧',results)+
             '<p>同进程独立加密库，打开前关闭句柄。正文按 UTF-16 计数。时间为毫秒，中位数，末列为最大值。'
-            '每组十次不报 P95。最后两段时间只统计取得回调的样本。比较 lab15 和 lab16，同一测试页、同一文本、固定顺序。'
+            '每组十次不报 P95。最后两段时间只统计取得回调的样本。lab15、lab16、lab18 使用同一测试页、文本和固定顺序。lab16 按块分组，lab18 又合并了结构查询。'
             '两个长样本各含 960 个重复段落。首轮 lab14 的 1,060 段样本超出 1,024 块保护条件，'
             '尾标并入纯文本，独立末段探针超时。不能据此判断正文缺失。</p>'
             '<p>旧上限拒绝完整长答复。扩容后按整条消息淘汰，先移除最早一条。列表分组保留完整 Markdown 块，'
@@ -836,16 +836,21 @@ def device_results(tag):
     sp = rows(base+'smartperf')
     if not installs:
         return '<p>未提供设备安装证据。</p>', {}
-    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', tag]))
+    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', 'cand16', tag]))
     startup, wake, health, matrix = [], [], [], {}
     def samples(data, label):
         return [r for r in data if r.get('label') == label]
     def summary(v):
         return f'{fmt(median(v))} / {fmt(pct(v))}' if v else '—'
-    def observed(label):
-        cold = next((r['stages'] for r in samples(stages,label) if r['phase']=='cold'), [])
-        return [next(iter(numeric([r.get(k) for r in cold])), '—') for k in
-                ('候选正文可见','发现节点就绪','原生身份核验','目录数据就绪','在线页已核对')]
+    def cold_samples(label):
+        timed = []
+        for r in samples(stages, label):
+            if r['phase'] != 'cold':
+                continue
+            visible = numeric([stage.get('候选正文可见') for stage in r['stages']])
+            if visible:
+                timed.append((visible[0], True))
+        return timed
     for label in builds:
         installed = samples(installs,label)
         if not installed:
@@ -867,7 +872,7 @@ def device_results(tag):
                 health.append([label,len(series)]+[round(median(v),2) if v else '—' for v in
                     [numeric([r.get(k) for r in series]) for k in ('pss','ProcCpuUsage','fps','soc_thermal')]])
     for op,source,unit in [
-        ('冷启动',lambda l: [(v,True) for v in numeric([observed(l)[0]])],'候选正文可见'),
+        ('冷启动',cold_samples,'候选正文可见'),
         ('前后台恢复',lambda l: [(r['ticks'][-1][0],r['ticks'][-1][2]) for r in samples(resumes,l)],'输入框轮询上界'),
         ('打开侧栏',lambda l: [(r['upper_ms'],r['success']) for r in samples(slides,l)
                                 if r['action']=='open' and 'iteration' in r],'手势和轮询上界')]:
@@ -883,7 +888,7 @@ def device_results(tag):
         owned=True,serve443=True,funnel=False,temporaryOnly=True,instanceChanged=True,healthy=True,sameSocket=True)
     html = ('<p>无线 HDC · HarmonyOS 7.0 · 60 Hz。base 和 cand10 在原网关上测量。'+
             ('随后核对临时侧聊并重启，健康和转发目标通过复核。后续包使用新网关。' if verified else '未确认网关重启。')+
-            '冷启动逐次列出，汇总矩阵各取第一份，单位为毫秒。目录、在线页分别从各自发起时计时。工作会话随测量变化，不能把差异直接归因于包版本。</p>'+
+            '冷启动逐次列出，汇总只计有候选可见记录的启动，单位为毫秒。目录、在线页分别从各自发起时计时。工作会话随测量变化，不能把差异直接归因于包版本。</p>'+
             table('包与次序|同签名保留安装|归档就绪|候选就绪|本机正文可见|节点就绪|身份|目录|在线页',startup)+
             '<h3>连续回前台</h3>'+table('包|尝试|同进程|输入框出现|未出现|成功 P50 / P95 ms|最长失败观察 ms',wake)+
             '<p>Home 后等待 1.8 秒，启动原应用。定时读取控件树，计时包含无线调试开销。输入框存在不能证明允许发送。'
