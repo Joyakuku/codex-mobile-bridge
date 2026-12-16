@@ -33,12 +33,12 @@ el('deviceNet').onchange=device;device();
 <details><summary>A01–A16 操作、资源与事件</summary><p>以下仅列源码定位和隔离验证范围，设备实测以本节分组表为准。界面审查包含状态文案、字号、对比色、操作区域和重复消息风险。横竖屏、分屏、键盘、大字号和深浅主题仍需实际走查。</p>
 <div class="scroll"><table><thead><tr><th>功能</th><th>接口或事件</th><th>验证与缺口</th></tr></thead><tbody>
 <tr><td>A01 欢迎授权</td><td>PrivateNetwork、auth、DeviceBinding</td><td>来源与身份失效回归，首次授权未测</td></tr>
-<tr><td>A02 启动恢复</td><td>StartupReading、ArchiveDatabase、recent</td><td>冷启动候选和迟到回调，实际帧未知</td></tr>
+<tr><td>A02 启动恢复</td><td>StartupReading、ArchiveDatabase、recent</td><td>冷启动候选、迟到回调与合成末段帧，普通包仅有可见事件</td></tr>
 <tr><td>A03 通知</td><td>notificationRead、目标跳转</td><td>目标校验，推送未测</td></tr>
 <tr><td>A04 目录管理</td><td>sessions、list、活动订阅</td><td>新建与切换，双栏显示未测</td></tr>
 <tr><td>A05 存储离线</td><td>OfflineArchive、history-transfer</td><td>旧块、损坏与恢复，数据库限页见存储故障，真机低存储未测</td></tr>
 <tr><td>A06 前后台</td><td>暂停代理、节点复探、订阅重建</td><td>代理与生命周期测试，系统冻结未测</td></tr>
-<tr><td>A07 阅读搜索</td><td>recent、older、range、body</td><td>前缀、变更、跟随及锚点，长帧未测</td></tr>
+<tr><td>A07 阅读搜索</td><td>recent、older、range、body</td><td>前缀、变更、跟随、分组及锚点，长帧分布未测</td></tr>
 <tr><td>A08 输入与询问</td><td>send、delivery、reply-request</td><td>输入隔离、技能与审批，键盘未测</td></tr>
 <tr><td>A09 回执队列</td><td>message-management、delivery</td><td>未知只核对，真实竞争未测</td></tr>
 <tr><td>A10 执行</td><td>process、body、interrupt-turn</td><td>版本与停止保护，真实任务未操作</td></tr>
@@ -70,4 +70,4 @@ el('deviceNet').onchange=device;device();
 <tr><td>17 工具与回滚</td><td>已提供</td><td>脚本目录及下方说明，设备回滚未执行</td></tr>
 <tr><td>18 后续验证</td><td>未测</td><td>优先采集实际帧和请求，定位重连与重传后再调连接复用、图片首显和写入优先级</td></tr>
 </tbody></table></div>
-<details><summary>复现与回滚</summary><p>在仓库根目录按 scripts/perf/README.md 运行。before.jsonl、final.jsonl 为配对正文，growth-base.jsonl、growth-final.jsonl 为增长序列。paired.jsonl 与 pair-S*.jsonl 为独立网络实验。overhead.jsonl、soak.jsonl、isolation.jsonl 为开销、资源和异常清理。设备阶段与采样位于 matepad-wifi 目录。readpairs 只测连续读取，body-ui 只测合成正文在真机的交互。</p><p>核对 git status，保护后来修改。按 git log 逆序逐项 git revert 本轮提交，发送测试计数和发送实现共同撤回。源码快照 base.tar.gz 只解到空目录核对。新增预览表由旧代码忽略，保留撤权清理触发器。勿手工删库。网关回退后，先重新核对进程、端口、Serve 和任务再重启，检查健康与私网身份。设备回退时，先确认签名、版本和任务，保留数据覆盖基线包，验证身份、归档、草稿、附件和回执。切勿清数据。</p></details></section>
+<details><summary>复现与回滚</summary><p>在仓库根目录按 scripts/perf/README.md 运行。before.jsonl、final.jsonl 为配对正文，growth-base.jsonl、growth-final.jsonl 为增长序列。paired.jsonl 与 pair-S*.jsonl 为独立网络实验。overhead.jsonl、soak.jsonl、isolation.jsonl 为开销、资源和异常清理。设备阶段与采样位于 matepad-wifi 目录。readpairs 只测连续读取，body-ui 只测合成正文在真机的交互。</p><p>核对 git status，保护后来修改。按 git log 逆序逐项 git revert 本轮提交，发送测试计数和发送实现共同撤回。源码快照 base.tar.gz 只解到空目录核对。新增预览表由旧代码忽略，保留撤权清理触发器。旧包会跳过超出旧上限的启动预览。联网核对并再次保存短页后复测。勿手工删库。网关回退后，先重新核对进程、端口、Serve 和任务再重启，检查健康与私网身份。设备回退时，先确认签名、版本和任务，保留数据覆盖基线包，验证身份、归档、草稿、附件和回执。切勿清数据。</p></details></section>

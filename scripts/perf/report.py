@@ -768,6 +768,38 @@ def device_images():
             '删除缓存、升级中断、旧版回读、撤权和保留草稿均用独立副本验证。</p>')
 
 
+def device_startup():
+    records = rows('matepad-wifi/startup-ui')
+    if not records:
+        return ''
+    groups = {}
+    seen = set()
+    for r in records:
+        label = r['label']
+        if not re.fullmatch(r'lab[0-9]{1,3}', label) or any(
+                type(r[k]) is not int or not -1 <= r[k] <= 10**7
+                for k in 'n units save init load exact tail frame'.split()):
+            raise ValueError('invalid startup record')
+        if (label, r['n']) in seen or r['exact'] not in (0, 1):
+            raise ValueError('ambiguous startup record')
+        seen.add((label, r['n']))
+        groups.setdefault((label, r['units']), []).append(r)
+    results = []
+    for (label, size), data in groups.items():
+        values = [[r[k] for r in data if r[k] >= 0] for k in ('save','init','load','tail','frame')]
+        results.append([label, size, len(data), sum(r['exact'] for r in data), len(values[-1]),
+                        *[median(v) if v else '—' for v in values], max(values[-1],default='—')])
+    return ('<h3>真机加密库重开与长回答排版</h3>'+
+            table('包|正文单元|次数|原文相同|帧回调|保存|重开初始化|读取|读完至末段|重开至帧|最慢至帧',results)+
+            '<p>同进程独立加密库，打开前关闭句柄。正文按 UTF-16 计数。时间为毫秒，中位数，末列为最大值。'
+            '每组十次不报 P95。最后两段时间只统计取得回调的样本。比较 lab15 和 lab16，同一测试页、同一文本、固定顺序。'
+            '两个长样本各含 960 个重复段落。首轮 lab14 的 1,060 段样本超出 1,024 块保护条件，'
+            '尾标并入纯文本，独立末段探针超时。不能据此判断正文缺失。</p>'
+            '<p>旧上限拒绝完整长答复。扩容后按整条消息淘汰，先移除最早一条。列表分组保留完整 Markdown 块，'
+            '减少一次创建的控件数。帧为空闲回调，不能代表物理呈现。合成绑定、无网络，非冷进程。'
+            '设备阶段见 startup-ui.jsonl。加密库重开成本仍高，需结合普通包冷启动另验。</p>')
+
+
 def device_results(tag):
     """Summarize only recognized builds and numeric observations from the device."""
     base = 'matepad-wifi/'
@@ -778,7 +810,7 @@ def device_results(tag):
     sp = rows(base+'smartperf')
     if not installs:
         return '<p>未提供设备安装证据。</p>', {}
-    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', tag]))
+    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', 'cand15', tag]))
     startup, wake, health, matrix = [], [], [], {}
     def samples(data, label):
         return [r for r in data if r.get('label') == label]
@@ -829,7 +861,7 @@ def device_results(tag):
             '表内只统计成功上界，小于 20 个成功样本不报 P95。侧栏排除准备手势。详见 resume、stages、sidebar。</p>'+
             block('SmartPerf 分批中位数',table('包|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
                   '<p>各批采样窗口短，静止页面无持续刷新需求。帧率无法代表首帧延迟。</p>'))
-    return html + device_network(builds) + device_profiles() + read_pairs() + device_body() + device_clicks() + device_images(), {'W0':matrix}
+    return html + device_network(builds) + device_profiles() + read_pairs() + device_body() + device_clicks() + device_images() + device_startup(), {'W0':matrix}
 
 
 def main():
