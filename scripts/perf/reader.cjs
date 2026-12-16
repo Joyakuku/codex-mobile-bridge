@@ -20,12 +20,12 @@ function load(dir){
     encodeInto(text){return Buffer.from(text);}
   }},DeviceBinding:{cookies:()=>'fixture',load:async()=>({name:'fixture',token:'fixture'}),credential:()=>({token:'fixture'})},
     childId:/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/,GatewayHttp:class{cancel(){} static begin(){return undefined;}}});
-  for(const name of ['OfflineArchive','ArchiveReader','OnlineReader','ComposerCommands','NativeDraft','NativeCommands','DraftTransfer']){
+  for(const name of ['OfflineArchive','ArchiveReader','Approval','OnlineReader','ComposerCommands','NativeDraft','NativeCommands','DraftTransfer']){
     runInContext(stripTypeScriptTypes(read('services/'+name)),env);
   }
   const ui=read('pages/ConversationInput');
   const summary=ui.includes('  private checkInput(')?ui.slice(ui.indexOf('  private checkInput('),ui.indexOf('  @State following:')):'';
   const method=summary+ui.slice(ui.indexOf('  private async submitEditor('),ui.indexOf('  @Builder',ui.indexOf('  private async submitEditor(')));
-  return runInContext(stripTypeScriptTypes('class Host { '+method+' }\n({Host,OfflineArchive,OnlineReader,DraftTransfer,GatewayHttp})'),env);
+  return runInContext(stripTypeScriptTypes('class Host { '+method+' }\n({Host,OfflineArchive,OnlineReader,DraftTransfer,GatewayHttp,ReadingRoute,ReadingWindow})'),env);
 }
 module.exports={load,base,id,auth,session,account,page,catalog};
