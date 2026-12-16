@@ -73,7 +73,7 @@ function httpFixture({status=200,effectiveUrl,parts=[Buffer.from('{"ok":true}')]
  const context=vm.createContext({PrivateNetwork:{endpoint:base=>{assert.equal(base,'https://gateway.example.ts.net');return 'http://127.0.0.1:23456';}},Uint8Array,MobileIdentity:{userAgent:()=> 'BridgeMobile/fixture-HarmonyOS'},url:{URL:{parseURL:value=>new URL(value)}},util:{TextDecoder:{create:()=>({decodeToString:data=>new TextDecoder().decode(data)})}},rcp:{
   Request:class {constructor(url,method,headers){Object.assign(this,{url,method,headers});}},
   createSession(options){
-   const session={options,closed:0,close(){this.closed++;},async fetch(request){requests.push(request);for(const part of parts)options.requestConfiguration.tracing.httpEventsHandler.onDataReceive(part.buffer.slice(part.byteOffset,part.byteOffset+part.byteLength));return {statusCode:status,headers:{},effectiveUrl};}};
+   const session={options,closed:0,close(){this.closed++;},async fetch(request){requests.push(request);for(const part of parts)(request.configuration||options.requestConfiguration).tracing.httpEventsHandler.onDataReceive(part.buffer.slice(part.byteOffset,part.byteOffset+part.byteLength));return {statusCode:status,headers:{},effectiveUrl};}};
    sessions.push(session);return session;
   }
  }});
@@ -303,4 +303,52 @@ test('Detailed RCP byte windows count active streams, preserve parallel bursts a
  time+=1000;assert.equal(Http.traffic(),'RX1 1\nRX 35150');
  assert(!Http.report().includes('GET updates'));
  Http.diagnostics(0);assert.equal(Http.traffic(),'');
+});
+
+test('One verified read borrows an idle tunnel only for identical-scope GETs and keeps callback ownership',async()=>{
+ const {http,context,requests,sessions}=httpFixture(),base='https://gateway.example.ts.net';
+ const group={},other={};
+ const read=(scope=group,cookie='fixture')=>http.json(base,'/api/auth',cookie,undefined,{},undefined,scope);
+ assert((await read()).ok);
+ const old=requests[0].configuration.tracing.httpEventsHandler.onDataReceive;
+ assert((await read()).ok);
+ assert.equal(sessions.length,1);
+ assert.equal(old(new ArrayBuffer(3000000)),0);
+ assert.equal(sessions[0].closed,0);
+ assert.notEqual(old,requests[1].configuration.tracing.httpEventsHandler.onDataReceive);
+ assert.equal(requests[1].configuration.transfer.autoRedirect,false);
+ assert.equal(requests[1].configuration.proxy.createTunnel,'always');
+ await http.json(base,'/api/delivery','fixture','{}',{'X-CSRF-Token':'fixture'},undefined,group);
+ assert.equal(requests.at(-1).method,'POST');
+ assert.equal(sessions.length,2);assert.equal(sessions[1].closed,1);
+ await read(group,'changed');assert.equal(sessions[0].closed,1);
+ context.PrivateNetwork.endpoint=()=>'http://127.0.0.1:23457';
+ await read(group,'changed');assert.equal(sessions[2].closed,1);
+ await read(other);assert.equal(sessions.length,5);
+ group.finish();assert.equal(sessions[4].closed,0);
+ other.finish();other.finish();
+ assert(sessions.every(s=>s.closed===1));
+ await read();http.cancel();group.finish();assert.equal(sessions.at(-1).closed,1);
+ await read();assert.equal(sessions.length,7);
+ await assert.rejects(http.request(base,'/api/auth','fixture',3,undefined,undefined,{},undefined,group));
+ assert.equal(sessions.at(-1).closed,1);
+ assert.equal(http.sessions.size,0);
+});
+
+test('Cancelled, failed and simultaneous reads never return a busy or obsolete connection to the next reader',async()=>{
+ const {http,context}=httpFixture(),base='https://gateway.example.ts.net',group={},pending=[];
+ context.rcp.createSession=()=>({closed:0,close(){this.closed++;},fetch(req){
+  const gate=Promise.withResolvers();
+  pending.push({s:this,req,gate});return gate.promise;
+ }});
+ const read=()=>http.request(base,'/api/auth','fixture',128,undefined,undefined,{},undefined,group);
+ const a=read(),b=read();
+ assert.notEqual(pending[0].s,pending[1].s);
+ const end=(n,status)=>pending[n].gate.resolve({statusCode:status,headers:{}});
+ end(1,403);await b;assert.equal(pending[1].s.closed,1);
+ http.cancel();end(0,200);await a;
+ assert.equal(http.idle,null);assert.equal(pending[0].s.closed,1);
+ const c=read();pending[2].gate.reject(Error('timeout'));await assert.rejects(c);
+ assert.equal(pending.length,3);assert.equal(pending[2].s.closed,1);
+ assert.equal(http.sessions.size,0);
 });

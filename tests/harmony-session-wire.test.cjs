@@ -46,11 +46,12 @@ async function fixture(expected, scenario, selection = '') {
     constructor(url, method, headers) { Object.assign(this, { url, method, headers }); }
   }
   function createSession({ requestConfiguration: config }) {
-    const consume = config.tracing.httpEventsHandler.onDataReceive;
+
     const client = {
       close() { open.delete(client); },
       async fetch(request) {
         try {
+          const consume = (request.configuration || config).tracing.httpEventsHandler.onDataReceive;
           const url = new URL(request.url);
           assert.equal(url.origin, base);
           assert.equal(config.transfer.autoRedirect, false);

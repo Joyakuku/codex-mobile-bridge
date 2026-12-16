@@ -5,7 +5,7 @@ import { DeliverySettings } from './DeliverySettings';
 import { Approval, liveApprovals } from './Approval';
 import { childId, ProjectDownload, ProjectRequest, ProjectResponse, ProjectView } from './ProjectTools';
 import { DeviceBinding } from './DeviceBinding';
-import { GatewayHttp, GatewayOperation } from './GatewayHttp';
+import { GatewayHttp, GatewayOperation, GatewayReadBatch } from './GatewayHttp';
 import { OfflineArchive, ArchiveAccount, ArchiveObject } from './OfflineArchive';
 import { completeReadingBody, eventSummary, readingDestination, readingPath, ReadingBlock, ReadingFile, ReadingPage, ReadingRoute, ReadingRow } from './ArchiveReader';
 
@@ -1982,10 +1982,10 @@ export class OnlineReader {
     if (!this.selected() || this.account.status !== 'valid') { return result.deny(); }
     const cookie = DeviceBinding.cookies(this.base);
     const current = (): boolean => ticket === this.generation && this.selected() && DeviceBinding.cookies(this.base) === cookie;
+    const reads: GatewayReadBatch = {};
     const get = async (path: string): Promise<ArchiveObject> => {
       if (!current()) { throw new Error('已取消'); }
-      const response = await (operation ? this.http.json(this.base, path, cookie, undefined, {}, operation) :
-        this.http.json(this.base, path, cookie)) as ArchiveObject;
+      const response = await this.http.json(this.base, path, cookie, undefined, {}, operation, reads) as ArchiveObject;
       if (!current()) { throw new Error('已取消'); }
       return response;
     };
@@ -2401,6 +2401,6 @@ export class OnlineReader {
       if (this.side && / (400|403|404|410)$/.test((error as Error).message)) { return result.deny(); }
       if (/ (401|403)$/.test((error as Error).message)) { return result.deny(true); }
       return result;
-    }
+    } finally { reads.finish?.(); }
   }
 }

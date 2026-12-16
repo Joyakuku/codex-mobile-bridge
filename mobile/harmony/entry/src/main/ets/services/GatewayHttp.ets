@@ -11,6 +11,19 @@ export interface GatewayOperation {
   mark: (stage: string) => void;
 }
 
+// A token belongs to one verified read. Its owner always releases it in finally.
+export interface GatewayReadBatch {
+  finish?: () => void;
+}
+
+interface IdleRead {
+  batch: GatewayReadBatch;
+  base: string;
+  proxy: string;
+  cookie: string;
+  session: rcp.Session;
+}
+
 export interface GatewayResponse {
   status: number;
   headers: rcp.ResponseHeaders;
@@ -122,11 +135,34 @@ export class GatewayHttp {
     } catch { return undefined; }
   }
   private sessions: Set<rcp.Session> = new Set();
+  private idle: IdleRead | null = null;
   private timeout: number;
   constructor(timeout: number = 45000) { this.timeout = timeout; }
 
   private close(session: rcp.Session): void { if (this.sessions.delete(session)) { session.close(); } }
-  cancel(): void { for (const session of this.sessions) { this.close(session); } }
+  cancel(): void {
+    this.idle = null;
+    for (const session of this.sessions) { this.close(session); }
+  }
+  private take(batch: GatewayReadBatch, base: string, proxy: string, cookie: string): rcp.Session | undefined {
+    const idle = this.idle;
+    if (!idle || idle.batch !== batch) { return undefined; }
+    this.idle = null;
+    if (idle.base === base && idle.proxy === proxy && idle.cookie === cookie) { return idle.session; }
+    this.close(idle.session);
+    return undefined;
+  }
+  private park(batch: GatewayReadBatch, base: string, proxy: string, cookie: string, session: rcp.Session): void {
+    if (this.idle) { this.close(this.idle.session); }
+    this.idle = { batch: batch, base: base, proxy: proxy, cookie: cookie, session: session };
+    batch.finish = (): void => {
+      if (this.idle?.batch === batch) {
+        const client = this.idle.session;
+        this.idle = null;
+        this.close(client);
+      }
+    };
+  }
 
   private projectBlock(path: string, size: number): boolean {
     const prefix = /^\/api\/(?:sessions\/[a-f0-9-]{36}\/workspace\/upload\?host=[^&#?]+|desktop-sessions\/(?:claude|deepseek|zcode|antigravity)\/workspace\/upload\?sessionId=[^&#?]+(?:&entry=[^&#?]+)?)&path=[^&#?]+&uploadId=[a-f0-9-]{36}&uploadAction=(start|append|finish|cancel)&total=(\d{1,13})&offset=(\d{1,13})&digest=[a-f0-9]{64}$/;
@@ -142,7 +178,7 @@ export class GatewayHttp {
 
   async request(base: string, path: string, cookie: string, limit: number,
     consume?: (data: ArrayBuffer) => void, body?: string | ArrayBuffer, extra: Record<string, string> = {},
-    operation?: GatewayOperation): Promise<GatewayResponse> {
+    operation?: GatewayOperation, reads?: GatewayReadBatch): Promise<GatewayResponse> {
     if (GatewayUrl.origin(base) !== base || !path.startsWith('/api/') ||
       /[%\\]|(?:^|\/)\.{1,2}(?:\/|$)/.test(path.split('?')[0]) || /[\r\n]/.test(cookie)) {
       throw new Error('无效网关请求');
@@ -168,10 +204,14 @@ export class GatewayHttp {
       ' op=' + operation.id : '';
     const chunks: Uint8Array[] = []; let bytes = 0, overflow = false, failed = false;
     let client: rcp.Session | undefined = undefined;
-    client = rcp.createSession({ requestConfiguration: {
-      proxy: { url: PrivateNetwork.endpoint(base), createTunnel: 'always' },
+    const proxy = PrivateNetwork.endpoint(base);
+    const batch = body === undefined && !consume && cookie && !Object.keys(extra).length ? reads : undefined;
+    let receiving = true, reusable = false;
+    const config: rcp.Configuration = {
+      proxy: { url: proxy, createTunnel: 'always' },
       transfer: { autoRedirect: false, timeout: { connectMs: Math.min(15000, this.timeout), transferMs: this.timeout } },
       tracing: { collectTimeInfo: detail, httpEventsHandler: { onDataReceive: (data: ArrayBuffer): number => {
+        if (!receiving) { return 0; }
         if (correlation && !bytes && data.byteLength && consume) { operation?.mark('firstBytes'); }
         if (receiveKey) { GatewayHttp.received(epoch, receiveKey, data.byteLength); }
         bytes += data.byteLength;
@@ -180,7 +220,11 @@ export class GatewayHttp {
         catch { failed = true; if (client) { this.close(client); } return 0; }
         return data.byteLength;
       } } }
-    } });
+    };
+    // Only a completed GET can lend its connection. Each fetch owns its
+    // callbacks, limit, counters and full proxy/redirect configuration.
+    if (batch) { client = this.take(batch, base, proxy, cookie); }
+    if (!client) { client = rcp.createSession({ requestConfiguration: config }); }
     const session = client; this.sessions.add(session);
     try {
       const headers: Record<string, string> = {
@@ -200,6 +244,7 @@ export class GatewayHttp {
         headers[key] = extra[key];
       }
       const request = new rcp.Request(base + path, body === undefined ? 'GET' : 'POST', headers);
+      if (batch) { request.configuration = config; }
       if (body !== undefined) { request.content = body; }
       const response = await session.fetch(request);
       if (overflow || failed) { throw new Error('无法安全接收网关响应'); }
@@ -226,9 +271,12 @@ export class GatewayHttp {
       }
       const joined = new Uint8Array(consume ? 0 : bytes); let offset = 0;
       if (!consume) { for (const part of chunks) { joined.set(part, offset); offset += part.length; } }
+      reusable = status === 200 && this.sessions.has(session);
       return { status: response.statusCode, headers: response.headers, data: joined };
     } finally {
-      this.close(session);
+      receiving = false;
+      if (batch && reusable) { this.park(batch, base, proxy, cookie, session); }
+      else { this.close(session); }
       if (start) {
         try { this.record(epoch, id, start, path, body !== undefined, status, bytes, server, correlation + phases); }
         catch { /* A missing timing never retries a write. */ }
@@ -237,8 +285,8 @@ export class GatewayHttp {
   }
 
   async json(base: string, path: string, cookie: string, body?: string, extra: Record<string, string> = {},
-    operation?: GatewayOperation): Promise<Object> {
-    const response = await this.request(base, path, cookie, 2 * 1024 * 1024, undefined, body, extra, operation);
+    operation?: GatewayOperation, reads?: GatewayReadBatch): Promise<Object> {
+    const response = await this.request(base, path, cookie, 2 * 1024 * 1024, undefined, body, extra, operation, reads);
     if (response.status !== 200) { throw new Error('网关请求失败 ' + response.status); }
     return JSON.parse(util.TextDecoder.create('utf-8', { ignoreBOM: true }).decodeToString(response.data)) as Object;
   }

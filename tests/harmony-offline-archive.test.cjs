@@ -479,6 +479,17 @@ test('A15 a split native final answer gains exactly one copy action only after b
  }finally{f.close();}
 });
 
+// A read batch supplies only a transport token. Keep checking that the
+// method, credentials, headers and diagnostic mode are unchanged.
+function assertPlainRead(args) {
+ if(args.length===3)return;
+ assert.equal(args.length,7);
+ assert.equal(args[3],undefined);
+ assert.deepEqual(Object.keys(args[4]),[]);
+ assert.equal(args[5],undefined);
+ assert.deepEqual(Object.keys(args[6]),[]);
+}
+
 function snapshotFixture(f){
  nativeReader(f);
  const b=bridgeFixture(f),requests=[];
@@ -506,7 +517,7 @@ function snapshotFixture(f){
  const reader=new f.context.online.OnlineReader(f.archive,f.account,base,()=>true);
  const respond=async(...args)=>{
   const [origin,path,cookie]=args;
-  assert.equal(origin,base);assert.equal(cookie,'session=fixture');assert.equal(args.length,3);
+  assert.equal(origin,base);assert.equal(cookie,'session=fixture');assertPlainRead(args);
   requests.push(path);
   if(path==='/api/auth')return auth;
   if(path.includes('/sync?'))return wire;
@@ -963,7 +974,7 @@ function directoryFixture(f){
  base.auth.enabledClients=['codex',instance,wsl,dsh,'claude','antigravity','unknown'];
  const requests=[];
  const read=async(...args)=>{
-  requests.push(args[1]);assert.equal(args.length,3);
+  requests.push(args[1]);assertPlainRead(args);
   if(args[1]==='/api/clients')return apps;
   return base.respond(...args);
  };
@@ -3390,7 +3401,7 @@ async function sideFixture(f,host='local'){
  const paths=[],state={reply,directory};
  const read=async(...args)=>{
   const path=args[1];paths.push(path);
-  assert.equal(args.length,3);assert.equal(args[2],'session=fixture');
+  assertPlainRead(args);assert.equal(args[2],'session=fixture');
   if(path.includes('/side-chat?')){
    assert.equal(path,'/api/sessions/'+parent+'/side-chat?host='+encodeURIComponent(host)+'&view=native');
    return structuredClone(state.directory);
