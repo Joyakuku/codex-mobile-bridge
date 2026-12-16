@@ -634,7 +634,22 @@ export struct NativeReadingPage {
     if (!term) { return; }
     for (let i = 0; i < this.source.totalCount(); i++) {
       const item = this.source.getData(i);
-      if (item.role !== 'process' && item.text.toLowerCase().includes(term)) { this.hits.push(i); }
+      const original = item.original;
+      if (item.role === 'process' || (original && original.key !== item.key) ||
+          !item.text.toLowerCase().includes(term)) { continue; }
+      // Count each source once. Aim at the first block containing the
+      // term, keeping raw Markdown and cross-block matches searchable.
+      let hit = i;
+      if (original) {
+        for (let j = i; j < this.source.totalCount(); j++) {
+          const part = this.source.getData(j);
+          if (part.original !== original) { break; }
+          if (part.presentation().some((block: ReadingBlock) => block.text.toLowerCase().includes(term))) {
+            hit = j; break;
+          }
+        }
+      }
+      this.hits.push(hit);
     }
     this.matches = this.hits.length;
     if (this.matches) { this.locateHit(1); }
@@ -688,7 +703,8 @@ export struct NativeReadingPage {
   private disclosures: ProcessChoices = new ProcessChoices();
   private projectRows(timeline: ReadingWindow, proof: ReaderSnapshot | null = this.proof): ReadingRow[] {
     const rows = timeline.rows();
-    if (this.finding || this.initialPage) { return rows; }
+    if (this.finding) { return this.readingItems(rows, false); }
+    if (this.initialPage) { return rows; }
     const pending = !!proof && (!!proof.questionCount || !!proof.approvals.length || proof.liveLabel === '等待你的确认');
     return this.readingItems(foldReadingTurns(rows, this.disclosures, this.route.session, !!proof, pending), false);
   }

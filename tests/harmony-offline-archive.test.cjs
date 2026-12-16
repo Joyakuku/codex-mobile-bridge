@@ -6797,7 +6797,7 @@ test('A02 A07 long preview and online markup share block order and anchors, one 
   page.first=i+1;page.movement=1;page.verified=true;
   page.verifiedProof=()=>proof;page.verifiedOnline=()=>reader;
   page.acceptVerified();assert.equal(page.source.getData(page.first).key,shown[i].key);
-  page.finding=true;assert.equal(page.projectRows(page.timeline).at(-1),row);
+  page.finding=true;assert.equal(page.projectRows(page.timeline).at(-1).original,row);
   row.truncated=true;assert.equal(row.readingParts(false)[0],row);
   row.truncated=false;row.attachments=['file'];assert.equal(row.readingParts(false)[0],row);
  }finally{page?.aboutToDisappear();f.close();}
@@ -6846,4 +6846,34 @@ test('A02 schema summary saves two queries and falls back after interruption or 
    assert.equal(f.sql.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
   }
  }finally{f.close();}
+});
+
+test('A07 find targets the matching block group once per answer and returns to the original group',async()=>{
+ const f=await fixture();let page;
+ try{
+  const {proof,reader}=await startupCacheFixture(f);
+  const row=proof.page.rows[1];
+  row.text=Array.from({length:960},(_,n)=>'**普通段落** '+n+' 核对中文📚').join('\n\n')+'\n\n最后一段🧭';
+  page=nativeLivePage(f,reader,proof);
+  const size=page.source.totalCount();
+  assert(size>50);
+  const origin=page.source.getData(23).key;
+  page.first=23;
+  const hits=[];
+  page.scroll.scrollToIndex=(...args)=>hits.push(args);
+  page.beginFind();
+  assert.equal(page.source.totalCount(),size,'search rebuilt a 961-block component');
+  page.find('最后一段🧭');assert.equal(page.matches,1);
+  const tail=page.source.getData(page.first);
+  assert.equal(page.first,size-1);assert.equal(tail.original,row);
+  assert.equal(tail.presentation().at(-1).text,'最后一段🧭');
+  assert.equal(tail.answer,row.text);
+  page.find('普通段落');assert.equal(page.matches,1);
+  assert.equal(page.source.getData(page.first).key,row.key);
+  page.find('核对中文📚\n\n**普通段落** 16');assert.equal(page.matches,1);
+  page.find('不存在');assert.equal(page.matches,0);
+  page.endFind(false);await new Promise(resolve=>setTimeout(resolve,15));
+  assert.equal(page.route.anchorKey,origin);
+  assert.equal(hits.at(-1)[0],23);assert.equal(hits.at(-1).at(-1).extraOffset,8);
+ }finally{page?.aboutToDisappear();f.close();}
 });
