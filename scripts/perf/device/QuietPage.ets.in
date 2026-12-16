@@ -56,6 +56,8 @@ struct Index {
       const row = rows[rows.length - 1];
       const prefix = row.truncated && row.text === SendProbe.data.frames['0']['text'] &&
         row.resumeOffset === 65536 && !row.answer && SendProbe.first === 1 && SendProbe.tails === 2;
+      StartupProbe.partial = 0; StartupProbe.scheduled = 0; StartupProbe.fired = 0;
+      StartupProbe.returned = 0; StartupProbe.updated = 0;
       const begin = StartupProbe.now();
       this.shown = true;
       if (n === 11) { await this.wait(180); this.shown = false; }
@@ -69,6 +71,8 @@ struct Index {
       const exact = hash === SendProbe.data.digest ? readingPoints(this.answer) : 0;
       lines.push('QUIET1,'+[n,prefix?1:0,SendProbe.first,SendProbe.tails,SendProbe.invalid,this.writes,
         exact,same?1:0,StartupProbe.tail?StartupProbe.tail-begin:-1,StartupProbe.idle?StartupProbe.idle-begin:-1].join(',')+',END');
+      const times = [StartupProbe.partial,StartupProbe.scheduled,StartupProbe.fired,StartupProbe.returned,StartupProbe.updated];
+      lines.push('PHASE1,'+n+','+times.map((t: number) => t ? t-begin : -1).join(',')+',END');
       this.shown = false;
       this.report = lines.join('\n');
       await this.wait(180);

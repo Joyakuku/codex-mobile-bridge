@@ -52,3 +52,26 @@ replace(msg, '.fontSize(this.headingSize(block)).lineHeight(this.proseLine(block
       })""")
 assert 'offline-archive.db' not in (service / 'ArchiveDatabase.ets').read_text()
 assert 'WorkspacePage' not in index.read_text()
+
+# The wait budget is a lower bound. Distinguish delayed timer dispatch,
+# the actual chunk read and layout after the source update.
+reader = page / 'ReadingPage.ets'
+replace(reader, reader.read_text(), "import { StartupProbe } from '../services/StartupProbe';\n" + reader.read_text())
+if 'this.bodyTimer = setTimeout(' in reader.read_text():
+    replace(reader, '      this.bodyTimer = setTimeout(() => {',
+            '      StartupProbe.scheduled = StartupProbe.now();\n      this.bodyTimer = setTimeout(() => {\n        StartupProbe.fired = StartupProbe.now();')
+replace(reader, '      const result = await this.liveRead.refresh(proof);',
+        '      const result = await this.liveRead.refresh(proof);\n      StartupProbe.returned = StartupProbe.now();')
+replace(reader, '      this.observeActivity(result);',
+        '      StartupProbe.updated = StartupProbe.now();\n      this.observeActivity(result);')
+replace(msg, "Text('正文未完整加载').fontSize(TypeScale.note).fontColor($r('app.color.subtle'))",
+        """Text('正文未完整加载').fontSize(TypeScale.note).fontColor($r('app.color.subtle'))
+                .onVisibleAreaChange([0.0], (visible: boolean, ratio: number) => {
+                  if (visible && ratio > 0 && !StartupProbe.partial) { StartupProbe.partial = StartupProbe.now(); }
+                })""")
+replace(service / 'StartupProbe.ets', '  static serial: number = 0;', """  static serial: number = 0;
+  static partial: number = 0;
+  static scheduled: number = 0;
+  static fired: number = 0;
+  static returned: number = 0;
+  static updated: number = 0;""")
