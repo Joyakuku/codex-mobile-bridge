@@ -532,6 +532,60 @@ def device_profiles():
             ''.join(sections)+'<p>'+('已覆盖回常规候选包并检查测试入口移除、诊断关闭及输入框。' if restored else '尚未核对常规包恢复。')+'</p>')
 
 
+def device_clicks():
+    data = rows('matepad-wifi/clicks')
+    errors = rows('matepad-wifi/click-errors')
+    if not data and not errors:
+        return ''
+    groups, stages, builds = [], [], []
+    labels = [('lab9','基线'),('lab8','候选')]
+    if any(r.get('label') not in dict(labels) for r in data+errors):
+        raise ValueError('unknown staged send build')
+    for tag, label in labels:
+        events = [r for r in data if r.get('label')==tag]
+        if not events and not any(r['label']==tag for r in errors):
+            continue
+        digest = (root / ('hap-'+tag)).read_text().strip()
+        source = (root / ('revision-'+tag)).read_text().strip()
+        if not re.fullmatch('[a-f0-9]{64}',digest) or not re.fullmatch('[a-f0-9]{40}',source):
+            raise ValueError('invalid staged fingerprint')
+        builds.append([label,tag,source[:8],digest])
+        for row in events:
+            marks = row['marks']
+            if (len(marks)!=11 or any(type(v)!=int or not -1<=v<120000 for v in marks) or marks[0]!=0
+                    or row['delay'] not in (30,200) or type(row['lost'])!=bool
+                    or any(type(row[k])!=int for k in ['calls','status','posts','iteration'])):
+                raise ValueError('bad local send sample')
+            present = [marks[k] for k in range(5,11) if marks[k]>=0]
+            if present!=sorted(present) or (row['lost'] and marks[9]>=0):
+                raise ValueError('inconsistent mock receipt order')
+        for delay,lost in [(30,False),(200,False),(30,True)]:
+            batch = [r for r in events if r['delay']==delay and r['lost']==lost]
+            timeouts = sum(r.get('label')==tag and r.get('delay')==delay and r.get('lost')==lost for r in errors)
+            if not batch and not timeouts:
+                continue
+            expected = 2 if lost else 1
+            ok = [r for r in batch if r['status']==expected and r['posts']==1]
+            def stats(index):
+                values = [r['marks'][index] for r in ok if r['marks'][index]>=0]
+                return f'{fmt(median(values))} / {fmt(pct(values))} ({len(values)})' if values else '未观测'
+            name = label + ' · ' + ('丢回执' if lost else str(delay)+' ms')
+            groups.append([name,len(batch)+timeouts,len(ok),timeouts,
+                           sum(max(0,r['posts']-1) for r in batch),median(r['calls'] for r in batch) if batch else '—',
+                           stats(1),stats(2),stats(3),stats(4)])
+            stages.append([name,*[stats(k) for k in range(5,11)]])
+    return ('<h3>真实点击与反馈 · 封闭发送夹具</h3>'
+            '<p>同一平板，独立签名测量包。以实际发送按钮 onClick 为零点，消息状态和摘要分别取首个九成可见事件及随后渲染空闲回调。'
+            '后者可能被推迟。没有物理屏幕扫描时间，未观测不得算零。每格为 P50 / P95 毫秒及有效次数，少于 20 次不报 P95。</p>'+
+            table('构建与等待|尝试|预期结算|超时|多余写入|调用数中位|状态可见|摘要可见|状态渲染后|摘要渲染后',groups)+
+            block('同次点击的发送阶段与包指纹',table('条件|首次调用|预检完成|写调用|模拟受理|模拟回执|结算',stages)+
+                  table('版本|包|来源|SHA-256',builds))+
+            '<p>原生编辑器、草稿 CAS 与消息命令使用生产代码，独立内存 RDB。普通样本预期受理，丢回执预期待确认。'
+            '每次适配器等待 30 或 200 毫秒，模拟写入只校验固定文本、目标、送达号和合成令牌。无真实网络、业务客户端、模型与工具。'
+            '两包分批测量，等待顺序交换。基线缺少这两个状态控件，无法从空白项推断按钮没有按压动效。'
+            '本实验与真实 W0 及 S1–S7 分开。详见 matepad-wifi/clicks.jsonl。</p>')
+
+
 def device_body():
     data = rows('matepad-wifi/body-ui')
     if not data:
@@ -723,7 +777,7 @@ def device_results(tag):
             '表内只统计成功上界，小于 20 个成功样本不报 P95。侧栏排除准备手势。详见 resume、stages、sidebar。</p>'+
             block('SmartPerf 分批中位数',table('包|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
                   '<p>各批采样窗口短，静止页面无持续刷新需求。帧率无法代表首帧延迟。</p>'))
-    return html + device_network(builds) + device_profiles() + read_pairs() + device_body(), {'W0':matrix}
+    return html + device_network(builds) + device_profiles() + read_pairs() + device_body() + device_clicks(), {'W0':matrix}
 
 
 def main():
