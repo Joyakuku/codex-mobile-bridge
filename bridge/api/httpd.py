@@ -1271,6 +1271,8 @@ class Handler(BaseHTTPRequestHandler):
                             errors = [{'host': host, 'label': host_info['label'], 'error': str(exc)}]
                     else:
                         target = self.server.bridge.for_host(host)
+                        if member and host == 'local':
+                            options['member'] = member[0]
                         options.update(local_only=True,
                                        host_label=host_info.get('displayName') or host_info.get('alias') or host_info.get('label'))
                         rows, available = target.list(**options)

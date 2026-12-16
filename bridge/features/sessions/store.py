@@ -407,7 +407,7 @@ class SessionStore:
             raise StoreUnavailable("暂时无法读取 Codex 会话数据库，请稍后重试或重新打开电脑 Codex。") from exc
 
     def list(self, query="", limit=100, offset=0, archived=False, source='all', pinned_ids=(), exclude_sources=(),
-             transfer=False, project_roots=False, project_scope=False):
+             transfer=False, project_roots=False, project_scope=False, input_time_for=None):
         if source not in ('all', 'desktop', 'cli', 'ide'):
             raise ValueError('不支持的会话来源')
         labels, matches = self._cli_inputs(query)
@@ -484,7 +484,9 @@ class SessionStore:
                             item['sourceHome'] = str(self.home.resolve())
                     except (OSError, TypeError, ValueError):
                         pass
-                else:
+                elif input_time_for is None or item['id'] == input_time_for:
+                    # Only a display field. All rows still participate in page
+                    # selection, project decoration, title observation and access checks.
                     item['lastUserInputAt'] = self.last_user_input(rollout_path, item['id'])
                 if native_projects is not None:
                     item['_nativeProject'] = native_projects.get(item.get('project_id'))

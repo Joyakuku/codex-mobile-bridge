@@ -296,6 +296,34 @@ class SessionManagementHttp(private_http.WorkspaceEndpoint):
             self.assertEqual(self.request('GET', bad, headers=headers)[0], 400)
         self.assertEqual(len(self.request('GET', path, headers=headers)[2]['sessions']), 101)
 
+    def test_member_skips_unrelated_rollouts_without_changing_the_window(self):
+        headers = self.login()
+        path = '/api/sessions?scope=host&host=local&order=recent'
+        scoped = path + '&member=' + self.sid
+        store = self.bridge.store
+        with patch.object(store, 'last_user_input', return_value=123) as read:
+            self.assertEqual(self.request('GET', scoped, headers=headers)[2]['sessions'], [])
+            read.assert_not_called()
+            self.bridge.session_pins.set(self.sid, True)
+            projected = self.request('GET', scoped, headers=headers)[2]
+            read.assert_called_once_with(None, self.sid)
+            self.assertEqual(projected['sessions'][0]['lastUserInputAt'], 123)
+            read.reset_mock()
+            full = self.request('GET', path, headers=headers)[2]
+            self.assertEqual(read.call_count, 101)
+            self.assertEqual(projected['sessions'], full['sessions'][:1])
+            self.assertTrue(all(row['lastUserInputAt'] == 123 for row in full['sessions']))
+            read.reset_mock()
+            for suffix in ('&q=absent', '&archived=true', '&source=cli'):
+                self.assertEqual(self.request('GET', scoped + suffix, headers=headers)[2]['sessions'], [])
+            read.assert_not_called()
+            with closing(sqlite3.connect(self.home / 'state_5.sqlite')) as database, database:
+                database.execute('INSERT INTO threads SELECT * FROM threads WHERE id=?', (self.sid,))
+            duplicates = self.request('GET', scoped, headers=headers)[2]['sessions']
+            self.assertEqual(duplicates, projected['sessions'] * 2)
+            self.assertEqual(read.call_count, 2)
+            self.assertFalse(self.bridge.live)
+
     def test_pin_and_archive_routes_keep_login_csrf_and_relay_boundaries(self):
         headers = self.login()
         for action, body in (('pin', {'pinned': True}), ('archive', {'archived': True, 'id': str(uuid.uuid4())})):

@@ -3177,7 +3177,7 @@ class Bridge:
                 'remoteHostCount': len(sources) - 1, 'hosts': reports}
 
     def list(self, query="", limit=100, offset=0, archived=False, source='all', include_sources=False,
-             local_only=False, host_label=None, entry=None, pin_order=False):
+             local_only=False, host_label=None, entry=None, pin_order=False, member=None):
         if source not in ('all', 'desktop', 'cli', 'ide', 'wsl'):
             raise ValueError('不支持的会话来源')
         if entry and entry not in ('desktop', 'all'):
@@ -3224,6 +3224,8 @@ class Bridge:
                     options['project_roots'] = True
                 elif isinstance(bridge.store, RemoteStore):
                     options['project_scope'] = True
+                if member is not None and local_only and bridge.host == 'local' and isinstance(bridge.store, SessionStore):
+                    options['input_time_for'] = member
                 rows = ([] if source == 'wsl' else bridge.store.poll('list', options) if remote else
                         bridge.store.list(**options))
                 rows = self.hosts.decorate(rows, bridge.host, label, bridge.organization_commands.native_memberships())
@@ -3251,6 +3253,8 @@ class Bridge:
         available_sources = {source for _, _, available in results for source in available}
         rows.sort(key=lambda row: (bool(pin_order and row.get('bridgePinned')), row['recency'], row['id'], row['host']), reverse=True)
         page = rows[offset:offset + limit]
+        if member is not None:
+            page = [row for row in page if row['id'] == member]
         return (page, sorted(available_sources)) if include_sources else page
 
     def activity(self, identifiers):
