@@ -349,8 +349,8 @@ def supplement():
                             other['validations'], item['bytes'], other['bytes'], other['entries'], other['peak'], other['misses']])
         html += '<h3>图片 · 顺序打开后原路返回</h3>'+table(
             '图数|内容|每版打开|前 200|后 200|后 304|前字节|后字节|最多项|最大缓存 B|有效时重取', metrics)
-        html += """<p>PNG、JPEG 和 WebP 均在本机生成并校验。单图连开十次，其余按正序和逆序各一次。每次使用新的预览阅读器，共用工作台绑定，每次验证返回的全部字节。50 张各异图片超过缓存容量，淘汰后重取另计。最大缓存只计算保留的编码字节，不含解码、临时副本和页面。</p>
-        <p>这些是合成 HTTP 适配器返回的响应体，未测设备上的 ImageKit、滚动、切换会话、前后台及进程重启。不能用这里的字节数解释实际 WiFi 峰值。</p>"""
+        html += """<p>PNG、JPEG 和 WebP 均在本机生成并校验。单图连开十次，其余按正序和逆序各一次。每次使用新的预览阅读器，共用工作台绑定，每次验证返回的全部字节。50 张各异图片超过内存容量。表中最大缓存仅计算内存保留的编码字节，不含解码、磁盘、临时副本和页面。</p>
+        <p>这些是合成 HTTP 适配器返回的响应体。设备静态图片另表列出。不能用这里的字节数解释实际 WiFi 峰值。</p>"""
     if restarts:
         if (not passed('restart-'+tag) or [r['n'] for r in restarts] != list(range(40))
                 or any([r['dials'], r['observed'], r['invalidations'], r['open']] != [2, 2, 1, 0] for r in restarts)):
@@ -716,6 +716,58 @@ def device_network(builds):
             block('按请求查看流量与耗时',table('场景|接口|次数|接收 B|最小 B|最大 B|中位 ms|非 200',requests)))
 
 
+def device_images():
+    records = rows('matepad-wifi/image-ui')
+    if not records:
+        return ''
+    per_build, counts = [], []
+    for tag in sorted({r['label'] for r in records if re.fullmatch(r'lab[0-9]{1,3}', r.get('label', ''))}, key=lambda x: int(x[3:])):
+        data = [r for r in records if r.get('label') == tag]
+        if not data:
+            continue
+        for r in data:
+            if any(type(r.get(k)) is not int or not -1 <= r[k] <= 10**9 for k in
+                   'status bytes ok complete_ms auth_ms receive_ms checked_ms digest_ms decode_ms'.split()):
+                raise ValueError('invalid device image row')
+        repeat = [r for r in data if r['phase']=='repeat' and r['ok']==1]
+        latency = [r['complete_ms'] for r in repeat]
+        if latency:
+            per_build.append([tag, len(data), sum(r['ok'] != 1 for r in data), len(latency),
+                              median(latency), pct(latency), median(r['auth_ms'] for r in repeat),
+                              median(r['receive_ms']-r['auth_ms'] for r in repeat),
+                              median(r['checked_ms']-r['receive_ms'] for r in repeat),
+                              median(r['decode_ms']-r['digest_ms'] for r in repeat)])
+        for phase, label in [('first','首次'),('repeat','连开'),('scroll','滚动返回'),('other','另一范围'),
+                             ('return','切回'),('after-return','切回后再开'),('foreground','回前台'),
+                             ('restart','进程重启'),('rewarm','重启后再开')]:
+            group = [r for r in data if r['phase']==phase]
+            if group:
+                counts.append([tag,label,len(group),sum(r['status']==200 for r in group),
+                               sum(r['status']==304 for r in group),sum(r['ok']!=1 for r in group),
+                               sum(max(0,r['bytes']) for r in group),median([r['complete_ms'] for r in group])])
+    sql = []
+    for label, name in [('改前','before'),('改后','after')]:
+        data = rows('preview-startup-'+name)
+        if data:
+            sql.append([label,len(data),median(r['initCalls'] for r in data),median(r['loadCalls'] for r in data),
+                        round(median(r['totalMs'] for r in data),4)])
+    return ('<h3>真机样图与启动存储</h3><p>W0，前后核验真实授权。固定 PNG 走选定 Serve，不发送凭据。'
+            'lab10 为 113,297 B。lab11 起换用另一张 215,707 B 的 PNG。lab12 仅前后核验共用连接，'
+            'lab13 增加加密缓存。数字从触发到 ArkUI Image 加载完成，单位毫秒。该回调不代表物理呈现。'
+            '两个范围仅模拟会话隔离，未切换真实业务会话。固定图片未包含真实聊天文件权限与目录查询。</p>'+
+            table('包|总数|失败|重开成功|重开中位|重开 P95|前核验|取图|后核验|解码',per_build)+
+            block('逐阶段完整下载与条件验证',table('包|操作|尝试|200|304|失败|正文 B|完成中位 ms',counts))+
+            '<p>第二张样图在 lab11 和 lab12 重启后各重取 215,707 B，lab13 重启后为 304、零正文。'
+            '三组重开中位依次为 195、199、203.5 毫秒，未见提速。候选 P95 为 223 毫秒，超出 100 毫秒目标。'
+            '50 张不同图片往返时，内存方案为 88 次完整传输、47,441,075 B，加密副本方案为 50 次、27,028,995 B。'
+            '这些传输量来自合成回放。</p>'+
+            '<p>内存上限 8 MiB 和 12 项。独立加密图片副本总计最多 64 MiB 和 256 项。损坏或被淘汰的副本只能在线重取。'
+            '桌面图片替换回归检查摘要和响应体使用同一快照。设备静态图片不经过该分支。</p>'+
+            table('已有库|样本|初始化调用|首屏查询|本机总中位 ms',sql)+
+            '<p>SQLite 重新打开合成数据库，非加密，操作系统文件缓存可能已暖。只检验调用数和内容。'
+            '删除缓存、升级中断、旧版回读、撤权和保留草稿均用独立副本验证。</p>')
+
+
 def device_results(tag):
     """Summarize only recognized builds and numeric observations from the device."""
     base = 'matepad-wifi/'
@@ -726,7 +778,7 @@ def device_results(tag):
     sp = rows(base+'smartperf')
     if not installs:
         return '<p>未提供设备安装证据。</p>', {}
-    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', tag]))
+    builds = list(dict.fromkeys(['base', 'cand10', 'cand11', 'cand12', 'cand13', 'cand14', tag]))
     startup, wake, health, matrix = [], [], [], {}
     def samples(data, label):
         return [r for r in data if r.get('label') == label]
@@ -777,7 +829,7 @@ def device_results(tag):
             '表内只统计成功上界，小于 20 个成功样本不报 P95。侧栏排除准备手势。详见 resume、stages、sidebar。</p>'+
             block('SmartPerf 分批中位数',table('包|样本|PSS KiB|进程 CPU %|帧率|SoC 温度 °C',health)+
                   '<p>各批采样窗口短，静止页面无持续刷新需求。帧率无法代表首帧延迟。</p>'))
-    return html + device_network(builds) + device_profiles() + read_pairs() + device_body() + device_clicks(), {'W0':matrix}
+    return html + device_network(builds) + device_profiles() + read_pairs() + device_body() + device_clicks() + device_images(), {'W0':matrix}
 
 
 def main():

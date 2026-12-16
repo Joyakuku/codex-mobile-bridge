@@ -16,7 +16,7 @@
 </tbody></table></div></details>
 <details><summary>图片、历史与发送故障</summary>
 <p>工作台控制器暂停首个详情响应时，旧版没有可读文字，新版已有独立、只读的最近文字。切换、拒绝与错误恢复见 preview-before、preview-after。后台先开始且失败的补读手势原先被丢弃，现按同一版本续一次。自动刷新还在等待计时器时，手动补读已消费其提示，重复读取由 2 次降至 1 次。十次连点、断连、滚动、离开和改版见 retry-before、retry-after。均为合成页面状态，不计入实机首帧。</p>
-<p>独立 HTTP 夹具对同一授权快照连开 10 次，1 次 200 和 9 次 304。改变文件重取，撤权拒绝，Range 保持原语义。派生阅读器并发冷开十次，修复前发起 10 次完整传输，修复后 1 次。下一批并发共用 1 次 304。每份结果独立核验。见 image-race-before、image-race-after。内存限 8 MiB 和 12 项，临时会话与 no-store 不写入。每次仍有身份、资源和会话版本往返。未测设备滚动、跨会话、后台及进程重启，冷进程需要重新取图。未更改数据库结构。</p>
+<p>独立 HTTP 夹具对同一授权快照连开 10 次，1 次 200 和 9 次 304。改变文件重取，撤权拒绝，Range 保持原语义。派生阅读器并发冷开十次，修复前发起 10 次完整传输，修复后 1 次。下一批并发共用 1 次 304。每份结果独立核验。见 image-race-before、image-race-after。内存限 8 MiB 和 12 项，临时会话与 no-store 不写入。每次仍有身份、资源和会话版本往返。静态样图实测见设备表。业务会话切换仍未实测。新增两张加密预览表和撤权清理触发器。</p>
 <p>同一工作台十次重开已完成的纯文字长回答，读取详情由 10 次降至 1 次，身份与最近页仍各核对 10 次。仅同一绑定、目录、账号、会话与来源版本可复用。文件、附件、侧聊、临时对象和不完整正文排除。见 reopen-before、reopen-after。不能由本机投影基准推断设备可见时延。附件中断续传与版本变化按原 Range / If-Range 规则回归。</p>
 <p>主侧并发及连点仅允许原目标写一次。已登记后丢回执留待确认，不能自动重放。切换目标、旧请求迟到、撤权、乱序和重复事件按当前绑定或订阅代次拒绝。最新版本的门禁见第 05 节。未获得系统级磁盘耗尽、异常退后台全程、网络切换、服务重启期间的在途恢复与设备图片解码压力的完整证据。</p>
 </details></section>
@@ -43,7 +43,7 @@ el('deviceNet').onchange=device;device();
 <tr><td>A09 回执队列</td><td>message-management、delivery</td><td>未知只核对，真实竞争未测</td></tr>
 <tr><td>A10 执行</td><td>process、body、interrupt-turn</td><td>版本与停止保护，真实任务未操作</td></tr>
 <tr><td>A11 侧聊和工具</td><td>side-chat、workspace、终端</td><td>父子关联，在线 Git 写入未做</td></tr>
-<tr><td>A12 预览文件</td><td>files、desktop-images、preview、download</td><td>条件响应和续传，冷重启未测</td></tr>
+<tr><td>A12 预览文件</td><td>files、desktop-images、preview、download</td><td>条件响应和续传，真机重启仅测固定样图</td></tr>
 <tr><td>A13 设置状态</td><td>display-preferences、运行耗时</td><td>切档清空与迟到响应，读屏未测</td></tr>
 <tr><td>A14 编辑归属</td><td>NativeDraft、CommandLedger</td><td>写前核验、回执与旧草稿 CAS</td></tr>
 <tr><td>A15 答复操作</td><td>ReadingWindow、answer、引用</td><td>完整原文，系统剪贴板及实际投递未测</td></tr>
@@ -63,11 +63,11 @@ el('deviceNet').onchange=device;device();
 <tr><td>10 主动走查</td><td>部分通过</td><td>原位补读、下一条和图片复用，键盘与滚动待验</td></tr>
 <tr><td>11 实际收益</td><td>部分通过</td><td>第 01–02、07 节。负值为退化</td></tr>
 <tr><td>12 逐操作性能</td><td>部分通过</td><td>第 07 节</td></tr>
-<tr><td>13 缓存</td><td>部分通过</td><td>第 06 节。进程级内存，不保证冷启动复用</td></tr>
+<tr><td>13 缓存</td><td>部分通过</td><td>第 06、07 节。内存和可淘汰加密副本，合成范围切换</td></tr>
 <tr><td>14 安全与稳定</td><td>部分通过</td><td>第 04–05 节，真机长稳未测</td></tr>
 <tr><td>15 最终包验收</td><td>未完成</td><td>见第 07 节，实测与模拟不能互代</td></tr>
 <tr><td>16 外部限制</td><td>已列出</td><td>无线 HDC 共享 WiFi，自动化时延不等于上屏时延</td></tr>
 <tr><td>17 工具与回滚</td><td>已提供</td><td>脚本目录及下方说明，设备回滚未执行</td></tr>
-<tr><td>18 后续验证</td><td>未测</td><td>优先采集实际帧和请求，定位重连与重传后再调连接池、图片持久化和写入优先级</td></tr>
+<tr><td>18 后续验证</td><td>未测</td><td>优先采集实际帧和请求，定位重连与重传后再调连接复用、图片首显和写入优先级</td></tr>
 </tbody></table></div>
-<details><summary>复现与回滚</summary><p>在仓库根目录按 scripts/perf/README.md 运行。before.jsonl、final.jsonl 为配对正文，growth-base.jsonl、growth-final.jsonl 为增长序列。paired.jsonl 与 pair-S*.jsonl 为独立网络实验。overhead.jsonl、soak.jsonl、isolation.jsonl 为开销、资源和异常清理。设备阶段与采样位于 matepad-wifi 目录。readpairs 只测连续读取，body-ui 只测合成正文在真机的交互。</p><p>核对 git status，保护后来修改。按 git log 逆序逐项 git revert 本轮提交，发送测试计数和发送实现共同撤回。源码快照 base.tar.gz 只解到空目录核对。未修改数据库结构。网关回退后，先重新核对进程、端口、Serve 和任务再重启，检查健康与私网身份。设备回退时，先确认签名、版本和任务，保留数据覆盖基线包，验证身份、归档、草稿、附件和回执。切勿清数据。</p></details></section>
+<details><summary>复现与回滚</summary><p>在仓库根目录按 scripts/perf/README.md 运行。before.jsonl、final.jsonl 为配对正文，growth-base.jsonl、growth-final.jsonl 为增长序列。paired.jsonl 与 pair-S*.jsonl 为独立网络实验。overhead.jsonl、soak.jsonl、isolation.jsonl 为开销、资源和异常清理。设备阶段与采样位于 matepad-wifi 目录。readpairs 只测连续读取，body-ui 只测合成正文在真机的交互。</p><p>核对 git status，保护后来修改。按 git log 逆序逐项 git revert 本轮提交，发送测试计数和发送实现共同撤回。源码快照 base.tar.gz 只解到空目录核对。新增预览表由旧代码忽略，保留撤权清理触发器。勿手工删库。网关回退后，先重新核对进程、端口、Serve 和任务再重启，检查健康与私网身份。设备回退时，先确认签名、版本和任务，保留数据覆盖基线包，验证身份、归档、草稿、附件和回执。切勿清数据。</p></details></section>

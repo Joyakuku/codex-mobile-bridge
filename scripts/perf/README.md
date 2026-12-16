@@ -59,7 +59,7 @@ python3 -B scripts/perf/report.py "$d" --date 2026-12-16 --base 37e04f1b --candi
 
 可传入 --base-hap 和 --hap，工具只读文件并生成 SHA-256。输出为 report.html，离线打开。可用 --evidence cand6 选择一组门禁。revision-cand6 必须是对应源码的完整提交号，backend-cand6、desktop-cand6、harmony-cand6、check-cand6、build-cand6、go-cand6、boundaries-cand6、notes-cand6、reading-cand6 及同名 .rc 存放运行输出与退出码。未选择版本或缺少日志、退出码时标未测，版本不匹配时拒绝汇总。主报告配套说明以这轮同名数据集为准。若版本不同，须同步替换固定审查文字和运行清单。检查 [测试入口](../../tests/README.md) 和 [鸿蒙构建说明](../../mobile/harmony/README.md)。
 
-恢复前查看 git status 与 git log，单独保存后来修改。在当前代码上按逆序撤回相关变更。只读预览 cc12886f、补读竞争 8428482b、并发读图 1c2e707e 可独立撤回。下一条编辑 88625d6d 依赖发送 cd708b0f。诊断 d134c219，正文增量 e7f9fbf0，图片 289e0d02，侧聊断言 0d194d2b 与发送实现配套，正文恢复 b8c85780。脚本验证依赖对应的运行实现，先撤回后续脚本提交再回退功能。逐次用 git revert 保留历史，遇冲突先核对原有改动。撤回后复跑后端、鸿蒙、Go、边界、笔记检查和签名验证。无数据库升级。设备已经保留数据覆盖安装，网关已在核验任务后重启。涉及实际运行版本切换时重新检查任务和签名，保留原应用数据。
+恢复前查看 git status 与 git log，单独保存后来修改。在当前代码上按逆序撤回相关变更。只读预览 cc12886f、补读竞争 8428482b、并发读图 1c2e707e 可独立撤回。下一条编辑 88625d6d 依赖发送 cd708b0f。诊断 d134c219，正文增量 e7f9fbf0，图片 289e0d02，侧聊断言 0d194d2b 与发送实现配套，正文恢复 b8c85780。脚本验证依赖对应的运行实现，先撤回后续脚本提交再回退功能。逐次用 git revert 保留历史，遇冲突先核对原有改动。撤回后复跑后端、鸿蒙、Go、边界、笔记检查和签名验证。预览缓存升级与回退见文末。设备已经保留数据覆盖安装，网关已在核验任务后重启。涉及实际运行版本切换时重新检查任务和签名，保留原应用数据。
 
 ## 选型依据
 
@@ -68,7 +68,7 @@ python3 -B scripts/perf/report.py "$d" --date 2026-12-16 --base 37e04f1b --candi
 | 模拟 | [netem](https://man7.org/linux/man-pages/man8/tc-netem.8.html) 与 [网络命名空间](https://man7.org/linux/man-pages/man7/network_namespaces.7.html) 支持合成 TCP 双向分组实验，代价是 Linux 权限和路径失真。[Toxiproxy](https://github.com/Shopify/toxiproxy) 或 Go 流代理可控断连，但应用层丢字节不代表 IP 丢包。 |
 | 连接 | [Tailscale 连接类型](https://tailscale.com/docs/reference/connection-types) 和 [锁定 tsnet v1.106.5](https://github.com/tailscale/tailscale/blob/v1.106.5/tsnet/tsnet.go) 区分节点就绪和业务拨号。[Go HTTP](https://go.dev/pkg/net/http/) 与 [HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html) 的池化和多路复用不能直接套到 RCP。现有 RCP 逐请求关闭，切换代理前可明确取消。在取得 RCP 重用率及回调归属证据前保留隔离，存在重复握手风险。 |
 | 正文与事件 | [SSE](https://html.spec.whatwg.org/multipage/server-sent-events.html) 的事件编号需跨连接稳定，本项目 POST 订阅只有局部索引。继续重查权威版本，比盲用旧索引或改 [WebSocket](https://www.rfc-editor.org/rfc/rfc6455.html) 更容易保证兼容。前缀 SHA-256 比猜测追加多一次有界扫描，改写时安全回退，详见正文决策。 |
-| 资源 | [HTTP 语义](https://www.rfc-editor.org/rfc/rfc9110.html) 与 [缓存重验证](https://www.rfc-editor.org/rfc/rfc9111.html) 支持以强版本核验原字节。磁盘缓存可跨重启，但额外涉及撤权、加密和原子提交。当前只在内存缓存并重新核验。保留原 [SQLite 原子提交](https://sqlite.org/atomiccommit.html) 和离线归档。 |
+| 资源 | [HTTP 语义](https://www.rfc-editor.org/rfc/rfc9110.html) 与 [缓存重验证](https://www.rfc-editor.org/rfc/rfc9111.html) 支持以强版本核验原字节。磁盘缓存可跨重启，但额外涉及撤权、加密和原子提交。主会话使用限额加密副本和内存缓存，每次重新核验。保留原 [SQLite 原子提交](https://sqlite.org/atomiccommit.html) 和离线归档。 |
 | 受理 | 参考 [Matrix 事务标识](https://spec.matrix.org/latest/client-server-api/)，沿用已有提交编号、原子登记和查询。未知时重发存在重复受理风险。选择临时输入与原稿分离，不引入第二个发件箱。 |
 | 观测与绘制 | [Python 单调时钟](https://docs.python.org/3/library/time.html)、[W3C](https://www.w3.org/TR/trace-context/) 和 [采样](https://opentelemetry.io/docs/concepts/sampling/) 提供时间及关联设计参考。短编号和内存记录开销可测，缺少全程分布式关联。[OpenHarmony 性能建议](https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/performance/arkts-performance-improvement-recommendation.md) 用于核对列表。RCP 以本地 SDK 的 TimeInfo 和 systemDateTime 声明为准。华为动态站点未取得完整正文。 |
 
@@ -112,7 +112,7 @@ echo $? > "$d/competition.rc"
 
 restart 创建独占目录中的 Unix 套接字服务，逐次中断未完成事件，重启监听，核对新提示、旧回调和资源释放。只替代订阅传输，无法验证真机上的认证、网关重启或 TLS。数据库测试只限制内存 SQLite 页数，不消耗系统可用空间。下载竞争只在独立网络命名空间的 S1、S4 条件下，对比暖连接上的小请求与另一个连接下载时的小请求。按首字节后启动记录实际重叠，并保留失败。与应用内优先级、线程或连接池排队分开解释。
 
-多图与故障夹具提交 fbaccf8b 没有修改 2057e10b 的运行源码。后续接收窗口功能需另行构建。回退时先撤回报告和取证脚本，再按版本次序撤回 2057e10b 的长回答复用、20e9f392 的核对摘要、2362b4de 的操作关联以及前述各功能。无新增磁盘缓存或数据库格式。
+多图与故障夹具提交 fbaccf8b 没有修改 2057e10b 的运行源码。后续接收窗口功能需另行构建。回退时先撤回报告和取证脚本，再按版本次序撤回 2057e10b 的长回答复用、20e9f392 的核对摘要、2362b4de 的操作关联以及前述各功能。此阶段没有增加磁盘缓存，后续加密表的回退见文末。
 
 ## 实际接收窗口
 
@@ -160,3 +160,9 @@ python3 -B "$project/tsnet/build.py" "$sdk" "$project/entry/libs/arm64-v8a/libbr
 在独立目录导出待测版本 mobile/harmony 后，用当前工具 `python3 -B scripts/perf/device/send.py "$project"` 代替 stage.py，随后按已批准流程构建同签名调试包。仅用于专用合成输入，整个正常工作台在该次安装期间不可用。务必先确认无未存输入、附件传输和本机操作。确保传输实现已替换，只有内存数据库及测试入口，设备前台为 SEND-LAB，发送按钮标识必须为 lab-dispatch。仅使用预填测试内容。等待30 和等待200 表示每次本地适配器调用的固定毫秒数，不模拟线路。丢回执放最后，核对仅有一次登记，保持待确认后恢复原包。
 
 SEND1 保存序号、固定等待、丢回执标志、结算状态（1 已受理、2 待确认、0 其他）、适配器调用数、模拟写入数，随后为相对点击的毫秒数。依次为点击、状态可见、摘要可见、状态渲染后空闲、摘要渲染后空闲、首次请求、预检返回、写调用、模拟受理、模拟回执、结算。-1 表示未观察到。禁止把模拟受理、可见性或回调当作实际网关、系统呈现或业务时间。
+
+## 加密存储、冷启动和图片重开
+
+运行 `node scripts/perf/startup.cjs [源码目录]`。每轮重开合成 SQLite 库，记录初始化和读取调用数并逐行验证内容。有操作系统缓存，未使用设备加密，不能把耗时换算成 ArkUI 帧。用 `node --test --test-name-pattern='persistent preview|cache migrations|bound launch projection' tests/harmony-offline-archive.test.cjs` 在隔离库验证缺索引、损坏块、撤权、清理、回滚和失败中的事务。普通包回退保留同一加密库，旧代码忽略两张附加表，清理触发器保留。禁止在用户库手工删表、删除归档或执行测试 SQL。
+
+一次性导出工程后运行 `python3 -B scripts/perf/device/image.py "$project" --second`。省略 --second 为第一张样图。构建脚本只接受这两个内置 PNG。先核对设备空闲和同签名，在运行耗时页点重开样图，首次完成后再重复 20 次。滑出样图至 PICOFF 再返回三次。切换样本再切回，重开，前后台恢复后重开，确认可安全覆盖后以同一测量包重启并连开两次。确认进程确实更换，恢复同签名普通包。PIC1 依次为操作序号、合成范围、成功标记、首轮核验结束、HTTP 状态、图片正文字节、接收结束、再核验结束、摘要结束、解码结束、Image 加载完成。时间为相对触发的毫秒。只采集数字和样本阶段，写入 matepad-wifi/image-ui.jsonl。不得记录真实路径、界面树、凭据或图片。静态图片每次独立走已选主机，只在测试工程按固定强标签与已知摘要处理。与真实聊天资源路径分列。
